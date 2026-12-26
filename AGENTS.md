@@ -1,0 +1,28 @@
+# AGENTS.md — read first
+
+P2PFT is a zero-knowledge browser P2P file transfer. The Go relay only routes signaling; files never leave the two browsers except over an E2EE WebRTC DataChannel.
+
+## Mandatory reading
+- `SECURITY.md` — non-negotiable controls (SEC-01…SEC-18). Follow it for every change.
+- `docs/threat-model.md` — trust boundaries, residual risks, honest limits.
+- `docs/protocol.md` — normative wire/crypto protocol; update on any protocol change.
+- `docs/metadata-stripping.md` — metadata allowlists/categories/failure modes.
+- Folder-level `AGENTS.md` for every source area you touch.
+
+## Hard rules
+1. Never send files/manifests/names/hashes/keys/SAS to the relay or logs. No file upload endpoints.
+2. No new runtime dependencies without strong reason; frontend runtime has zero packages. Build/test deps live in separate modules/images.
+3. No `innerHTML`/`eval`/inline script/style/remote URLs. Strict CSP + Trusted Types are load-bearing.
+4. Protocol/crypto/metadata changes need tests and updated docs/vectors. Keep test vectors cross-checked by Go stdlib (`internal/protocoltest`) and JS.
+5. Use single sources of truth: `config.Config`/env loader, `docs/protocol.md` + constants in `web/src/core/*`, `web/src/strip/report.js` categories, `web/src/i18n/{en,de}.js`, `web/src/app.css` tokens, `web/tests/fixtures.mjs`, `web/tests/vectors/*`.
+6. Update the touched feature folder's `AGENTS.md` (and add one for any new source folder) in the same change. `make check-docs` checks presence.
+7. `web/dist/` is generated but checked in so Go builds without Node. Rebuild via Docker (`make build`) or `cd tools/minify && go run . -web ../../web -out ../../web/dist`; never hand-edit `web/dist/`.
+8. No test hooks in production bundles. Browser tests inject helpers via Playwright `addInitScript`/`routeWebSocket`.
+
+## Commands
+- `make` = help + Docker production build; `make help`; `make run`; `make test`; `make e2e`; `make check`; `make check-docs`.
+- Direct without Docker: `go test -race ./...`; `cd web && node --test tests/*.test.mjs`; rebuild dist with `cd tools/minify && go run . -web ../../web -out ../../web/dist`; E2E `cd e2e && npx playwright test`.
+- Go version 1.27.3. Runtime Go dependency: `github.com/coder/websocket v1.8.17` only. Build tool: esbuild v0.28.2. E2E: @playwright/test 1.66.1.
+
+## Layout
+`cmd/p2pft` entrypoint · `internal/{config,signaling,webapp,protocoltest}` · `web/` embedded frontend (`src/{core,protocol,net,strip,workers,app,i18n,bg}`, HTML, `dist/`, `tests/`) · `tools/minify` asset builder · `e2e/` Playwright tests + image · `docs/` normative docs.

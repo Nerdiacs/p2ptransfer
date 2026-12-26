@@ -1,0 +1,77 @@
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"p2pft/internal/config"
+	"p2pft/internal/signaling"
+	"p2pft/internal/webapp"
+)
+
+// version is set at build time via -ldflags; it is informational only.
+var version = "dev"
+
+func main() {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	slog.SetDefault(logger)
+	logger.Info("starting p2pft", "version", version)
+
+	cfg, err := config.LoadFromEnv()
+	if err != nil {
+		logger.Error("invalid configuration", "err", err)
+		os.Exit(2)
+	}
+	if !cfg.SecretFromEnv {
+		logger.Warn("P2PFT_SESSION_SECRET is not set; using an ephemeral secret (reconnect tickets expire on restart)")
+	}
+	hub := signaling.NewHub(cfg)
+	app, err := webapp.New(cfg, hub)
+	if err != nil {
+		logger.Error("initialize web app", "err", err)
+		os.Exit(1)
+	}
+
+	srv := &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           app.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		if cfg.TLSCert != "" {
+			logger.Info("listening with TLS", "addr", cfg.Listen)
+			errCh <- srv.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+		} else {
+			logger.Warn("listening without TLS; terminate TLS in front of this process for any non-local use", "addr", cfg.Listen)
+			errCh <- srv.ListenAndServe()
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, http.ErrServerClosed) {
+			logger.Error("server stopped", "err", err)
+			hub.Close()
+			os.Exit(1)
+		}
+	case <-sigCh:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+		hub.Close()
+	}
+}

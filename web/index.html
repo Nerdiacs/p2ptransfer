@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#060913">
+<meta name="description" content="End-to-end encrypted, peer-to-peer file transfer. Your files never touch the server.">
+<title>P2PFT — private peer-to-peer file transfer</title>
+<link rel="stylesheet" href="{{CSS}}">
+</head>
+<body class="page-landing">
+<canvas id="bg" aria-hidden="true"></canvas>
+<div class="landing-wrap">
+<header class="topbar">
+<a class="brand" href="/" aria-label="P2PFT home"><span class="brand-mark" aria-hidden="true">◆</span><span class="brand-name">P2PFT</span></a>
+<nav class="topbar-actions" aria-label="Language">
+<div class="lang-switch" role="group" aria-label="Language" data-i18n-aria-label="nav.language">
+<button type="button" class="lang-btn" data-lang="en">EN</button>
+<button type="button" class="lang-btn" data-lang="de">DE</button>
+</div>
+</nav>
+</header>
+<main class="landing">
+<section class="hero">
+<div class="hero-copy">
+<p class="eyebrow" data-i18n="landing.eyebrow">End-to-end encrypted · peer-to-peer</p>
+<h1 data-i18n="landing.title">Send files like it’s 2003. Without the memory card.</h1>
+<p class="lead" data-i18n="landing.lead">Drop a file, share one link, and send it directly from your browser to your friend’s. The file never touches our server.</p>
+<div class="actions">
+<a class="btn btn-primary" href="/send" data-i18n="landing.cta">Send a file</a>
+<a class="btn btn-ghost" href="#how" data-i18n="landing.how">How it works</a>
+</div>
+<p class="micro" data-i18n="landing.memorySlots">1 LINK · 2 BROWSERS · 0 UPLOADS</p>
+</div>
+<div class="memory-card glass" aria-hidden="true">
+<div class="memory-head"><span data-i18n="landing.memoryLabel">MEMORY CARD 01</span><span class="led"></span><span data-i18n="landing.memoryReady">READY</span></div>
+<div id="memory-cells" class="memory-cells"></div>
+<div class="memory-foot"><span></span><span></span><span></span><span class="grow"></span><span class="memory-tag">P2PFT / 4 MB</span></div>
+</div>
+</section>
+<section id="how" class="section">
+<h2 data-i18n="landing.stepsTitle">Three steps. No account.</h2>
+<div class="cards three">
+<article class="card glass"><span class="step-index">01</span><h3 data-i18n="landing.step1Title">Drop it</h3><p data-i18n="landing.step1Body">Choose files on the sending device. They stay in that tab, and sensitive metadata is stripped locally before anything is sent.</p></article>
+<article class="card glass"><span class="step-index">02</span><h3 data-i18n="landing.step2Title">Share the link</h3><p data-i18n="landing.step2Body">The single-use link carries a fresh public key in its fragment. That fragment never reaches the server.</p></article>
+<article class="card glass"><span class="step-index">03</span><h3 data-i18n="landing.step3Title">Verify, then transfer</h3><p data-i18n="landing.step3Body">Compare six symbols and six digits out loud, accept, and data flows browser to browser in encrypted fixed-size records.</p></article>
+</div>
+</section>
+<section class="section">
+<h2 data-i18n="landing.truthTitle">What we can honestly promise</h2>
+<div class="cards two">
+<article class="card glass"><h3 data-i18n="landing.truth1Title">No uploads. No storage.</h3><p data-i18n="landing.truth1Body">The relay only sees small signaling messages. File bytes, names, hashes and decryption keys remain in the two browsers.</p></article>
+<article class="card glass"><h3 data-i18n="landing.truth2Title">You hold the keys.</h3><p data-i18n="landing.truth2Body">Ephemeral P-256 keys, AES-256-GCM records, and a 56-bit verification code checked out of band.</p></article>
+<article class="card glass"><h3 data-i18n="landing.truth3Title">Not anonymity.</h3><p data-i18n="landing.truth3Body">Peer-to-peer connections reveal IP addresses to the other side and to configured STUN/TURN servers. There are no accounts, cookies, analytics or third-party requests.</p></article>
+<article class="card glass"><h3 data-i18n="landing.truth4Title">Keep the tab open.</h3><p data-i18n="landing.truth4Body">Transfers resume after network hiccups while both tabs stay open. Reloading destroys the keys and requires a new link.</p></article>
+</div>
+</section>
+<section class="limits glass">
+<h2 data-i18n="landing.limitsTitle">Good to know</h2>
+<p data-i18n="landing.limitsBody">Links are single-use and expire. Padding hides exact file sizes, not timing or approximate volume. Only JPEG, PNG and WebP metadata can be inspected; other files are sent unchanged only after you confirm. WebRTC is not Tor-safe: Tor Browser cannot anonymously tunnel peer-to-peer UDP.</p>
+</section>
+</main>
+<footer class="site-footer">
+<span data-i18n="landing.footerNote">Open protocol. No tracking. Browser-native cryptography.</span>
+<span class="footer-links" data-legal-links hidden></span>
+<span class="footer-legal-note" data-legal-note hidden data-i18n="landing.legalNote">Legal information is provided by this deployment’s operator.</span>
+</footer>
+</div>
+<noscript><p class="noscript">JavaScript is required for encrypted transfers.</p></noscript>
+<script type="module" src="{{JS}}"></script>
+</body>
+</html>

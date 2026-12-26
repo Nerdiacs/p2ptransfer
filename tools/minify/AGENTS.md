@@ -1,0 +1,6 @@
+# tools/minify
+Build-only Go module (separate from server `go.mod`). `main.go` uses esbuild v0.28.2 (`github.com/evanw/esbuild`) to bundle/minify frontend assets; never imported by the server.
+- Flags: `-web web -out web/dist`. Cleans out dir, creates `assets/`. Builds worker (`src/workers/analyze.worker.js`, IIFE, entry `[name].[hash]`) first; injects `__WORKER_URL__` (hashed `/assets/...`) and `__BUILD_ID__` (FNV build id, non-security) via esbuild `define` into `app` and `landing` entries (ESM). Builds `src/app.css` separately. Lowercases hashed entry basenames (server only allows `[a-z0-9.-]`), writes files, `manifest.json` (compact), then copies `index.html`/`app.html` replacing `{{CSS}}`/`{{JS}}` and minifying comments/whitespace.
+- No source maps/legal comments shipped. `Write:false` + `Outdir` under `web/.asset-tmp` is required so `[hash]` resolves (otherwise esbuild reports `<stdout>`).
+- Generated `dist/` is checked in. Re-run after any frontend source change: `cd tools/minify && go run . -web ../../web -out ../../web/dist` (or Docker build). Never hand-edit `dist/`. esbuild stays build-time only; do not add it to the root module.
+- Update this guide for entrypoint/define/name/manifest changes. Verify `go run .` and `go test ./...` at repo root after rebuilding.

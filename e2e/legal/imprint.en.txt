@@ -1,0 +1,3 @@
+Demo deployment for automated tests.
+
+Operator: Example Operator, Example Street 1, 12345 Example City, example@example.invalid

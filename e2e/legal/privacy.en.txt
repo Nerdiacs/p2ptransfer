@@ -1,0 +1,5 @@
+This is a self-hosted demo instance of P2PFT.
+
+The relay processes connection metadata (IP address, room identifier, public signing material, WebRTC signaling) in memory for the duration of a session. It does not store files, file names, or encryption keys.
+
+This deployment uses no cookies, analytics, or third-party requests. Your browser stores only your language choice in local storage.

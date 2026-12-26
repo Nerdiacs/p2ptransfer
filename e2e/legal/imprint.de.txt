@@ -1,0 +1,3 @@
+Demo-Installation für automatisierte Tests.
+
+Betreiber: Beispielbetreiber, Beispielstraße 1, 12345 Beispielstadt, beispiel@example.invalid

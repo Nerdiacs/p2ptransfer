@@ -1,0 +1,9 @@
+/bin/
+/dist/
+/tools/minify/minify
+/web/node_modules/
+/e2e/node_modules/
+/e2e/test-results/
+/e2e/playwright-report/
+*.test
+coverage.out

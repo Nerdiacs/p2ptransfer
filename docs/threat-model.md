@@ -1,0 +1,96 @@
+# Threat model and honest limits
+
+This document is normative for security reviews. `SECURITY.md` lists the concrete engineering rules that implement it.
+
+## Assets
+
+1. File bytes, filenames, file sizes, hashes, MIME/format facts, and metadata removed/preserved.
+2. Session keys, ephemeral private keys, the shared secret, and the verification code.
+3. The user's IP address and network metadata.
+4. Integrity and availability of the honest endpoint's session state.
+
+## Trust boundaries
+
+| Component | Trust | Can observe | Cannot observe (if honest) |
+|---|---|---|---|
+| Host browser | Trusted endpoint | Files, keys, guest IP (P2P), all local state | — |
+| Guest browser | Trusted endpoint | Received files after auth, keys, host IP (P2P) | — |
+| Go relay | **Untrusted for content** | IPs, room ID, guest public key, SDP/ICE, timing, sizes of control frames, ticket, connection presence | Host public key (URL fragment), shared secret, verification code, manifest, filenames, file bytes, hashes, decryption keys |
+| STUN server | Untrusted | Requester public IP/port and timing | File content/keys |
+| TURN server (optional) | Untrusted, sees traffic volume | IPs, timing, encrypted DTLS/app-layer frames (all data records are fixed size; padding/noise encrypted) | Plaintext, manifest, keys |
+| Network observer | Untrusted | Encrypted WebSocket and WebRTC traffic, traffic volumes/timing | Payload content; exact size is obscured within padding bounds |
+| Malicious link holder / pending guest | Untrusted until verified | The link (room ID + host public key) and their own keys; must be accepted by host | Files until accepted and authenticated |
+| Malicious accepted peer (guest) | Trusted to receive the manifest/files the host chose to send | Data host sends | Other sessions; cannot send data frames to host |
+| Malicious signaling peer/server | Untrusted | Signaling channel; can drop, delay, replace, or replay signaling frames | E2EE content; substitution changes SAS and fails auth |
+
+### Critical caveat: the server serves the JavaScript
+
+End-to-end encryption runs in code delivered by the web origin. An attacker who can persistently modify the served HTML/JS (compromised server, CDN, DNS/TLS compromise, malicious operator) can steal files or keys before encryption. The architecture limits this with a small embedded codebase, no third-party scripts/fonts/CDNs, strict CSP/Trusted Types, reproducible builds, and no upload endpoint—but a browser application cannot cryptographically protect users from a malicious code publisher. High-assurance users should build from source and serve the audited static bundle themselves, or use a separately distributed native client. This is out of scope for the code-level controls and MUST be stated in operator documentation.
+
+## Threats and mitigations
+
+### T1. Relay reads files/names/metadata
+- All file bytes, manifests, names, roots, sizes, and transfer control travel only inside AES-256-GCM frames on the browser-to-browser DataChannel.
+- The relay route table has no upload/form/file endpoint. WebSocket signal data is capped at 64 KiB and only routed to the opposite role.
+- Host public key stays in the URL fragment. Verification code is derived locally and never sent.
+- E2E test captures all relay WebSocket frames and asserts absence of filename, metadata secrets, verification code, and public key.
+
+### T2. Malicious relay substitutes keys or injects data
+- The guest is pinned to `hostPub` from the URL fragment; the host explicitly compares a 56-bit SAS with the intended guest out of band.
+- If the relay swaps `C_pub`, the host and guest derive different transcripts and SAS; auth tokens and control keys differ. Neither side accepts application data from the substituted peer. E2E test mutates `request.pub` and asserts mismatched SAS and an auth failure before any manifest is accepted.
+- Every frame is AEAD-protected with AAD binding session transcript, role/direction, channel, file, epoch, counter, and type/length semantics. Wrong-direction keys, counter replays, edits, truncations, and old-transport replays fail.
+- A malicious relay can still deny service (drop/block signaling), which is unavoidable without an anonymous independent channel.
+
+### T3. Eavesdropper / traffic analysis
+- Application-layer E2E sits above DTLS; TURN or a compromised relay cannot decrypt.
+- Records are fixed 16 KiB; manifests/control are bucket-padded; random NOISE records and in-record random padding are indistinguishable from data without keys (all authenticated ciphertext).
+- Padding mode adds a random percentage per attempt so repeated sends of the same file differ in wire size. Exact size is not revealed; however total volume is bounded by the extra cap and timing/throughput can still leak coarse information. Constant-rate shaping and cover traffic are out of scope.
+- Filename lengths and file counts are hidden within encrypted control-frame buckets only up to bucket granularity (256/1024/4096/16384/65536 bytes). The bucket is visible to a network observer. Number of data records over time reveals approximate total volume and duration.
+
+### T4. Unauthorized guest / link leakage
+- 128-bit room IDs limit guessing; uniform `unavailable` avoids room enumeration.
+- One pending guest per room; host acceptance is required; room is sealed on accept.
+- Reject / pending timeout / guest leaving / link expiry destroys the room and host key; host generates a fresh key and link. A rejected key is never reused.
+- A bearer link can be used by whoever obtains it first. The host's out-of-band SAS comparison detects a wrong guest; the host MUST reject on mismatch. If the link itself is replaced in transit by an attacker who also controls the host-equivalent endpoint, no protocol can distinguish that without an authenticated out-of-band identity; SAS comparison with the intended human is the mitigation.
+
+### T5. Malicious or buggy peer sends arbitrary data
+- **Guest→host:** guest may send only encrypted control frames after auth; binary data frames from guest are a protocol error. Control messages have strict schemas, state checks, and numeric bounds; host validates manifests it created, ACK ranges, file/epoch IDs, and resume state (bytes ≤ size, verified ⇒ full size).
+- **Host→guest:** guest accepts data only after host auth, accepted SAS by host (implicit in session start), manifest validation, and its own explicit acceptance. The active file must be the next unverified manifest file; file/epoch/counter must match; DATA length ≤ max and total ≤ declared size; record counts are bounded; END requires exact size and Merkle root equals the authenticated manifest root. Files are never rendered as HTML.
+- Filenames in manifests must already equal the canonical sanitizer output (no traversal, controls, bidi/format chars, reserved Windows names, trailing dots/spaces; ≤200 UTF-8 bytes). Download uses `application/octet-stream` with `<a download>`.
+- GCM failures, malformed frames, invalid JSON, wrong message shapes, replays, or impossible state abort the session; no partial file is offered.
+- Memory: receiver buffers at most one file's plaintext parts (the assembled Blob) plus a 1 MiB Merkle leaf buffer; sender reads in 8 MiB chunks and keeps at most 64 records (~1 MiB) in flight. Control messages are ≤64 KiB. Decoy counts are bounded by the 25% + 128 MiB cap and receiver record bound. Manifest ≤32 files. Metadata inspection loads at most 256 MiB per file in a worker.
+- Known limit: a malicious authenticated host can still send up to the allowed decoy count; it cannot bypass record bounds or make the guest accept a file not matching the manifest. Host is the party choosing what to send.
+
+### T6. Keys and nonce reuse
+- Ephemeral P-256 private keys are non-extractable and never persisted. Raw shared secret is imported then zero-filled in a `finally`; derived raw key bytes are zero-filled after import where possible.
+- Control keys include a fresh random `transportId` per transport; counters reset safely. Data keys include `(fileId, epoch)`; epoch increments on every resume/pause; GCM nonces are `0^32 || counter u64` and counters monotonic from 0.
+- Receiver never decrypts data frames for unexpected file/epoch, so the sender's key-use invariant is matched. Counter exhaustion (u64) is unreachable; epoch overflow is rejected.
+- JavaScript cannot guarantee memory wiping after GC or protect against a compromised browser/OS; keys are dropped by reference and are non-extractable.
+
+### T7. Signaling abuse and resource exhaustion
+- Origin allowlist (exact configured origins or same Host); WebSocket read limit 70 KiB; strict JSON with no unknown fields; per-IP token buckets for room creation and join; global room/connection caps; one room/role binding per connection; bounded outbound queues (slow clients disconnected); 25 s pings; bounded room/pending/session TTLs; unbound connections expire after 20 s; signals only relayed within a sealed session and ≤64 KiB.
+- Tickets are HMAC-SHA256 signed, role-bound, expire with the session, and only authorize signaling routing. Malformed/expired/tampered tickets close the socket with `invalid_ticket`.
+- No message is logged with identifiers or payload. Rate limits per IP require trusting `X-Forwarded-For` only when explicitly configured (`P2PFT_TRUST_PROXY=true`); misconfiguration can let clients spoof IPs, so the default ignores that header.
+- The relay does not queue signals. A peer that is offline causes `peer_offline`; clients regenerate offers when presence returns.
+
+### T8. Metadata leakage from sent files
+- Supported formats (JPEG, PNG, WebP) are parsed in a worker with strict structural validation. A non-null strip policy rebuilds containers from an allowlist for image data; all sensitive EXIF tags are removed/kept per category, and mixed/unclassified containers (XMP, IPTC, unknown APP/chunks, MakerNote, thumbnails, unknown EXIF tags) are dropped whenever any stripping is active. ICC/display chunks and technical EXIF settings needed for correct rendering are retained.
+- Malformed supported files fail closed (no output, host UI error) unless the host explicitly selects Keep all. Unsupported/oversized files are not inspected and require explicit acknowledgement before a link is offered; the UI says they are sent unchanged. The worker cannot claim "clean" for formats it does not parse.
+- Source files are never modified; sanitized copies are separate Blobs. See `docs/metadata-stripping.md` for exact behavior and limits.
+
+### T9. Web platform issues
+- CSP: `default-src 'none'`, self-only scripts/styles/workers/connect/images, no inline code, `require-trusted-types-for 'script'`, narrow `p2pft-worker` Trusted Types policy for the worker URL. DOM rendering uses `textContent` and `createElement`; no HTML injection sinks.
+- No cookies, analytics, external fonts, CDNs, or third-party requests. `localStorage` holds only the language choice. Legal text is escaped server-side.
+- Security headers include no-referrer, nosniff, frame denial, COOP/CORP, restrictive Permissions-Policy, no-store HTML/API, immutable hashed assets, HSTS only over TLS.
+- Web Crypto requires a secure context: HTTPS or localhost. Serving over plain HTTP on a LAN is unsupported for real use.
+
+## Non-goals / residual risks
+
+- **No network anonymity.** P2P reveals IPs to the peer, relay, STUN, and optional TURN. **Tor is not supported:** Tor Browser cannot tunnel WebRTC UDP through Tor; enabling WebRTC can leak the real IP. A future Tor-safe mode would need an E2E-encrypted relay over WebSocket through an onion service (not P2P), with relay-visible traffic analysis.
+- **No post-quantum confidentiality.** X25519/ML-KEM hybrids are not available in interoperable Web Crypto without extra JS libraries; P-256 ephemeral keys protect current sessions only. One-time links and forward secrecy limit long-term exposure, but harvest-now/decrypt-later is not addressed.
+- **Page reload loses the session and resume capability.** Both tabs must stay open; resume is in-memory only.
+- **Large files depend on browser memory and Blob storage.** The receiver assembles verified files as Blob parts; very large files may exhaust browser storage/memory. Tabs can be throttled/suspended in background; keep them visible.
+- **No multi-file archive or folder support;** files are sequential top-level downloads. Multiple downloads may prompt the browser.
+- **Compromised endpoints, browser 0-days, malicious extensions, and a malicious code publisher** are out of scope cryptographically.
+- **The relay can deny service, correlate connections, and observe signaling metadata.** It cannot read content if endpoints and served code are honest.
+- **ICE/TURN availability:** without a configured STUN/TURN service, only LAN/localhost candidates may connect. Operators choosing third-party STUN/TURN reveal user IPs to those parties.

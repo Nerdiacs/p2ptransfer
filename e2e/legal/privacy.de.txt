@@ -1,0 +1,5 @@
+Dies ist eine selbst betriebene Demo-Instanz von P2PFT.
+
+Die Vermittlung verarbeitet Verbindungsmetadaten (IP-Adresse, Raumkennung, öffentliches Schlüsselmaterial, WebRTC-Signalisierung) nur im Arbeitsspeicher für die Dauer einer Sitzung. Dateien, Dateinamen und Verschlüsselungsschlüssel werden nicht gespeichert.
+
+Diese Installation verwendet keine Cookies, Analyse oder Fremdanfragen. Der Browser speichert nur die Sprachwahl im Local Storage.

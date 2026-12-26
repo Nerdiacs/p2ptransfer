@@ -1,0 +1,144 @@
+# P2PFT — private peer-to-peer file transfer
+
+P2PFT is a small, self-hostable web tool for sending files directly from one browser to another. The Go relay only helps two browsers meet; files, filenames, metadata and decryption keys never touch the server. The UI is a hand-written, dependency-free JavaScript app with a cyberpunk glass theme and a live canvas background that reflects transfer state.
+
+## What it does
+
+- Drop files as the host; they stay in that browser tab.
+- Get a single-use link whose URL fragment pins an ephemeral P-256 host public key. The fragment never leaves the browser.
+- The guest opens the link, generates its own single-use keypair, and compares six symbols + six digits with the host out of band.
+- After both sides consent, a direct WebRTC DataChannel carries fixed-size AES-256-GCM records. The guest verifies each file's Merkle root before saving it.
+- Metadata is stripped locally by default for JPEG, PNG and WebP, with global and per-file/category controls. Other formats are sent unchanged only after explicit acknowledgement.
+- Pause/resume and transport/relay hiccups recover from committed bytes with fresh epoch keys while both tabs stay open.
+- English and German UI, browser-locale detection, optional operator-supplied privacy/imprint pages.
+
+Read [docs/threat-model.md](docs/threat-model.md) for what is and is not protected. In short: no accounts, no cookies/tracking, no file upload; P2P exposes IP addresses, the relay/STUN/TURN can observe signaling metadata, WebRTC is not Tor-safe, and a malicious publisher of the served JavaScript can compromise any web app.
+
+## Quick start
+
+Requirements on your machine: **GNU Make and Docker**. No Go, Node or browser installation is needed.
+
+```sh
+make            # prints help, then builds the production image with Docker
+make run        # builds and serves http://localhost:8080
+make test       # Go tests (race) + JS unit tests in containers
+make e2e        # browser end-to-end tests in the Playwright container
+make check      # docs guard + unit tests + e2e
+```
+
+`make help` lists all targets. Bare `make` is `all: help build`, exactly as requested. The runtime image is multi-stage, static, distroless, non-root and works with a read-only root filesystem.
+
+For a local demo without Make:
+
+```sh
+docker build -t p2pft:local .
+docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -p 8080:8080 -e P2PFT_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 p2pft:local
+```
+
+Open two browser windows (one normal, one private) at `http://localhost:8080`. Without configured STUN/TURN the browsers connect using host candidates; this works on localhost/LAN. For transfers across NATs configure ICE servers (below).
+
+## Configuration
+
+All settings are environment variables. Defaults are safe for local evaluation.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `P2PFT_LISTEN` | `:8080` | Listen address. |
+| `P2PFT_PUBLIC_ORIGINS` | empty (same Host allowed) | Comma-separated browser origins allowed for WebSocket upgrades, e.g. `https://send.example.org`. Use exact scheme+host(+port), no path. |
+| `P2PFT_TLS_CERT`, `P2PFT_TLS_KEY` | empty | Optional PEM files to serve TLS directly (both or neither). Otherwise terminate TLS in front. HSTS is emitted only for TLS requests. |
+| `P2PFT_ICE_SERVERS` | `[]` | JSON array of `RTCIceServer` objects, e.g. `[{"urls":["stun:stun.example.org:3478"]},{"urls":"turn:turn.example.org:3478","username":"u","credential":"p"}]`. Self-hosted coturn recommended. No third-party ICE servers are contacted by default. |
+| `P2PFT_TURN_URLS`, `P2PFT_TURN_SECRET`, `P2PFT_TURN_TTL` | empty, empty, `1h` | Optional coturn REST-auth (`use-auth-secret`) credentials. Set URLs and secret together; `/api/config` returns a per-request username `<expiryUnix>:p2pft` and `base64(HMAC-SHA1(secret, username))`, valid for `TURN_TTL` (max 24h). The shared secret never reaches browsers. URLs must be `turn:`/`turns:`. |
+| `P2PFT_SESSION_SECRET` | random per start | 32 bytes as unpadded base64url. Enables HMAC reconnect tickets to survive relay restarts. Generate with `openssl rand -base64 43 | tr '+/' '-_' | tr -d '='`. |
+| `P2PFT_ROOM_TTL` | `10m` | Lifetime of a waiting link. |
+| `P2PFT_PENDING_TTL` | `2m` | Time the host has to accept/reject a pending guest. |
+| `P2PFT_SESSION_TTL` | `12h` | Sealed session/ticket lifetime. |
+| `P2PFT_MAX_ROOMS`, `P2PFT_MAX_CONNECTIONS` | `5000`, `10000` | Global in-memory limits. |
+| `P2PFT_TRUST_PROXY` | `false` | Set `true` only behind a proxy that overwrites `X-Forwarded-For`; used solely for per-IP rate limiting. |
+| `P2PFT_LEGAL_DIR` | empty | Optional directory with `privacy.en.txt`, `privacy.de.txt`, `imprint.en.txt`, `imprint.de.txt`. Non-empty files enable localized legal pages and footer links; empty/missing files are omitted. |
+
+### Production checklist
+
+- Serve over HTTPS (terminate at a reverse proxy or mount TLS cert/key). Web Crypto requires a secure context.
+- Set `P2PFT_PUBLIC_ORIGINS` to the exact HTTPS origin(s). Keep `P2PFT_TRUST_PROXY` off unless your proxy strips incoming `X-Forwarded-For`.
+- Set a stable random `P2PFT_SESSION_SECRET` so reconnect tickets survive restarts.
+- Configure self-hosted STUN/TURN. Symmetric NATs need TURN; TURN relays encrypted traffic and sees IPs/volume. Prefer `P2PFT_TURN_URLS` + `P2PFT_TURN_SECRET` (coturn `static-auth-secret`/`use-auth-secret`) over long-lived static credentials in `P2PFT_ICE_SERVERS`.
+- Supply legal pages if your jurisdiction requires them. Landing and privacy copy disclose what the relay sees.
+- Keep the container non-root/read-only/no-capabilities, disable access logging of room URLs (`/t/...`) or redact paths, and publish reproducible builds.
+- Do not advertise Tor anonymity. Tor Browser cannot safely tunnel WebRTC UDP; a Tor-safe mode would require an encrypted relay over an onion service (not implemented, not P2P).
+
+## How it works
+
+```text
+Host browser                         Go relay                         Guest browser
+┌──────────────────┐   WebSocket    ┌──────────────┐   WebSocket    ┌──────────────────┐
+│ files + keys     │ ─────────────► │ rooms/tickets│ ─────────────► │ keys stay local  │
+│ stay in this tab │ ◄───────────── │ SDP/ICE only │ ◄───────────── │                  │
+└────────┬─────────┘                └──────────────┘                └─────────┬────────┘
+         │          WebRTC DataChannel: E2E fixed-size records              │
+         └───────────────────────────────────────────────────────────────────┘
+```
+
+- **Handshake:** ephemeral ECDH P-256, transcript hash, HKDF-SHA-256 keys, 56-bit emoji+digit SAS checked out of band.
+- **Authentication:** every new WebRTC transport has a random `transportId`, fresh directional AES-GCM control keys, and HMAC `auth` frames before any manifest/data.
+- **Transfer:** manifest encrypted, guest accepts, files sent sequentially in fixed 16 KiB frames with private counters, ACKs every 8 records, 64-record window, random NOISE decoys and random padding inside ciphertext. Receiver verifies size + streaming Merkle root before exposing a download.
+- **Resume:** pause or transport loss increments each unverified file's epoch, deriving a new key; guest reports committed bytes and verified flags; transfer continues under fresh nonces.
+- **Relay:** in-memory only; strict JSON schemas; Origin checks; rate limits; bounded queues; no payload logs; seal-on-accept; stateless HMAC reconnect tickets.
+
+Normative details are in [docs/protocol.md](docs/protocol.md). Metadata behavior is in [docs/metadata-stripping.md](docs/metadata-stripping.md).
+
+## Metadata stripping
+
+Default policy strips location, device identifiers, dates, author/owner, software/editing history, and comments/embedded data. Per-file select offers Strip / Keep all / Custom… plus a category checklist; Apply to all applies the global default. Analysis and rewriting happen in a Worker and never touch the source file.
+
+- JPEG, PNG, WebP are inspected by content, not extension.
+- EXIF is rewritten through a strict allowlist/tag classifier (little/big endian); PNG text/eXIf/tIME and WebP EXIF/XMP/VP8X are handled.
+- Mixed containers (XMP, IPTC/Photoshop, MakerNotes, thumbnails, unknown EXIF/APP/chunks) are always dropped whenever any stripping is active.
+- Malformed supported files fail closed unless the host explicitly chooses Keep all. Unsupported or >256 MiB files require an acknowledgement and are sent unchanged.
+- PDF, Office, audio/video, HEIC/AVIF, TIFF, archives are not inspected in this version.
+
+## Repository map and dependencies
+
+```text
+cmd/p2pft/                 process entrypoint
+internal/config/           env parsing/validation (single source of settings)
+internal/signaling/        in-memory rooms/sessions, WebSocket handler, tickets, rate limits
+internal/webapp/           embedded assets, headers/CSP, config API, optional legal pages
+internal/protocoltest/     independent Go stdlib verification of JS protocol vectors
+web/                       embed.go + source HTML + checked-in minified dist/
+web/src/core/              encoding, crypto/handshake, frames, Merkle, manifests, padding
+web/src/protocol/          SecureSession state machine (auth, manifest, transfer, resume)
+web/src/net/               small WebSocket wrapper
+web/src/strip/             JPEG/PNG/WebP/EXIF parsers and sanitizers
+web/src/workers/           metadata analysis + Merkle worker
+web/src/app/               host/guest controllers, DOM helpers, config, chrome
+web/src/i18n/              en/de dictionaries + locale detection
+web/src/bg/                canvas "neon memory lattice" background
+web/tests/                 Node tests + deterministic protocol vectors
+tools/minify/              esbuild-based bundler/minifier (separate Go module)
+e2e/                       Playwright tests, legal fixtures, test Dockerfile
+docs/                      protocol, threat model, metadata stripping
+```
+
+Runtime/build dependencies are deliberately tiny:
+
+- **Go runtime:** `github.com/coder/websocket` **v1.8.17** only (direct and transitive count: one; active release Dec 2026). Everything else is Go stdlib.
+- **Build-time only:** `esbuild` **v0.28.2** in `tools/minify` (separate module so it never enters the server module graph).
+- **Test-only:** Node test runner and `@playwright/test` **1.66.1** in `e2e/`; no test package ships in the runtime image.
+- **Frontend runtime:** zero packages. No JS framework, no CSS framework, no crypto library, no i18n library, no WebRTC library. CSS is an in-repo design system. Fonts are system fonts.
+
+`web/dist/` is checked in, minified and content-hashed so `go build`/`go test` work without local Node. Rebuild it with the Docker build or `cd tools/minify && go run . -web ../../web -out ../../web/dist`.
+
+Every feature folder contains an `AGENTS.md` describing purpose, files, invariants and required doc updates. Read root [AGENTS.md](AGENTS.md) and [SECURITY.md](SECURITY.md) before contributing.
+
+## Testing
+
+- `make test`: `go test -race ./...` (config, relay lifecycle, tickets, rate limits, Origin checks, headers, legal pages, protocol vectors) and `node --test web/tests/*.test.mjs` (crypto, frames, Merkle, padding, filename sanitizer, manifest validation, metadata fixtures, i18n parity, fixed vectors).
+- `make e2e`: Playwright browser tests cover landing/i18n/legal pages, default stripping and relay-frame secrecy, keep-all vs custom metadata policy, unsupported/malformed file gates, pause/resume + forced transport loss with hash equality, malicious signaling substitution (SAS mismatch + auth failure), reject/decline/invalid links. Tests run against two real Chromium contexts with real WebRTC and Web Crypto.
+- `make check-docs`: ensures `SECURITY.md` and every tracked feature folder's `AGENTS.md` exist and are non-empty.
+
+If Docker is not available in a development sandbox, the equivalent direct commands are `go test -race ./...`, `node --test web/tests/*.test.mjs` from `web/`, and `cd e2e && npx playwright install chromium && npx playwright test` (Node 26, Go 1.27.3, Chromium deps required).
+
+## Known limitations
+
+See [docs/threat-model.md](docs/threat-model.md). Highlights: no Tor/network anonymity; no post-quantum security; reload loses keys and resume; large files depend on browser memory; only JPEG/PNG/WebP metadata inspected; no folder/archive transfers; no mobile background guarantee; traffic volume/timing remains observable; the host must actually compare the verification code out of band; WebRTC may fail without STUN/TURN; TURN sees encrypted traffic metadata.

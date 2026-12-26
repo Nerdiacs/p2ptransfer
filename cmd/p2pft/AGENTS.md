@@ -1,0 +1,6 @@
+# cmd/p2pft
+Process entrypoint only (`main.go`).
+- Loads `config.LoadFromEnv`, starts `signaling.NewHub`, builds `webapp.New`, serves HTTP or TLS with sane timeouts, handles SIGINT/SIGTERM, closes hub.
+- `version` is set by `-ldflags "-X main.version=…"`; logs must never include secrets, room IDs, keys, IPs, or payloads.
+- TLS cert/key must be configured together; without TLS warn that a TLS terminator is required. Do not add request logging of `/t/...`.
+- Update this file when startup, shutdown, flags, or log fields change. Run `go test ./...` and build the binary.
