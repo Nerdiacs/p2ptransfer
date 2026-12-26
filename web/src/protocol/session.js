@@ -101,7 +101,6 @@ export class SecureSession {
     // Guest state
     this.manifestState = 'none'; // none | pending | accepted | declined
     this.guestFiles = new Map();
-    this.guestFileOrder = [];
 
     if (this.role === 'h') {
       const list = Array.isArray(opts.files) ? opts.files : [];
@@ -855,7 +854,6 @@ export class SecureSession {
     this.manifest = manifest;
     this.manifestState = 'pending';
     this.guestFiles = new Map();
-    this.guestFileOrder = manifest.files.map((f) => f.id);
     for (const f of manifest.files) this.guestFiles.set(f.id, this._newGuestFileState(f));
     this.emit('manifest', { manifest });
   }

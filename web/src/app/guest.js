@@ -29,9 +29,7 @@ export class GuestController {
 
     this.phase = 'boot';
     this.terminal = null;
-    this.notice = null;
     this.roomId = null;
-    this.hostPubRaw = null;
     this.identity = null;
     this.connection = null;
     this.sas = null;
@@ -114,7 +112,6 @@ export class GuestController {
       return;
     }
     this.roomId = roomId;
-    this.hostPubRaw = hostPub;
     this.phase = 'joining';
     this.render();
     this.updateBg();
@@ -427,7 +424,6 @@ export class GuestController {
     this.peerOnline = false;
     this.phase = 'ended';
     this.terminal = { titleKey, bodyKey, vars, isError };
-    this.notice = null;
     this.render();
     this.updateBg();
     this.updateStatus();

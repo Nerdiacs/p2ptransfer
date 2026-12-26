@@ -33,7 +33,6 @@ type Server struct {
 	cssPath   string
 	assets    map[string]asset
 	legal     map[string]map[string]string // page -> lang -> text
-	legalHTML *template.Template
 }
 
 type asset struct {
@@ -106,8 +105,6 @@ func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 	if err := s.loadLegal(cfg.LegalDir); err != nil {
 		return nil, err
 	}
-	s.legalHTML = legalTemplate
-
 	return s, nil
 }
 
@@ -302,7 +299,7 @@ func (s *Server) serveLegal(w http.ResponseWriter, r *http.Request, page string)
 		Back:  map[string]string{"en": "Back", "de": "Zurück"}[lang],
 	}
 	var buf bytes.Buffer
-	if err := s.legalHTML.Execute(&buf, data); err != nil {
+	if err := legalTemplate.Execute(&buf, data); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}

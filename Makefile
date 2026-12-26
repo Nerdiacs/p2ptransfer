@@ -10,7 +10,7 @@ NODE_TEST_IMAGE ?= node:26-bookworm-slim
 
 FEATURE_DIRS := cmd/p2pft internal/config internal/signaling internal/webapp internal/protocoltest \
 	web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n web/src/bg web/src/net \
-	web/src/workers web/tests tools/minify e2e
+	web/src/workers web/tests tools/minify e2e docs
 
 .DEFAULT_GOAL := all
 .PHONY: all help build run test e2e check check-docs clean check-docker
@@ -33,9 +33,6 @@ build: check-docker ## Build the production Docker image (multi-stage, distroles
 run: build ## Build and run locally on http://localhost:8080 (read-only, no capabilities)
 	$(DOCKER) run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
 		-p 8080:8080 -e P2PFT_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 $(IMAGE)
-
-test-docs: check-docs
-	@echo "documentation guard passed"
 
 check-docs: ## Verify SECURITY.md and every feature folder's AGENTS.md exist and are non-empty
 	@test -s SECURITY.md || { echo "missing SECURITY.md"; exit 1; }
