@@ -39,6 +39,12 @@ func TestWrapInjectsReloadScriptIntoPages(t *testing.T) {
 			t.Errorf("%s: CSP changed: %q", path, got)
 		}
 	}
+
+	version := httptest.NewRecorder()
+	handler.ServeHTTP(version, httptest.NewRequest(http.MethodGet, versionPath, nil))
+	if got := version.Body.String(); got != "build-42" {
+		t.Errorf("version response = %q, want exact injected data-build value", got)
+	}
 }
 
 func TestWrapLeavesOtherResponsesAndStatusesAlone(t *testing.T) {
@@ -82,7 +88,7 @@ func TestDevEndpoints(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, versionPath, nil))
-	if rec.Code != http.StatusOK || rec.Body.String() != "build-99\n" {
+	if rec.Code != http.StatusOK || rec.Body.String() != "build-99" {
 		t.Fatalf("version response: status %d body %q", rec.Code, rec.Body.String())
 	}
 	if rec.Header().Get("Cache-Control") != "no-store" {

@@ -54,7 +54,7 @@ func Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case versionPath:
-			serveDevText(w, r, "text/plain; charset=utf-8", []byte(version+"\n"))
+			serveDevText(w, r, "text/plain; charset=utf-8", []byte(version))
 			return
 		case scriptPath:
 			serveDevText(w, r, "text/javascript; charset=utf-8", []byte(reloadScript))
