@@ -1,7 +1,6 @@
 .git
 .gitignore
 .dockerignore
-bin
 dist/dev
 dist/release/web
 e2e/node_modules

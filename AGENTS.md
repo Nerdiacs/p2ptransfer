@@ -21,8 +21,8 @@ P2PTransfer (internally P2PFT) is a zero-knowledge browser P2P file transfer. Th
 9. No test hooks in production bundles. Browser tests inject helpers via Playwright `addInitScript`/`routeWebSocket`.
 
 ## Commands
-- `make` = help + Docker product build; `make help`; `make build`; `make release`; `make dev`; `make assets`; `make run`; `make test`; `make e2e`; `make check`; `make check-docs`; `make clean`.
-- Direct without Docker: build release assets into `dist/release/web` with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web`, then `go test -race ./...`; build dev assets with `-mode dev -out ../../dist/dev/web` and compile with `go build -tags dev ./cmd/p2pft`; Node tests `cd web && node --test tests/*.test.mjs`; E2E `cd e2e && npx playwright test`.
+- `make` = help + Docker production build; `make help`; `make build`; `make release`; `make dev`; `make assets`; `make run`; `make test`; `make e2e`; `make check`; `make check-docs`; `make clean`.
+- Direct without Docker: build release assets into `dist/release/web` with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web`, then `go test -race ./...`; build dev assets with `-mode dev -out ../../dist/dev/web` and compile with `go build -tags dev ./cmd/p2pft`; minify tests `cd tools/minify && go test ./...`; Node tests `cd web && node --test tests/*.test.mjs`; E2E `cd e2e && npx playwright test`.
 - Go version 1.27.3. Runtime Go dependency: `github.com/coder/websocket v1.8.17` only. Build tool: esbuild v0.28.2. E2E: @playwright/test 1.66.1.
 
 ## Layout

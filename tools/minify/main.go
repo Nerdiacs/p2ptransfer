@@ -48,8 +48,8 @@ func main() {
 	if err != nil {
 		die("resolve output dir: %v", err)
 	}
-	if outAbs == webAbs || strings.HasPrefix(webAbs, outAbs+string(filepath.Separator)) {
-		die("output directory must not contain the web source directory")
+	if pathContains(outAbs, webAbs) || pathContains(webAbs, outAbs) {
+		die("output directory must not overlap the web source directory")
 	}
 
 	assetsDir := filepath.Join(*outDir, "assets")
@@ -94,7 +94,10 @@ func main() {
 		"landing": "/assets/" + landing.name,
 		"css":     "/assets/" + css.name,
 	}
-	manifestJSON, _ := json.Marshal(manifest)
+	manifestJSON, err := json.Marshal(manifest)
+	if err != nil {
+		die("encode manifest: %v", err)
+	}
 	if err := os.WriteFile(filepath.Join(*outDir, "manifest.json"), manifestJSON, 0o644); err != nil {
 		die("write manifest: %v", err)
 	}
@@ -119,6 +122,14 @@ func main() {
 
 	fmt.Printf("%s: built %s (%d B), %s (%d B), %s (%d B), %s (%d B)\n",
 		*mode, app.name, len(app.data), landing.name, len(landing.data), worker.name, len(worker.data), css.name, len(css.data))
+}
+
+func pathContains(parent, child string) bool {
+	rel, err := filepath.Rel(parent, child)
+	if err != nil {
+		return false
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
 func modeMinifies(mode string) (bool, error) {
