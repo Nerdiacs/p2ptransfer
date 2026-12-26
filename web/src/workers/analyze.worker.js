@@ -1,7 +1,7 @@
 // Local metadata analysis, stripping and Merkle hashing. Runs off the main thread;
 // bytes returned to it never leave the browser.
 import { sanitizeFilename } from '../core/manifest.js';
-import { computeMerkleRoot, rootToB64 } from '../core/merkle.js';
+import { computeMerkleRoot, computeMerkleRootFromBytes, rootToB64 } from '../core/merkle.js';
 import { CATEGORIES } from '../strip/report.js';
 import { MAX_INSPECT_BYTES, detectFormat, extensionMatches, processFormat } from '../strip/index.js';
 
@@ -27,8 +27,10 @@ async function analyze(msg) {
   const keepAll = mode === 'keep';
   const strip = keepAll ? null : safeStripMap(requestedStrip);
 
-  const finish = async ({ output, inspected, needsAck, error, entries, notes }) => {
-    const root = rootToB64(await computeMerkleRoot(output));
+  // When the bytes are already in memory (supported files), hash them directly
+  // instead of streaming the output Blob back through the file API.
+  const finish = async ({ output, rootBytes = null, inspected, needsAck, error, entries, notes }) => {
+    const root = rootToB64(rootBytes ? await computeMerkleRootFromBytes(rootBytes) : await computeMerkleRoot(output));
     const finalNotes = [...new Set(notes || [])];
     if (extMismatch) finalNotes.push('extensionMismatch');
     return {
@@ -59,7 +61,7 @@ async function analyze(msg) {
     const code = normalizeError(err, 'malformed');
     if (keepAll) {
       // Keep-all is an explicit request for the untouched original.
-      return finish({ output: file, inspected: false, needsAck: false, notes: ['malformedKept'], error: code });
+      return finish({ output: file, rootBytes: bytes, inspected: false, needsAck: false, notes: ['malformedKept'], error: code });
     }
     return { requestId: msg.requestId, id, ok: false, error: code, format };
   }
@@ -67,10 +69,11 @@ async function analyze(msg) {
   const notes = [...result.report.notes];
   if (!result.report.entries.length) notes.push('noSensitiveFound');
   if (keepAll) {
-    return finish({ output: file, inspected: true, needsAck: false, entries: result.report.entries, notes });
+    return finish({ output: file, rootBytes: bytes, inspected: true, needsAck: false, entries: result.report.entries, notes });
   }
   return finish({
     output: new Blob([result.output], { type: 'application/octet-stream' }),
+    rootBytes: result.output,
     inspected: true, needsAck: false, entries: result.report.entries, notes,
   });
 }

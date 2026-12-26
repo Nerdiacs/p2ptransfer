@@ -10,7 +10,7 @@ import {
   DATA_RECORD_BYTES, DATA_CIPHERTEXT_BYTES, DATA_PLAINTEXT_BYTES, MAX_DATA_CHUNK,
   RECORD_DATA, RECORD_NOISE, RECORD_END, MAX_CONTROL_JSON_BYTES,
 } from '../src/core/frames.js';
-import { computeMerkleRoot, rootToB64 } from '../src/core/merkle.js';
+import { computeMerkleRoot, computeMerkleRootFromBytes, MerkleAccumulator, rootToB64 } from '../src/core/merkle.js';
 import { sanitizeFilename, validateManifest } from '../src/core/manifest.js';
 import { decoyCount, maxDecoysForBytes, PadPool } from '../src/core/padding.js';
 import { randomBytes, randomId } from '../src/core/encoding.js';
@@ -235,7 +235,6 @@ test('different room IDs produce different transcripts and SAS', async () => {
 });
 
 test('streaming Merkle accumulator matches one-shot root for arbitrary chunking', async () => {
-  const { MerkleAccumulator } = await import('../src/core/merkle.js');
   for (const size of [0, 1, 1000, 1024 * 1024 - 1, 1024 * 1024, 1024 * 1024 + 1, 2 * 1024 * 1024 + 12345]) {
     const data = randomBytes(size);
     const oneShot = await computeMerkleRoot(new Blob([data]));
@@ -263,4 +262,18 @@ test('ProtocolError keeps its machine-readable code', async () => {
   assert.equal(err.code, 'auth_failed');
   const err2 = new ProtocolError('bad', 'custom_code');
   assert.equal(err2.code, 'custom_code');
+});
+
+test('Merkle helpers agree across bytes, Blob streaming and single-call fast path', async () => {
+  const data = randomBytes(3 * 1024 * 1024 + 12345);
+  const fromBytes = await computeMerkleRootFromBytes(data);
+  const fromBlob = await computeMerkleRoot(new Blob([data.subarray(0, 1024 * 1024), data.subarray(1024 * 1024)]));
+  const wholeUpdate = new MerkleAccumulator(data.length);
+  await wholeUpdate.update(data);
+  assert.deepEqual(fromBytes, fromBlob);
+  assert.deepEqual(await wholeUpdate.finalize(), fromBytes);
+  await assert.rejects(() => computeMerkleRootFromBytes('not bytes'));
+  await assert.rejects(() => computeMerkleRoot('not a Blob'));
+  const overflow = new MerkleAccumulator(4);
+  await assert.rejects(() => overflow.update(new Uint8Array(5)));
 });
