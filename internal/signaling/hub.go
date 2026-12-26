@@ -565,10 +565,6 @@ func (h *Hub) closeSessionClientsLocked(s *session, host, guest *client, reason 
 	}
 }
 
-func (h *Hub) sessionTTLSeconds() int64 {
-	return int64(math.Ceil(h.cfg.SessionTTL.Seconds()))
-}
-
 func secondsUntil(t, now time.Time) int64 {
 	secs := int64(math.Ceil(t.Sub(now).Seconds()))
 	if secs < 1 {

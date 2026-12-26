@@ -1,5 +1,5 @@
 // Losslessly strips selected JPEG metadata segments without touching entropy data.
-import { addEntry, emptyStripMap, mergeReport, newReport } from './report.js';
+import { addEntry, mergeReport, newReport } from './report.js';
 import { processTiff } from './exif.js';
 
 const EXIF_PREFIX = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00];
@@ -188,8 +188,4 @@ export function processJpeg(bytes, strip) {
   let offset = 2;
   for (const piece of out) { output.set(piece, offset); offset += piece.length; }
   return { output, report, changed };
-}
-
-export function jpegEmptyStripForTests() {
-  return emptyStripMap();
 }

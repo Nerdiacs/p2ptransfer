@@ -204,7 +204,7 @@ func TestOptionalLegalPages(t *testing.T) {
 	if strings.Contains(body, "<script>alert(1)</script>") {
 		t.Fatal("legal HTML was not escaped")
 	}
-	res, body = get(t, ts2.URL+"/privacy?lang=de")
+	_, body = get(t, ts2.URL+"/privacy?lang=de")
 	if !strings.Contains(body, "Datenschutz auf Deutsch") || !strings.Contains(body, `lang="de"`) {
 		t.Fatalf("privacy DE missing: %s", body)
 	}

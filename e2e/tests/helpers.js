@@ -1,11 +1,5 @@
 import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { expect } from '@playwright/test';
-
-export function tempDir(prefix = 'p2pft-e2e-') {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
 
 export function trackErrors(page) {
   const errors = [];

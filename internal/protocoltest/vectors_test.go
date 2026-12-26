@@ -71,15 +71,6 @@ func mustB64(t *testing.T, s string) []byte {
 	return b
 }
 
-func mustHex(t *testing.T, s string) []byte {
-	t.Helper()
-	b, err := hex.DecodeString(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return b
-}
-
 func hkdf32(t *testing.T, secret, salt []byte, info string, n int) []byte {
 	t.Helper()
 	out, err := hkdf.Key(sha256.New, secret, salt, info, n)

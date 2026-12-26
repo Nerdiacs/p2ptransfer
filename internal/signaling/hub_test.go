@@ -419,7 +419,8 @@ func TestResumeRejectsInvalidTicket(t *testing.T) {
 func TestRateLimiter(t *testing.T) {
 	l := newRateLimiter(1, 2)
 	t0 := time.Unix(100, 0)
-	if !l.allow("a", t0) || !l.allow("a", t0) {
+	first, second := l.allow("a", t0), l.allow("a", t0)
+	if !first || !second {
 		t.Fatal("burst should be allowed")
 	}
 	if l.allow("a", t0) {

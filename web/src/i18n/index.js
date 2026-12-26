@@ -2,7 +2,6 @@ import en from './en.js';
 import de from './de.js';
 
 const dictionaries = { en, de };
-export const SUPPORTED = Object.freeze(['en', 'de']);
 const STORAGE_KEY = 'p2pft.lang';
 let current = 'en';
 let initialized = false;
@@ -79,7 +78,7 @@ export function t(key, vars) {
   return text;
 }
 
-export function applyStatic(root = document) {
+function applyStatic(root = document) {
   for (const el of root.querySelectorAll('[data-i18n]')) {
     el.textContent = t(el.getAttribute('data-i18n'));
   }
@@ -92,7 +91,7 @@ export function applyStatic(root = document) {
   updateLanguageButtons(root);
 }
 
-export function updateLanguageButtons(root = document) {
+function updateLanguageButtons(root = document) {
   for (const btn of root.querySelectorAll('[data-lang]')) {
     const active = btn.getAttribute('data-lang') === current;
     btn.classList.toggle('active', active);
@@ -109,7 +108,7 @@ export function bindLanguageButtons(root = document) {
   }
 }
 
-export function setLocale(lang, { persist = true } = {}) {
+function setLocale(lang, { persist = true } = {}) {
   const loc = normalizeLocale(lang);
   if (!loc || loc === current) return;
   current = loc;

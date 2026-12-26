@@ -1,10 +1,6 @@
 // Report helpers shared by format sanitizers. IDs are stable keys translated by the UI.
 export const CATEGORIES = Object.freeze(['location', 'device', 'dates', 'author', 'software', 'embedded']);
 
-export function emptyStripMap() {
-  return { location: false, device: false, dates: false, author: false, software: false, embedded: false };
-}
-
 export function newReport() {
   return { entries: [], notes: [] };
 }
@@ -18,10 +14,6 @@ export function addEntry(report, id, category, removed, count = 1) {
 
 export function addNote(report, code) {
   if (!report.notes.includes(code)) report.notes.push(code);
-}
-
-export function stripActive(strip) {
-  return strip !== null;
 }
 
 export function mergeReport(target, source) {

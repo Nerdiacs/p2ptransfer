@@ -15,7 +15,7 @@ export function cat(...parts) {
 }
 export function ascii(s) { return Array.from(s, (c) => c.charCodeAt(0)); }
 
-export function asciiEntry(tag, value, le) {
+export function asciiEntry(tag, value) {
   const data = [...ascii(value), 0];
   return { tag, type: 2, count: data.length, data };
 }
@@ -78,27 +78,27 @@ export function sampleExif(le = true) {
     le,
     ifd0: [
       shortEntry(0x0112, 1, le),       // Orientation (technical)
-      asciiEntry(0x010F, 'AcmePhone', le), // Make
-      asciiEntry(0x0110, 'Model X', le),   // Model
-      asciiEntry(0x0131, 'Editor 9', le),  // Software
-      asciiEntry(0x0132, '2024:01:02 03:04:05', le), // DateTime
-      asciiEntry(0x013B, 'Alice Example', le), // Artist
+      asciiEntry(0x010F, 'AcmePhone'), // Make
+      asciiEntry(0x0110, 'Model X'),   // Model
+      asciiEntry(0x0131, 'Editor 9'),  // Software
+      asciiEntry(0x0132, '2024:01:02 03:04:05'), // DateTime
+      asciiEntry(0x013B, 'Alice Example'), // Artist
       bytesEntry(0xFEEE, 7, ascii('secret-unknown'), 14),
     ],
     exif: [
       bytesEntry(0x9000, 7, ascii('0232'), 4), // ExifVersion technical
-      asciiEntry(0x9003, '2024:01:02 03:04:05', le), // DateTimeOriginal
+      asciiEntry(0x9003, '2024:01:02 03:04:05'), // DateTimeOriginal
       bytesEntry(0x927C, 7, ascii('MAKERNOTE-GPS-SECRET'), 20), // MakerNote
-      asciiEntry(0x9286, 'a private comment', le), // UserComment
-      asciiEntry(0xA431, 'SN-12345', le), // BodySerialNumber
+      asciiEntry(0x9286, 'a private comment'), // UserComment
+      asciiEntry(0xA431, 'SN-12345'), // BodySerialNumber
     ],
     gps: [
       bytesEntry(0x0000, 1, [2, 3, 0, 0], 4),
-      asciiEntry(0x0001, 'N', le),
+      asciiEntry(0x0001, 'N'),
       rationalEntry(0x0002, 52, 1, le),
       rationalEntry(0x0004, 13, 1, le),
     ],
-    interop: [asciiEntry(0x0001, 'R98', le), asciiEntry(0x0002, '0100', le)],
+    interop: [asciiEntry(0x0001, 'R98'), asciiEntry(0x0002, '0100')],
     thumbnail: true,
   });
 }

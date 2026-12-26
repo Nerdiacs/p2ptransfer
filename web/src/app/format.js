@@ -18,10 +18,6 @@ export function formatDuration(totalSeconds, lang) {
   return formatDuration(totalSeconds, 'en');
 }
 
-export function formatNumber(n, lang) {
-  return new Intl.NumberFormat(lang === 'de' ? 'de-DE' : 'en-US').format(n);
-}
-
 export function percent(part, whole) {
   if (!Number.isFinite(part) || !Number.isFinite(whole) || whole <= 0) return 0;
   return Math.max(0, Math.min(1, part / whole));

@@ -6,14 +6,11 @@
   --faint: #74839d;
   --cyan: #5ce1e6;
   --magenta: #ff4fd8;
-  --violet: #8a7dff;
   --amber: #ffc857;
   --lime: #7cffcb;
   --red: #ff5c7a;
   --line: rgba(160, 210, 255, 0.14);
   --line-strong: rgba(170, 225, 255, 0.28);
-  --panel: rgba(12, 17, 32, 0.64);
-  --panel-solid: #0b1222;
   --radius: 26px;
   --radius-sm: 16px;
   --mono: ui-monospace, "SFMono-Regular", "Cascadia Mono", "Roboto Mono", Consolas, monospace;
@@ -48,8 +45,6 @@ button { color: inherit; }
 :focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; border-radius: 8px; }
 
 .muted { color: var(--muted); }
-.faint { color: var(--faint); }
-.mono { font-family: var(--mono); }
 .eyebrow {
   margin: 0 0 1rem;
   font-family: var(--mono);

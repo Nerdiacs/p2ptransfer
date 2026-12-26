@@ -1,7 +1,7 @@
 import { randomBytes } from './encoding.js';
 import { MAX_DATA_CHUNK } from './frames.js';
 
-export const PADDING_CAP_BYTES = 128 * 1024 * 1024; // per-file extra ceiling
+const PADDING_CAP_BYTES = 128 * 1024 * 1024; // per-file extra ceiling
 export const PADDING_MODES = Object.freeze(['balanced', 'strong', 'off']);
 
 export function decoyCount(mode, remainingBytes, randomUnit) {

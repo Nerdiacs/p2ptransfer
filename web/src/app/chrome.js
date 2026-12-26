@@ -2,7 +2,7 @@ import { el, clear, setStatusPill } from './dom.js';
 import { t, getLocale, onLocaleChange, bindLanguageButtons } from '../i18n/index.js';
 import { legalPages } from './config.js';
 
-export function initChrome(config, bg) {
+export function initChrome(config) {
   bindLanguageButtons(document);
   const renderLegal = () => {
     const lang = getLocale();
@@ -24,15 +24,11 @@ export function initChrome(config, bg) {
     for (const note of document.querySelectorAll('[data-legal-note]')) note.hidden = links.length === 0;
   };
   renderLegal();
-  onLocaleChange(() => { renderLegal(); bg?.set({ mode: 'idle' }); });
+  onLocaleChange(renderLegal);
 }
 
 export function setNetStatus(state, text) {
   setStatusPill(document.getElementById('net-status'), state, text);
-}
-
-export function backToHome() {
-  location.assign('/');
 }
 
 export function downloadBlob(blob, filename) {
@@ -42,14 +38,6 @@ export function downloadBlob(blob, filename) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-}
-
-export function summarizeError(error, fallbackKey = 'app.error.generic') {
-  const code = typeof error === 'string' ? error : typeof error?.message === 'string' ? error.message : '';
-  const key = `app.error.${code}`;
-  const translated = t(key);
-  if (translated !== key) return translated;
-  return code ? t(fallbackKey, { code }) : t(fallbackKey, { code: 'unknown' });
 }
 
 export function errorText(code) {

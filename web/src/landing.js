@@ -1,16 +1,15 @@
-import { initI18n, applyStatic, getLocale, onLocaleChange } from './i18n/index.js';
+import { initI18n } from './i18n/index.js';
 import { loadConfig } from './app/config.js';
 import { initChrome } from './app/chrome.js';
 import { LatticeBackground } from './bg/lattice.js';
 
 async function boot() {
   initI18n();
-  applyStatic(document);
   let config = { legal: { privacy: false, imprint: false } };
   try { config = await loadConfig(); } catch { /* landing still works; legal links stay hidden */ }
   const bg = new LatticeBackground(document.getElementById('bg'));
   bg.set({ mode: 'idle', progress: 0, peers: 0 });
-  initChrome(config, bg);
+  initChrome(config);
 
   // Decorative memory-card cells; purely presentational and state-free.
   const cells = document.getElementById('memory-cells');
@@ -22,12 +21,6 @@ async function boot() {
       cells.append(cell);
     });
   }
-
-  onLocaleChange(() => {
-    applyStatic(document);
-    bg.set({ mode: 'idle' });
-    void getLocale();
-  });
 }
 
 boot();

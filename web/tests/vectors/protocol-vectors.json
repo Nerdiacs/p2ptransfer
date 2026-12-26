@@ -1,7 +1,5 @@
 {
   "comment": "Deterministic vectors for p2pft protocol v1. Fixed private keys are test-only.",
-  "hostPrivateD": "a341521748fdd2d8…",
-  "guestPrivateD": "5a91faa35024f558…",
   "vectorSource": "web/tests/generate-vectors.mjs",
   "hostPubRaw": "BAoB21KHOjMqWJcLscEQJrLpc-O71DJ4nNjw28Sf99yuOW8Hwl6aDLQDvb9XwejsbfONtF0sQx5Ex8ueammX1Uk",
   "guestPubRaw": "BFxICFHbH0igvNUaT1XZrr-xLwBjDxAQJyve_nXwAMH-LPV9zpQ1jsJnRZpz5CxJYOA_mLI_DXyXMOg5-KpvDdw",

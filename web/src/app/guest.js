@@ -46,7 +46,6 @@ export class GuestController {
 
     this.session = null;
     this.manifest = null;
-    this.acceptedManifest = false;
     this.fileStates = new Map();
     this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: 0 };
     this.transportOnline = false;
@@ -325,7 +324,6 @@ export class GuestController {
         return;
       case 'manifest':
         this.manifest = detail.manifest;
-        this.acceptedManifest = false;
         this.fileStates = new Map();
         for (const f of this.manifest.files) this.fileStates.set(f.id, { status: 'queued', bytes: 0, blob: null });
         this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: this.manifest.files.reduce((s, f) => s + f.size, 0) };
@@ -384,7 +382,6 @@ export class GuestController {
   acceptManifest() {
     if (!this.session || this.phase !== 'manifest') return;
     if (!this.session.acceptManifest()) return;
-    this.acceptedManifest = true;
     this.phase = 'transfer';
     this.render();
     this.updateBg();

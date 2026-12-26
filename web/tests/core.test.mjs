@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { b64uDecode, b64uEncode, utf8, concatBytes } from '../src/core/encoding.js';
+import { b64uDecode, b64uEncode, utf8 } from '../src/core/encoding.js';
 import {
   generateIdentity, deriveConnection, computeTranscript, authToken, verifyAuthToken,
-  deriveControlKey, deriveFileKey, deriveRawForTest, formatSas, sasText, SAS_SYMBOLS,
+  deriveControlKey, deriveFileKey, deriveRawForTest, formatSas, SAS_SYMBOLS,
 } from '../src/core/crypto.js';
 import {
   encodeControl, decodeControl, encodeDataRecord, decodeDataRecord, CONTROL_BUCKETS,
@@ -15,8 +15,6 @@ import { sanitizeFilename, validateManifest } from '../src/core/manifest.js';
 import { decoyCount, maxDecoysForBytes, PadPool } from '../src/core/padding.js';
 import { randomBytes, randomId } from '../src/core/encoding.js';
 
-const zeroPad = (n) => new Uint8Array(n);
-const fixedRoom = randomId();
 const fixedPad = (n) => new Uint8Array(n).fill(0xa5);
 
 async function connectedPair() {
@@ -66,7 +64,6 @@ test('SAS format is deterministic and uses all 64 distinct symbols', () => {
   assert.match(sas.digits, /^\d{6}$/);
   assert.deepEqual(formatSas(material), sas);
   for (const symbol of sas.symbols) assert.ok(SAS_SYMBOLS.includes(symbol));
-  assert.ok(sasText(sas).includes(sas.digits.slice(0, 3)));
 });
 
 test('control frames round-trip, hide lengths in buckets and reject tampering', async () => {

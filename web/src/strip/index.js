@@ -1,7 +1,6 @@
 import { processJpeg } from './jpeg.js';
 import { processPng } from './png.js';
 import { processWebp } from './webp.js';
-import { emptyStripMap } from './report.js';
 
 export const MAX_INSPECT_BYTES = 256 * 1024 * 1024;
 
@@ -28,5 +27,3 @@ export function processFormat(bytes, format, strip) {
   if (format === 'webp') return processWebp(bytes, strip);
   throw new Error('unknown_format');
 }
-
-export { emptyStripMap };

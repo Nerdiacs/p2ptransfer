@@ -9,15 +9,15 @@ import { concatBytes, readU16be, readU32be, readU64be, utf8, utf8Decode, writeU1
 import { ProtocolError } from './errors.js';
 
 export const FRAME_VERSION = 1;
-export const CHANNEL_CONTROL = 1;
+const CHANNEL_CONTROL = 1;
 export const CHANNEL_DATA = 2;
-export const HEADER_BYTES = 22;
-export const TAG_BYTES = 16;
+const HEADER_BYTES = 22;
+const TAG_BYTES = 16;
 
 export const DATA_RECORD_BYTES = 16384;
 export const DATA_CIPHERTEXT_BYTES = DATA_RECORD_BYTES - HEADER_BYTES;
 export const DATA_PLAINTEXT_BYTES = DATA_CIPHERTEXT_BYTES - TAG_BYTES;
-export const DATA_KIND_BYTES = 3; // kind u8 + dataLength u16
+const DATA_KIND_BYTES = 3; // kind u8 + dataLength u16
 export const MAX_DATA_CHUNK = DATA_PLAINTEXT_BYTES - DATA_KIND_BYTES; // 16343
 
 export const RECORD_DATA = 1;

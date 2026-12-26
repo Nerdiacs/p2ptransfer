@@ -95,7 +95,7 @@ func LoadFromEnv() (Config, error) {
 			continue
 		}
 		if !strings.HasPrefix(raw, "turn:") && !strings.HasPrefix(raw, "turns:") {
-			return c, fmt.Errorf("P2PFT_TURN_URLS entry %q must start with turn: or turns:", raw)
+			return c, fmt.Errorf("P2PFT_TURN_URLS entry %q has an unsupported scheme (want turn or turns)", raw)
 		}
 		if len(raw) > 512 {
 			return c, errors.New("P2PFT_TURN_URLS entry is too long")

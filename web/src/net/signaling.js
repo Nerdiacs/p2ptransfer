@@ -1,6 +1,6 @@
 // Minimal WebSocket transport for the relay protocol. Reconnection policy is
 // owned by the host/guest controllers because only they know which mode is active.
-export function relayUrl() {
+function relayUrl() {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${scheme}//${location.host}/ws`;
 }

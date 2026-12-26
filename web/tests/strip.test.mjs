@@ -4,12 +4,11 @@ import { processTiff, parseTiffForTests } from '../src/strip/exif.js';
 import { processJpeg } from '../src/strip/jpeg.js';
 import { processPng } from '../src/strip/png.js';
 import { processWebp } from '../src/strip/webp.js';
-import { emptyStripMap, CATEGORIES } from '../src/strip/report.js';
+import { CATEGORIES } from '../src/strip/report.js';
 import { detectFormat, extensionMatches, processFormat, MAX_INSPECT_BYTES } from '../src/strip/index.js';
-import { sampleExif, buildTiff, buildJpeg, buildPng, buildWebp, asciiEntry, shortEntry, cat, ascii } from './fixtures.mjs';
+import { sampleExif, buildTiff, buildJpeg, buildPng, buildWebp, asciiEntry, cat, ascii } from './fixtures.mjs';
 
 const ALL = () => Object.fromEntries(CATEGORIES.map((c) => [c, true]));
-const NONE = () => emptyStripMap();
 const ONLY = (...cats) => Object.fromEntries(CATEGORIES.map((c) => [c, cats.includes(c)]));
 
 function containsAscii(bytes, text) {
@@ -23,7 +22,6 @@ function containsAscii(bytes, text) {
 function entry(report, id, removed) {
   return report.entries.find((e) => e.id === id && e.removed === removed);
 }
-function u32be(b, o) { return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0; }
 
 test('EXIF: keep-all analyzes without changing a byte', () => {
   const input = sampleExif(true);
@@ -110,7 +108,7 @@ test('EXIF: malformed structures throw instead of being passed through', () => {
   badOffset[4] = 0xff; badOffset[5] = 0xff;
   assert.throws(() => processTiff(badOffset, ALL()));
   // Missing data at an out-of-line value offset.
-  const tiny = buildTiff({ ifd0: [asciiEntry(0x010f, 'Long Make Value', true)] });
+  const tiny = buildTiff({ ifd0: [asciiEntry(0x010f, 'Long Make Value')] });
   tiny[10 + 8] = 0xf0;
   assert.throws(() => processTiff(tiny, ALL()));
 });
@@ -212,10 +210,6 @@ test('PNG: unknown critical chunks, bad CRC and malformed timing fail closed', (
   const badCrc = buildPng().slice();
   badCrc[badCrc.length - 15] ^= 0xff;
   assert.throws(() => processPng(badCrc, ALL()), /png_crc/);
-  const badTime = buildPng({ extra: false, tiff: sampleExif(true) });
-  // Minimal malformed tIME chunk inserted before IEND.
-  const timeChunk = buildPng({ extra: false });
-  void badTime; void timeChunk;
   assert.throws(() => processPng(Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), ALL()));
 });
 

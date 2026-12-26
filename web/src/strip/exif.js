@@ -170,12 +170,6 @@ function pointerOffset(entry, le) {
   return readU32(entry.data, 0, le);
 }
 
-function findOne(entries, tag) {
-  const matches = entries.filter((e) => e.tag === tag);
-  if (matches.length > 1) malformed();
-  return matches[0] ?? null;
-}
-
 function parseTiff(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length < 8 || bytes.length > 1024 * 1024) malformed();
   let le;

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { deriveConnection, authToken, deriveControlKey, deriveFileKey } from '../src/core/crypto.js';
 import { encodeControl, encodeDataRecord, RECORD_DATA } from '../src/core/frames.js';
 import { sha256 } from '../src/core/crypto.js';
-import { bytesToHex, b64uEncode, b64uDecode } from '../src/core/encoding.js';
+import { bytesToHex, b64uEncode } from '../src/core/encoding.js';
 
 const subtle = globalThis.crypto.subtle;
 const h = (s) => crypto.createHash('sha256').update(s).digest();
@@ -45,8 +45,6 @@ async function main() {
 
   const out = {
     comment: 'Deterministic vectors for p2pft protocol v1. Fixed private keys are test-only.',
-    hostPrivateD: bytesToHex(dHost).slice(0, 16) + '…',
-    guestPrivateD: bytesToHex(dGuest).slice(0, 16) + '…',
     vectorSource: 'web/tests/generate-vectors.mjs',
     hostPubRaw: b64uEncode(host.publicKeyRaw),
     guestPubRaw: b64uEncode(guest.publicKeyRaw),

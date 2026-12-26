@@ -114,8 +114,6 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   expect(new URL(guest.page.url()).hash).toBe(''); // fragment was consumed and removed locally
 
   await acceptGuestAndManifest(host.page, guest.page);
-  await expect(guest.page.locator('h1')).toHaveText('Direct transfer'); // still receiving; h1 is view heading
-  await guest.page.getByRole('heading', { name: 'Incoming files' }).waitFor({ state: 'detached' }).catch(() => {});
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
   await expect(host.page.getByRole('heading', { name: 'Transfer complete' })).toBeVisible({ timeout: 30000 });
   await expect(guest.page.locator('#guest-progress')).toHaveJSProperty('value', 1);

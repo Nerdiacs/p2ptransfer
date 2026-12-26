@@ -1,9 +1,9 @@
 // Host controller: local file preparation, one-time room/identity, verification,
 // and the sending side of the encrypted session.
-import { el, clear, on } from './dom.js';
+import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, formatDuration, percent } from './format.js';
-import { setNetStatus, errorText, summarizeError } from './chrome.js';
+import { setNetStatus, errorText } from './chrome.js';
 import { RelaySocket } from '../net/signaling.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
@@ -59,7 +59,6 @@ export class HostController {
     this.room = null;
     this.identity = null;
     this.connection = null;
-    this.pendingPub = null;
     this.sas = null;
     this.pendingAccepted = false;
     this.roomAttempt = 0;
@@ -162,7 +161,6 @@ export class HostController {
     this.room = null;
     this.identity = null;
     this.connection = null;
-    this.pendingPub = null;
     this.sas = null;
     this.pendingAccepted = false;
   }
@@ -217,8 +215,7 @@ export class HostController {
     this.beginEdit();
     this.autoCreate = true;
     entry.mode = mode;
-    if (mode === 'strip') entry.strip = ALL_STRIP();
-    else if (mode === 'keep') entry.strip = ALL_STRIP();
+    entry.strip = ALL_STRIP();
     entry.ack = false;
     this.queueAnalysis(entry);
     this.onFilesChanged();
@@ -472,7 +469,6 @@ export class HostController {
     }
     if (gen !== this.connGen || this.phase !== 'waiting' || this.identity !== identity || this.destroyed) return;
     this.connection = connection;
-    this.pendingPub = guestPub;
     this.sas = connection.sas;
     this.pendingAccepted = false;
     this.phase = 'pending';
@@ -953,12 +949,12 @@ export class HostController {
       return children;
     }
     const list = el('ul', { class: 'file-list' });
-    for (const entry of this.files) list.append(this.renderFileRow(entry, compact));
+    for (const entry of this.files) list.append(this.renderFileRow(entry));
     children.push(list);
     return children;
   }
 
-  renderFileRow(entry, compact) {
+  renderFileRow(entry) {
     const result = entry.result;
     const displayName = result?.name || sanitizeFilename(entry.file.name);
     const ext = displayName.includes('.') ? displayName.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
@@ -1092,7 +1088,6 @@ export class HostController {
   }
 
   renderSession() {
-    const totalSize = this.totalSize();
     const children = [this.head('app.transferTitle', 'app.transferHostSubtitle')];
     if (this.notice) children.push(this.calloutBox(t(this.notice.key), 'warn'));
     if (!this.transportOnline) {
@@ -1156,7 +1151,7 @@ export class HostController {
     }
     children.push(list);
     if (this.phase !== 'complete') {
-      const canPause = this.phase === 'transfer' && this.transportOnline && totalSize >= 0;
+      const canPause = this.phase === 'transfer' && this.transportOnline;
       children.push(el('div', { class: 'actions controls-row' },
         el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.pause'), disabled: !canPause, onclick: () => { if (this.session && this.session.pause()) this.updateStatus(); } }),
         el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.resume'), disabled: !(this.phase === 'paused' && this.transportOnline), onclick: () => { if (this.session && !this.session.resume()) this.render(); } }),

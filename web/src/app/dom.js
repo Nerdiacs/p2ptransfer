@@ -55,8 +55,3 @@ export function setStatusPill(node, state, text) {
   const label = node.querySelector('[data-status-text]');
   if (label) label.textContent = text;
 }
-
-export function safeExternalLink(href, text, attrs = {}) {
-  // Only local, server-generated paths are passed here.
-  return el('a', { href, ...attrs }, text);
-}

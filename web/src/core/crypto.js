@@ -1,9 +1,8 @@
 // All application-layer cryptography. Algorithm identifiers are fixed; there is
 // no negotiation, so an attacker cannot force a downgrade.
-import { b64uEncode, concatBytes, randomBytes, timingSafeEqual, u16be, u32be, utf8, utf8Decode } from './encoding.js';
+import { b64uEncode, concatBytes, u16be, utf8 } from './encoding.js';
 
-export const PROTOCOL_VERSION = 1;
-export const CURVE = 'P-256';
+const CURVE = 'P-256';
 export const SAS_SYMBOLS = [
   '🍎', '🍊', '🍋', '🍉', '🍇', '🍓', '🍒', '🍑', '🥭', '🍍', '🥥', '🥝', '🍅', '🥑', '🥦', '🥕',
   '🌽', '🥔', '🍄', '🥬', '🐶', '🐱', '🐭', '🐹', '🐰', '🦊', '🐻', '🐼', '🐨', '🐯', '🦁', '🐮',
@@ -27,11 +26,11 @@ export async function generateIdentity() {
   return { privateKey: pair.privateKey, publicKeyRaw };
 }
 
-export function validPublicKeyBytes(raw) {
+function validPublicKeyBytes(raw) {
   return raw instanceof Uint8Array && raw.length === 65 && raw[0] === 0x04;
 }
 
-export async function importPeerPublic(raw) {
+async function importPeerPublic(raw) {
   if (!validPublicKeyBytes(raw)) throw new Error('invalid public key');
   // Web Crypto validates that the uncompressed point is on P-256.
   return subtle().importKey('raw', raw, { name: 'ECDH', namedCurve: CURVE }, false, []);
@@ -70,10 +69,6 @@ export function formatSas(material) {
   for (let i = 8; i < 16; i++) digitBits = (digitBits << 8n) | BigInt(material[i]);
   const digits = (digitBits % 1000000n).toString().padStart(6, '0');
   return { symbols, digits };
-}
-
-export function sasText(sas) {
-  return `${sas.symbols.join(' ')}  ${sas.digits.slice(0, 3)} ${sas.digits.slice(3)}`;
 }
 
 // Derive all long-lived session keys from one ephemeral ECDH exchange.
@@ -135,9 +130,3 @@ export async function deriveFileKey(masterKey, transcriptHash, fileId, epoch) {
 export async function deriveRawForTest(label, masterKey, transcriptHash, bits = 256) {
   return deriveBits(masterKey, transcriptHash, label, bits);
 }
-
-export function equalBytes(a, b) {
-  return timingSafeEqual(a, b);
-}
-
-export { randomBytes, utf8, utf8Decode };

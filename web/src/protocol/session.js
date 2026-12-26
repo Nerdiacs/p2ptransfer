@@ -4,8 +4,8 @@
 //   * windowed, padded record transfer with resumable epochs
 // Signaling is treated as untrusted. File contents are never exposed outside
 // authenticated AES-GCM records.
-import { b64uDecode, b64uEncode, randomBytes, randomId, readU32be, readU64be } from '../core/encoding.js';
-import { deriveControlKey, deriveFileKey, authToken, verifyAuthToken, equalBytes } from '../core/crypto.js';
+import { b64uDecode, b64uEncode, randomBytes, randomId, readU32be, readU64be, timingSafeEqual } from '../core/encoding.js';
+import { deriveControlKey, deriveFileKey, authToken, verifyAuthToken } from '../core/crypto.js';
 import {
   encodeControl, decodeControl, encodeDataRecord, decodeDataRecord,
   DATA_RECORD_BYTES, FRAME_VERSION, CHANNEL_DATA, MAX_DATA_CHUNK, RECORD_DATA, RECORD_NOISE, RECORD_END,
@@ -961,7 +961,7 @@ export class SecureSession {
       if (st.bytes !== file.size) fail('file_incomplete');
       const actual = await st.merkle.finalize();
       const expected = b64uDecode(file.root);
-      if (!expected || !equalBytes(actual, expected)) fail('file_integrity');
+      if (!expected || !timingSafeEqual(actual, expected)) fail('file_integrity');
       const blob = new Blob(st.parts, { type: 'application/octet-stream' });
       if (blob.size !== file.size) fail('file_incomplete');
       st.parts = [];

@@ -48,11 +48,7 @@ export function sanitizeFilename(input) {
   return name;
 }
 
-export const MANIFEST_LIMITS = Object.freeze({
-  maxFiles: 32,
-  maxNameBytes: MAX_NAME_BYTES,
-  maxSafeInteger: Number.MAX_SAFE_INTEGER,
-});
+const MAX_FILES = 32;
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -72,21 +68,17 @@ export function validateManifest(value) {
     throw err;
   };
   if (!isRecord(value) || !exactKeys(value, ['t', 'files']) || value.t !== 'manifest') fail('manifest_invalid');
-  if (!Array.isArray(value.files) || value.files.length < 1 || value.files.length > MANIFEST_LIMITS.maxFiles) fail('manifest_files');
+  if (!Array.isArray(value.files) || value.files.length < 1 || value.files.length > MAX_FILES) fail('manifest_files');
   const seen = new Set();
-  const files = value.files.map((f, index) => {
+  const files = value.files.map((f) => {
     if (!isRecord(f) || !exactKeys(f, ['id', 'name', 'size', 'root'])) fail('manifest_file');
-    if (!Number.isInteger(f.id) || f.id < 1 || f.id > MANIFEST_LIMITS.maxFiles || seen.has(f.id)) fail('manifest_id');
+    if (!Number.isInteger(f.id) || f.id < 1 || f.id > MAX_FILES || seen.has(f.id)) fail('manifest_id');
     seen.add(f.id);
-    if (typeof f.name !== 'string' || utf8Length(f.name) > MANIFEST_LIMITS.maxNameBytes || sanitizeFilename(f.name) !== f.name) fail('manifest_name');
+    if (typeof f.name !== 'string' || utf8Length(f.name) > MAX_NAME_BYTES || sanitizeFilename(f.name) !== f.name) fail('manifest_name');
     if (!Number.isSafeInteger(f.size) || f.size < 0) fail('manifest_size');
     const root = typeof f.root === 'string' ? b64uDecode(f.root) : null;
     if (!root || root.length !== 32) fail('manifest_root');
     return { id: f.id, name: f.name, size: f.size, root: f.root };
   });
   return { t: 'manifest', files };
-}
-
-export function manifestTotalSize(manifest) {
-  return manifest.files.reduce((sum, f) => sum + f.size, 0);
 }
