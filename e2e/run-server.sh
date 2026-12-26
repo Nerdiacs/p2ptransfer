@@ -1,6 +1,7 @@
 #!/bin/sh
 # Starts the relay for Playwright. Set P2PFT_SERVER_BIN in the E2E container;
-# otherwise Go is used from the checkout (development convenience).
+# otherwise the release build is compiled from the checkout (run `make release`
+# to generate dist/release/web first).
 set -eu
 cd "$(dirname "$0")/.."
 if [ -n "${P2PFT_SERVER_BIN:-}" ]; then

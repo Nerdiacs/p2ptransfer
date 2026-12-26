@@ -1,5 +1,6 @@
 services:
   p2pft:
+    # Run `make release` first so dist/release/p2pft exists in the build context.
     build:
       context: .
       target: runtime

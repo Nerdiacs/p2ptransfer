@@ -3,17 +3,26 @@ SHELL := /bin/sh
 
 IMAGE ?= p2pft:local
 E2E_IMAGE ?= p2pft-e2e:local
+RUNTIME_IMAGE ?= gcr.io/distroless/static-debian12:nonroot
 VERSION ?= dev
 DOCKER ?= docker
 GO_TEST_IMAGE ?= golang:1.27.3-bookworm
 NODE_TEST_IMAGE ?= node:26-bookworm-slim
+
+DIST_DIR := dist
+DEV_DIR := $(DIST_DIR)/dev
+RELEASE_DIR := $(DIST_DIR)/release
+DEV_WEB := $(DEV_DIR)/web
+RELEASE_WEB := $(RELEASE_DIR)/web
+DEV_BIN := $(DEV_DIR)/p2pft
+RELEASE_BIN := $(RELEASE_DIR)/p2pft
 
 FEATURE_DIRS := cmd/p2pft internal/config internal/signaling internal/webapp internal/protocoltest \
 	web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n web/src/bg web/src/net \
 	web/src/workers web/tests tools/minify e2e docs
 
 .DEFAULT_GOAL := all
-.PHONY: all help build run assets test e2e check check-docs clean check-docker
+.PHONY: all help build release dev assets assets-dev assets-release run test e2e check check-docs clean check-docker
 
 all: help build
 
@@ -22,35 +31,56 @@ help: ## Show this help and build the Docker image when invoked without a target
 	@printf 'Usage: make [target]\n\n'
 	@printf 'Targets:\n'
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
-	@printf '\nRunning "make" with no target prints this help, then builds $(IMAGE) with Docker.\n'
+	@printf '\nRunning "make" with no target prints this help, then builds dist/release and $(IMAGE) with Docker.\n'
 
 check-docker:
 	@command -v $(DOCKER) >/dev/null 2>&1 || { echo "error: Docker is required for this target (found no '$(DOCKER)' on PATH)."; exit 1; }
 
-build: check-docker ## Build the production Docker image (multi-stage, distroless, non-root)
-	$(DOCKER) build --target runtime --build-arg VERSION=$(VERSION) -t $(IMAGE) .
+assets-release: check-docker ## Build release web assets into dist/release/web
+	$(DOCKER) run --rm -v "$(CURDIR)":/src -w /src/tools/minify \
+		-e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go run . -web ../../web -mode release -out ../../$(RELEASE_WEB)
 
-run: build ## Build and run locally on http://localhost:8080 (read-only, no capabilities)
+assets-dev: check-docker ## Build dev web assets into dist/dev/web
+	$(DOCKER) run --rm -v "$(CURDIR)":/src -w /src/tools/minify \
+		-e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go run . -web ../../web -mode dev -out ../../$(DEV_WEB)
+
+assets: assets-release assets-dev ## Build release and dev web assets into dist/
+
+release: check-docker assets-release ## Build release web assets and static binary into dist/release
+	$(DOCKER) run --rm -v "$(CURDIR)":/src -w /src \
+		-e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(RELEASE_BIN) ./cmd/p2pft
+
+dev: check-docker assets-dev ## Build dev web assets and static binary into dist/dev
+	$(DOCKER) run --rm -v "$(CURDIR)":/src -w /src \
+		-e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go build -trimpath -tags dev -o $(DEV_BIN) ./cmd/p2pft
+
+build: check-docker release ## Build dist/release and the production Docker image (distroless, non-root)
+	$(DOCKER) build --target runtime --build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) -t $(IMAGE) .
+
+run: check-docker dev ## Build and run the dev binary on http://localhost:8080 (read-only, no capabilities)
 	$(DOCKER) run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-		-p 8080:8080 -e P2PFT_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 $(IMAGE)
+		-v "$(CURDIR)/$(DEV_DIR):/app:ro" --entrypoint /app/p2pft \
+		-p 8080:8080 -e P2PFT_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 \
+		$(RUNTIME_IMAGE)
 
 check-docs: ## Verify SECURITY.md and every feature folder's AGENTS.md exist and are non-empty
 	@test -s SECURITY.md || { echo "missing SECURITY.md"; exit 1; }
 	@for d in $(FEATURE_DIRS); do test -s "$$d/AGENTS.md" || { echo "missing $$d/AGENTS.md"; exit 1; }; done
 	@echo "docs: SECURITY.md and $(words $(FEATURE_DIRS)) feature guides present"
 
-assets: ## Build the generated web assets into the git-ignored web/dist
-	$(DOCKER) run --rm -v "$(CURDIR)":/src -w /src/tools/minify $(GO_TEST_IMAGE) go run . -web ../../web -out ../../web/dist
-
-test: check-docker check-docs assets ## Run Go tests (race) and Node unit tests inside Docker containers
+test: check-docker check-docs assets-release ## Run Go tests (race) and Node unit tests inside Docker containers
 	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race ./...
 	$(DOCKER) run --rm -v "$(CURDIR)/web":/web:ro -w /web $(NODE_TEST_IMAGE) node --test tests/*.test.mjs
 
-e2e: check-docker ## Build and run browser end-to-end tests (Playwright image) in Docker
+e2e: check-docker release ## Build and run browser end-to-end tests (Playwright image) in Docker
 	$(DOCKER) build -f e2e/Dockerfile -t $(E2E_IMAGE) .
 	$(DOCKER) run --rm --init --ipc=host $(E2E_IMAGE)
 
 check: test e2e ## Run documentation guard, unit tests and browser end-to-end tests
 
-clean: ## Remove local test artifacts and generated web assets
-	rm -rf e2e/test-results e2e/playwright-report bin coverage.out web/dist
+clean: ## Remove distribution artifacts and local test output
+	rm -rf e2e/test-results e2e/playwright-report bin coverage.out $(DIST_DIR) web/dist

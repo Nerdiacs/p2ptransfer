@@ -16,14 +16,14 @@ P2PTransfer (internally P2PFT) is a zero-knowledge browser P2P file transfer. Th
 4. Protocol/crypto/metadata changes need tests and updated docs/vectors. Keep test vectors cross-checked by Go stdlib (`internal/protocoltest`) and JS.
 5. Use single sources of truth: `config.Config`/env loader, `docs/protocol.md` + constants in `web/src/core/*`, `web/src/strip/report.js` categories, `web/src/i18n/{en,de}.js`, `web/src/app.css` tokens, `web/tests/fixtures.mjs`, `web/tests/vectors/*`.
 6. Update the touched feature folder's `AGENTS.md` (and add one for any new source folder) in the same change. `make check-docs` checks presence.
-7. `web/dist/` is generated and git-ignored; never commit it. Build it before compiling/testing with Docker (`make build` or `make test`) or `cd tools/minify && go run . -web ../../web -out ../../web/dist`; never hand-edit `web/dist/`.
+7. `dist/` is generated output and git-ignored; never commit it. It holds `dist/release/{web,p2pft}` and `dist/dev/{web,p2pft}`. Go embeds `dist/release/web` by default and `dist/dev/web` with `-tags dev` via root `assets*.go`. Build assets before compiling/testing with Docker (`make build`, `make release`, `make dev`, `make assets` or `make test`) or `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web`; never hand-edit `dist/`.
 8. Use only the normal ASCII hyphen-minus `-` in copy, docs, comments, tests and commit messages. Never use em dashes, en dashes or other long dash variants; see `docs/copy-style.md`. The product name is `P2PTransfer` (keep `P2PFT_*` env vars and `p2pft.lang` unchanged).
 9. No test hooks in production bundles. Browser tests inject helpers via Playwright `addInitScript`/`routeWebSocket`.
 
 ## Commands
-- `make` = help + Docker production build; `make help`; `make run`; `make test`; `make e2e`; `make check`; `make check-docs`.
-- Direct without Docker: `go test -race ./...`; `cd web && node --test tests/*.test.mjs`; rebuild dist with `cd tools/minify && go run . -web ../../web -out ../../web/dist`; E2E `cd e2e && npx playwright test`.
+- `make` = help + Docker product build; `make help`; `make build`; `make release`; `make dev`; `make assets`; `make run`; `make test`; `make e2e`; `make check`; `make check-docs`; `make clean`.
+- Direct without Docker: build release assets into `dist/release/web` with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web`, then `go test -race ./...`; build dev assets with `-mode dev -out ../../dist/dev/web` and compile with `go build -tags dev ./cmd/p2pft`; Node tests `cd web && node --test tests/*.test.mjs`; E2E `cd e2e && npx playwright test`.
 - Go version 1.27.3. Runtime Go dependency: `github.com/coder/websocket v1.8.17` only. Build tool: esbuild v0.28.2. E2E: @playwright/test 1.66.1.
 
 ## Layout
-`cmd/p2pft` entrypoint · `internal/{config,signaling,webapp,protocoltest}` · `web/` embedded frontend (`src/{core,protocol,net,strip,workers,app,i18n,bg}`, HTML, `dist/`, `tests/`) · `tools/minify` asset builder · `e2e/` Playwright tests + image · `docs/` normative docs.
+`cmd/p2pft` entrypoint · `assets*.go` release/dev embedded frontend selector · `internal/{config,signaling,webapp,protocoltest}` · `web/` frontend source (`src/{core,protocol,net,strip,workers,app,i18n,bg}`, HTML, `tests/`) · `tools/minify` asset builder · `dist/` generated release+dev output (ignored) · `e2e/` Playwright tests + image · `docs/` normative docs.

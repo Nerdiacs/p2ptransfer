@@ -19,18 +19,22 @@ Read [docs/threat-model.md](docs/threat-model.md) for what is and is not protect
 Requirements on your machine: **GNU Make and Docker**. No Go, Node or browser installation is needed.
 
 ```sh
-make            # prints help, then builds the production image with Docker
-make run        # builds and serves http://localhost:8080
+make            # prints help, then builds dist/release and the production image with Docker
+make release    # builds minified web assets + static binary into dist/release
+make dev        # builds readable dev assets + static binary into dist/dev
+make run        # builds and serves the dev binary on http://localhost:8080
 make test       # Go tests (race) + JS unit tests in containers
 make e2e        # browser end-to-end tests in the Playwright container
 make check      # docs guard + unit tests + e2e
+make clean      # removes dist/ and local test output
 ```
 
-`make help` lists all targets. Bare `make` is `all: help build`, exactly as requested. The runtime image is multi-stage, static, distroless, non-root and works with a read-only root filesystem.
+`make help` lists all targets. Bare `make` is `all: help build`, exactly as requested. `make build` runs `make release`, writes `dist/release/web` and `dist/release/p2pft`, then packages that static binary into a distroless, non-root runtime image that works with a read-only root filesystem. `make run` builds the dev variant into `dist/dev/` and runs it in a read-only container.
 
-For a local demo without Make:
+For a local demo using plain Docker commands:
 
 ```sh
+make release
 docker build -t p2pft:local .
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   -p 8080:8080 -e P2PFT_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 p2pft:local
@@ -99,12 +103,13 @@ Default policy strips location, device identifiers, dates, author/owner, softwar
 ## Repository map and dependencies
 
 ```text
+assets*.go                 Go embed selector: dist/release/web by default, dist/dev/web with -tags dev
 cmd/p2pft/                 process entrypoint
 internal/config/           env parsing/validation (single source of settings)
 internal/signaling/        in-memory multi-client rooms/sessions, WebSocket handler, guest tickets, rate limits
 internal/webapp/           embedded assets, headers/CSP, config API, optional legal pages
 internal/protocoltest/     independent Go stdlib verification of JS protocol vectors
-web/                       embed.go + source HTML (dist/ generated and git-ignored)
+web/                       source HTML + frontend source + tests
 web/src/core/              encoding, crypto/handshake, frames, Merkle, manifests, padding
 web/src/protocol/          SecureSession state machine (auth, manifest, transfer, resume)
 web/src/net/               small WebSocket wrapper
@@ -117,6 +122,7 @@ web/tests/                 Node tests + deterministic protocol vectors
 tools/minify/              esbuild-based bundler/minifier (separate Go module)
 e2e/                       Playwright tests, legal fixtures, test Dockerfile
 docs/                      protocol, threat model, metadata stripping
+dist/                      generated release/ and dev/ build output (git-ignored)
 ```
 
 Runtime/build dependencies are deliberately tiny:
@@ -126,7 +132,7 @@ Runtime/build dependencies are deliberately tiny:
 - **Test-only:** Node test runner and `@playwright/test` **1.66.1** in `e2e/`; no test package ships in the runtime image.
 - **Frontend runtime:** zero packages. No JS framework, no CSS framework, no crypto library, no i18n library, no WebRTC library. CSS is an in-repo design system. Fonts are local system fonts (Segoe UI/Tahoma/Verdana default, 18px root scale).
 
-`web/dist/` is generated, minified, content-hashed and git-ignored. Build it with Docker (`make build` / `make test`) or `cd tools/minify && go run . -web ../../web -out ../../web/dist` before running Go commands directly from a fresh checkout.
+`dist/` is generated output and git-ignored. `make release` writes minified, content-hashed assets to `dist/release/web` and the static binary to `dist/release/p2pft`; `make dev` writes the readable variant to `dist/dev/web` and `dist/dev/p2pft`. Go embeds `dist/release/web` by default and `dist/dev/web` with `-tags dev` (via root `assets*.go`). Before running Go commands directly from a fresh checkout, build the matching assets with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web` (or `-mode dev -out ../../dist/dev/web` for the dev tag).
 
 Every feature folder contains an `AGENTS.md` describing purpose, files, invariants and required doc updates. Read root [AGENTS.md](AGENTS.md) and [SECURITY.md](SECURITY.md) before contributing.
 
@@ -136,7 +142,7 @@ Every feature folder contains an `AGENTS.md` describing purpose, files, invarian
 - `make e2e`: Playwright browser tests cover landing/i18n/legal pages/source link, fresh-visit direct-connection disclaimer, instant invite link, file share acceptance/deny/Accept all and drop-anywhere, XP close-confirmation dialog, stable desktop slots/pagination, default stripping and relay-frame secrecy, keep-all vs custom metadata policy with a persistent link, unsupported/malformed right-side actions, pause/resume + forced transport loss with hash equality, tampered client key (SAS mismatch + auth failure), deny/decline/invalid links, concurrent multi-client delivery, grey disconnected clients + slot removal, responsive window geometry (full-HD/4K/tablet/phone), and a static low-cost landing background. Tests run real Chromium contexts with real WebRTC and Web Crypto.
 - `make check-docs`: ensures `SECURITY.md` and every tracked feature folder's `AGENTS.md` exist and are non-empty.
 
-If Docker is not available in a development sandbox, first build the ignored assets with `cd tools/minify && go run . -web ../../web -out ../../web/dist`, then run `go test -race ./...`, `node --test web/tests/*.test.mjs` from `web/`, and `cd e2e && npx playwright install chromium && npx playwright test` (Node 26, Go 1.27.3, Chromium deps required).
+If Docker is not available in a development sandbox, first build the release assets with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web`, then run `go test -race ./...`, `node --test web/tests/*.test.mjs` from `web/`, and `cd e2e && npx playwright install chromium && npx playwright test` (Node 26, Go 1.27.3, Chromium deps required). For a direct dev build, use `-mode dev -out ../../dist/dev/web`, then `go build -tags dev ./cmd/p2pft` or `go run -tags dev ./cmd/p2pft`.
 
 ## Known limitations
 

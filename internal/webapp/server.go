@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"p2pft"
 	"p2pft/internal/config"
 	"p2pft/internal/signaling"
-	"p2pft/web"
 )
 
 const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2pft-worker"
@@ -52,7 +52,7 @@ type legalPageData struct {
 func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 	s := &Server{cfg: cfg, hub: hub, assets: make(map[string]asset), legal: make(map[string]map[string]string)}
 
-	manifestRaw, err := fs.ReadFile(web.Dist, "dist/manifest.json")
+	manifestRaw, err := fs.ReadFile(p2pft.Web, "manifest.json")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded manifest: %w", err)
 	}
@@ -64,14 +64,14 @@ func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 	if !validAssetPath(s.cssPath) {
 		return nil, fmt.Errorf("invalid css asset path")
 	}
-	if s.landing, err = fs.ReadFile(web.Dist, "dist/index.html"); err != nil {
+	if s.landing, err = fs.ReadFile(p2pft.Web, "index.html"); err != nil {
 		return nil, err
 	}
-	if s.app, err = fs.ReadFile(web.Dist, "dist/app.html"); err != nil {
+	if s.app, err = fs.ReadFile(p2pft.Web, "app.html"); err != nil {
 		return nil, err
 	}
 
-	entries, err := fs.ReadDir(web.Dist, "dist/assets")
+	entries, err := fs.ReadDir(p2pft.Web, "assets")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded assets: %w", err)
 	}
@@ -84,7 +84,7 @@ func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 		if !validAssetPath(path) {
 			return nil, fmt.Errorf("invalid embedded asset name %q", name)
 		}
-		data, err := fs.ReadFile(web.Dist, "dist/assets/"+name)
+		data, err := fs.ReadFile(p2pft.Web, "assets/"+name)
 		if err != nil {
 			return nil, err
 		}
