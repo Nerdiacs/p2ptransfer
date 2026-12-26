@@ -76,6 +76,7 @@ button { color: inherit; }
 .lead-sm { color: var(--muted); max-width: 60ch; margin-bottom: 0; font-size: 1rem; }
 .hint { color: var(--faint); font-size: 0.86rem; margin: 0.75rem 0 0; }
 .micro { margin: 1.5rem 0 0; font-family: var(--font-ui); font-size: 0.8rem; letter-spacing: 0.11em; color: var(--faint); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .noscript { position: relative; z-index: 2; padding: 1rem; text-align: center; color: var(--amber); }
 
 /* ---------------------------------------------------------- XP surfaces */
@@ -329,11 +330,44 @@ button { color: inherit; }
 .notice-item strong { display: block; font-size: 1rem; margin-bottom: 0.1rem; }
 .notice-item p { margin: 0; color: var(--muted); font-size: 0.92rem; }
 
-.host-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 390px); gap: 14px; align-items: start; }
-.host-main { display: grid; gap: 14px; min-width: 0; }
+.screen.host-screen { width: 100%; height: 100%; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.screen.host-screen > .stage-head { flex: 0 0 auto; min-height: 5.4rem; margin-bottom: 0.45rem; align-items: flex-start; }
+.screen.host-screen > .stage-head h1 { margin-bottom: 0.2rem; }
+.screen.host-screen > .stage-head .lead-sm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.host-layout { position: relative; flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(310px, 380px); gap: 14px; align-items: stretch; }
+.host-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
+.host-toast { position: absolute; z-index: 8; top: 8px; left: 50%; transform: translateX(-50%); width: min(92%, 720px); pointer-events: none; }
+.host-toast .callout { margin: 0; background: #1b1a12; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55); }
+.link-slot { flex: 0 0 88px; height: 88px; min-height: 0; overflow: hidden; padding: 9px 13px; display: flex; flex-direction: column; gap: 3px; }
+.link-slot .panel-head { margin-bottom: 0; flex: 0 0 auto; align-items: flex-start; }
+.link-slot .panel-head h2 { margin-bottom: 0.05rem; font-size: 1.08rem; }
+.link-slot .panel-head p { display: none; }
+.link-slot .link-row { flex: 0 0 auto; min-height: 0; align-items: center; }
+.link-slot .link-input { height: 32px; padding-top: 0.25rem; padding-bottom: 0.25rem; font-size: 0.8rem; }
+.link-slot .link-row .btn { min-height: 32px; padding-top: 0.25rem; padding-bottom: 0.25rem; }
+.link-placeholder { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; gap: 0.5rem; color: var(--muted); font-size: 0.86rem; overflow: hidden; }
+.link-placeholder .spinner { margin: 0; flex: 0 0 auto; }
+.link-slot .actions { margin: 0; }
+.link-placeholder > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-slot.is-inactive .link-state::before { background: #5e6859; }
+.action-slot { flex: 0 0 82px; height: 82px; min-height: 0; display: flex; }
+.action-slot .dropzone { flex: 1 1 auto; height: 100%; margin: 0; padding: 0.45rem 0.8rem; }
+.action-bar { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.25rem 0.65rem; padding: 0.35rem 0.65rem; overflow: hidden; }
+.action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem; }
+.action-bar .select { max-width: 15.5rem; }
+.action-preparing { color: var(--muted); }
+.files-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.client-panel { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
+.files-head, .client-head { flex: 0 0 auto; align-items: center; margin-bottom: 4px; min-height: 38px; }
+.files-head-copy { flex: 1 1 auto; min-width: 0; }
+.files-head .section-label { margin: 0 0 2px; }
+.panel-sub { margin: 0; color: var(--faint); font-size: 0.84rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.client-head h2 { margin: 0; }
+.paged-viewport { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
+.pager { flex: 0 0 auto; min-height: 32px; margin-top: 4px; padding-top: 4px; border-top: 1px solid #303b2b; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.pager-label { color: var(--muted); font-size: 0.82rem; white-space: nowrap; }
+.pager .pager-btn { min-height: 28px; padding: 0.18rem 0.55rem; font-size: 0.82rem; }
 
-.link-panel { padding: 15px 16px; }
-.link-panel-compact .panel-head { margin-bottom: 0.6rem; }
 .panel-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.8rem; flex-wrap: wrap; margin-bottom: 0.65rem; }
 .panel-head h2 { margin-bottom: 0.2rem; font-size: 1.14rem; }
 .panel-head p { margin-bottom: 0; font-size: 0.9rem; max-width: 56ch; }
@@ -349,7 +383,6 @@ button { color: inherit; }
   flex: 1 1 300px; min-width: 0; width: 100%; padding: 0.52rem 0.65rem;
   font-family: var(--mono); font-size: 0.84rem; color: #e9f8d4;
 }
-.link-panel-compact .link-input { padding-top: 0.4rem; padding-bottom: 0.4rem; }
 
 .dropzone {
   display: flex; align-items: center; gap: 0.75rem; padding: 0.9rem 1rem; margin-bottom: 0.9rem;
@@ -391,10 +424,13 @@ button { color: inherit; }
 
 .file-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
 .file-row {
-  padding: 10px 11px; border: 1px solid #0b0f0a; border-radius: 2px;
+  padding: 7px 9px; border: 1px solid #0b0f0a; border-radius: 2px;
   background: #151b14; box-shadow: inset 1px 1px 0 rgba(237, 243, 226, 0.08), inset -1px -1px 0 rgba(0, 0, 0, 0.35);
-  display: flex; flex-direction: column; gap: 7px;
+  display: flex; flex-direction: column; gap: 4px;
 }
+.file-meta-row { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 10px; }
+.file-meta-row .report { flex: 0 1 auto; }
+.file-meta-row .report[open] { flex-basis: 100%; }
 .file-row.is-pending { background: #2a1814; border-color: #8f4033; box-shadow: inset 0 0 0 1px #8f4033; }
 .file-row.is-error { border-color: #6d392f; }
 .file-row.is-complete, .transfer-row.is-complete { border-color: #4e682a; background: #182013; }
@@ -434,7 +470,7 @@ button { color: inherit; }
 /* -------------------------------------------------------------- clients */
 .client-panel { min-width: 0; }
 .client-panel .panel-head { align-items: center; margin-bottom: 0.55rem; }
-.count-badge {
+.count-badge, .file-count {
   font-family: var(--font-ui); font-size: 0.8rem; color: var(--muted);
   border: 1px solid #3d4a37; border-radius: 2px; padding: 0.14rem 0.4rem; background: #111610;
 }
@@ -537,12 +573,67 @@ button { color: inherit; }
 .legal-text { white-space: pre-wrap; color: #cfd9c3; line-height: 1.65; overflow-wrap: anywhere; }
 .back-link { font-size: 0.94rem; text-decoration: none; }
 
+/* --------------------------------------------------------- XP modal */
+.xp-modal-backdrop {
+  position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px;
+  background: rgba(4, 7, 4, 0.72);
+}
+.xp-dialog {
+  width: min(100%, 460px); overflow: hidden; color: var(--ink);
+  border: 2px solid #070a06; border-radius: var(--window-radius) var(--window-radius) 4px 4px;
+  background: var(--surface); box-shadow: inset 0 0 0 2px #43523b, inset 0 0 0 3px #0d120c, 0 28px 80px rgba(0, 0, 0, 0.72);
+}
+.xp-dialog-titlebar {
+  min-height: 42px; padding: 0 12px; display: flex; align-items: center; gap: 0.55rem;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0, rgba(255, 255, 255, 0.035) 46%, rgba(0, 0, 0, 0.05) 50%, rgba(0, 0, 0, 0.22) 100%),
+    linear-gradient(90deg, #192818 0%, #36512d 48%, #22341e 100%);
+  border-bottom: 2px solid #090d08;
+  box-shadow: inset 0 1px 0 rgba(237, 243, 226, 0.24);
+}
+.xp-dialog-titlebar .brand-mark { width: 20px; height: 20px; padding: 4px; gap: 2px; }
+.xp-dialog-titlebar .brand-mark span { width: 4px; }
+.xp-dialog-titlebar .brand-mark span:first-child { height: 5px; }
+.xp-dialog-titlebar .brand-mark span:last-child { height: 9px; }
+.xp-dialog-titlebar strong { font-size: 0.94rem; }
+.xp-dialog-body { display: flex; align-items: flex-start; gap: 14px; padding: 22px 20px 16px; background: var(--surface-2); }
+.dialog-icon {
+  flex: 0 0 auto; width: 38px; height: 38px; display: grid; place-items: center;
+  border: 1px solid #6f8b16; border-radius: 3px; background: var(--lemon); color: var(--lemon-ink);
+  font-size: 1.4rem; font-weight: 800; box-shadow: inset 1px 1px 0 rgba(255, 255, 255, 0.55);
+}
+.xp-dialog-body p { margin: 0.15rem 0 0; color: #d9e3cf; font-size: 0.96rem; line-height: 1.5; }
+.xp-dialog-actions {
+  display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px 14px;
+  background: var(--surface); border-top: 1px solid #313c2d;
+}
+.xp-dialog-actions .btn { min-width: 92px; }
+
 /* --------------------------------------------------------- responsiveness */
 @media (max-width: 1020px) {
-  .host-layout { grid-template-columns: minmax(0, 1fr); }
   .file-name { max-width: 46vw; }
 }
 @media (max-width: 1180px), (max-height: 760px), (pointer: coarse) {
+  .screen.host-screen { height: auto; display: block; overflow: visible; }
+  .screen.host-screen > .stage-head { min-height: 0; margin-bottom: 0.9rem; }
+  .screen.host-screen > .stage-head .lead-sm { white-space: normal; }
+  .host-layout { display: block; min-height: 0; }
+  .host-main { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+  .host-toast { position: static; transform: none; width: auto; margin-bottom: 10px; }
+  .host-toast .callout { box-shadow: none; background: #1e1c12; }
+  .link-slot { flex: none; height: auto; min-height: 0; overflow: visible; padding: 15px 16px; gap: 0; }
+  .link-slot .panel-head { margin-bottom: 0.65rem; }
+  .link-slot .panel-head p { display: block; white-space: normal; max-width: 56ch; font-size: 0.9rem; }
+  .link-slot .link-input { height: auto; padding-top: 0.46rem; padding-bottom: 0.46rem; font-size: 0.84rem; }
+  .link-slot .link-row .btn { min-height: 40px; }
+  .link-placeholder { min-height: 38px; }
+  .action-slot { flex: none; height: auto; }
+  .action-slot .dropzone { min-height: 68px; height: auto; }
+  .action-bar { min-height: 60px; overflow: visible; }
+  .files-panel, .client-panel { height: auto; overflow: visible; }
+  .client-panel { margin-top: 12px; }
+  .paged-viewport { overflow: visible; padding-right: 0; }
+  .pager { display: none; }
   body.page-app { height: 100dvh; }
   .app-viewport { padding: 0; display: block; min-height: 100dvh; }
   .app-window {

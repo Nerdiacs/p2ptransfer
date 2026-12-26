@@ -57,7 +57,6 @@ export class HostController {
     this.connGen = 0;
     this.wsOnline = false;
     this.roomAttempt = 0;
-    this.autoCreateTimer = null;
 
     this.clients = new Map();
     this.clientSeq = 0;
@@ -68,6 +67,24 @@ export class HostController {
     this.dropOverlay = null;
     this.dragDepth = 0;
     this.pendingDrops = [];
+
+    this.filePage = 1;
+    this.clientPage = 1;
+    this.filePageSize = 3;
+    this.clientPageSize = 3;
+    this.fileRowUnit = 0;
+    this.clientRowUnit = 0;
+    this.paginationFrame = 0;
+    this.layoutMq = typeof matchMedia === 'function' ? matchMedia('(max-width: 1180px), (max-height: 760px), (pointer: coarse)') : null;
+    this.onLayoutChange = () => {
+      this.filePage = 1;
+      this.clientPage = 1;
+      this.render();
+      this.schedulePagination();
+    };
+    this.onWindowResize = () => this.schedulePagination();
+    this.layoutMq?.addEventListener?.('change', this.onLayoutChange);
+    window.addEventListener('resize', this.onWindowResize, { passive: true });
 
     this.onWindowDragEnter = (ev) => this.handleWindowDragEnter(ev);
     this.onWindowDragOver = (ev) => this.handleWindowDragOver(ev);
@@ -138,10 +155,13 @@ export class HostController {
     return total > 0 ? percent(sent, total) : 0;
   }
 
+  shouldGuardExit() {
+    return !this.destroyed && (this.phase === 'preparing' || this.phase === 'waiting');
+  }
+
   dispose() {
     if (this.destroyed) return;
     this.destroyed = true;
-    this.clearAutoCreate();
     this.roomAttempt += 1;
     for (const c of this.clients.values()) {
       try { c.session?.dispose(); } catch { /* ignore */ }
@@ -155,6 +175,9 @@ export class HostController {
     window.removeEventListener('dragover', this.onWindowDragOver);
     window.removeEventListener('dragleave', this.onWindowDragLeave);
     window.removeEventListener('drop', this.onWindowDrop);
+    window.removeEventListener('resize', this.onWindowResize);
+    this.layoutMq?.removeEventListener?.('change', this.onLayoutChange);
+    if (this.paginationFrame) cancelAnimationFrame(this.paginationFrame);
     if (this.dropOverlay) {
       this.dropOverlay.remove();
       this.dropOverlay = null;
@@ -251,11 +274,8 @@ export class HostController {
       const queued = this.pendingDrops;
       this.pendingDrops = [];
       this.addFiles(queued);
-      return;
     }
-    this.render();
-    this.updateBg();
-    this.updateStatus();
+    void this.createRoom();
   }
 
   // ------------------------------------------------------------- file handling
@@ -265,6 +285,7 @@ export class HostController {
     const selected = Array.from(list || []).filter((f) => f instanceof File);
     if (!selected.length) return;
     this.notice = null;
+    this.filePage = Number.MAX_SAFE_INTEGER;
     for (const file of selected) {
       const entry = {
         key: this.nextKey++, file, mode: 'strip', strip: ALL_STRIP(), ack: false, shareAccepted: false,
@@ -393,27 +414,10 @@ export class HostController {
   }
 
   onFilesChanged() {
-    this.scheduleAutoCreate();
     this.render();
     this.updateBg();
     this.updateStatus();
     this.updateOverallUI();
-  }
-
-  clearAutoCreate() {
-    if (this.autoCreateTimer) {
-      clearTimeout(this.autoCreateTimer);
-      this.autoCreateTimer = null;
-    }
-  }
-
-  scheduleAutoCreate() {
-    this.clearAutoCreate();
-    if (this.phase !== 'idle' || !this.consented || !this.allReady() || this.room) return;
-    this.autoCreateTimer = setTimeout(() => {
-      this.autoCreateTimer = null;
-      if (!this.destroyed && this.phase === 'idle' && this.consented && this.allReady() && !this.room) void this.createRoom();
-    }, 350);
   }
 
   // ---------------------------------------------------------------- room/relay
@@ -427,9 +431,8 @@ export class HostController {
   }
 
   async createRoom() {
-    if (this.destroyed || !this.consented || !this.allReady()) return;
+    if (this.destroyed || !this.consented) return;
     const attempt = ++this.roomAttempt;
-    this.clearAutoCreate();
     this.dropRelay();
     this.identity = null;
     this.room = null;
@@ -577,7 +580,7 @@ export class HostController {
   }
 
   retryRoom() {
-    if (this.hasAcceptedClients() || !this.allReady()) return;
+    if (this.hasAcceptedClients()) return;
     this.clients.clear();
     this.identity = null;
     this.room = null;
@@ -632,6 +635,7 @@ export class HostController {
       session: null, progress: emptyProgress(), fileStates: new Map(), error: null,
     };
     this.clients.set(id, c);
+    this.clientPage = Number.MAX_SAFE_INTEGER;
     this.notice = null;
     this.render();
     this.updateStatus();
@@ -1025,9 +1029,97 @@ export class HostController {
     return el('div', { class: `callout callout-${kind}`, role: kind === 'danger' ? 'alert' : 'status' }, text);
   }
 
+  windowTitleKey() {
+    if (this.phase === 'disclaimer') return 'app.ackTitle';
+    if (this.phase === 'ended') return this.terminal?.titleKey || 'app.endedTitle';
+    if (this.phase === 'waiting' && this.hasAcceptedClients()) {
+      const clients = this.progressClients();
+      return clients.length > 0 && clients.every((c) => c.status === 'complete') ? 'app.completeHostTitle' : 'app.transferTitle';
+    }
+    return 'app.titleHost';
+  }
+
+  updateWindowTitle() {
+    setWindowTitle(t(this.windowTitleKey()));
+  }
+
   screen(...children) {
     clear(this.root);
-    this.root.append(el('div', { class: 'screen' }, ...children));
+    const lead = this.phase === 'disclaimer' ? [] : [el('h1', { class: 'sr-only', text: t(this.windowTitleKey()) })];
+    this.root.append(el('div', { class: 'screen host-screen' }, ...lead, ...children));
+  }
+
+  isCompactLayout() {
+    return Boolean(this.layoutMq?.matches);
+  }
+
+  slicePage(items, kind) {
+    if (this.isCompactLayout()) return { items: Array.from(items), page: 1, pages: 1 };
+    const size = kind === 'file' ? this.filePageSize : this.clientPageSize;
+    const pages = Math.max(1, Math.ceil(items.length / size));
+    const raw = kind === 'file' ? this.filePage : this.clientPage;
+    const page = Math.min(pages, Math.max(1, Number.isFinite(raw) ? Math.trunc(raw) : 1));
+    if (kind === 'file') this.filePage = page;
+    else this.clientPage = page;
+    return { items: items.slice((page - 1) * size, page * size), page, pages };
+  }
+
+  renderPager(kind, page, pages) {
+    if (this.isCompactLayout()) return null;
+    const label = kind === 'file' ? 'file' : 'client';
+    return el('div', { class: 'pager', dataset: { [`${label}Pager`]: '' } },
+      el('button', {
+        type: 'button', class: 'btn btn-ghost btn-small pager-btn', text: t('app.prevPage'),
+        disabled: page <= 1, onclick: () => this.setPage(kind, page - 1),
+      }),
+      el('span', { class: 'pager-label', text: t('app.pageStatus', { page, pages }) }),
+      el('button', {
+        type: 'button', class: 'btn btn-ghost btn-small pager-btn', text: t('app.nextPage'),
+        disabled: page >= pages, onclick: () => this.setPage(kind, page + 1),
+      }),
+    );
+  }
+
+  setPage(kind, page) {
+    if (kind === 'file') this.filePage = Math.max(1, page);
+    else this.clientPage = Math.max(1, page);
+    this.render();
+  }
+
+  schedulePagination() {
+    if (this.destroyed || this.paginationFrame || this.isCompactLayout()) return;
+    this.paginationFrame = requestAnimationFrame(() => {
+      this.paginationFrame = 0;
+      this.syncPagination();
+    });
+  }
+
+  syncPagination() {
+    if (this.destroyed || this.isCompactLayout()) return;
+    const fileViewport = this.root.querySelector('[data-file-viewport]');
+    const clientViewport = this.root.querySelector('[data-client-viewport]');
+    if (!fileViewport && !clientViewport) return;
+    const gap = 8;
+    let changed = false;
+    const fit = (viewport, selector, unit, current) => {
+      if (!viewport) return { unit, size: current };
+      const rows = Array.from(viewport.querySelectorAll(selector));
+      let nextUnit = unit;
+      if (rows.length) {
+        const tallest = Math.max(...rows.map((row) => row.offsetHeight));
+        if (tallest > nextUnit) nextUnit = tallest;
+      }
+      if (!nextUnit || viewport.clientHeight <= 0) return { unit: nextUnit, size: current };
+      const size = Math.max(1, Math.floor((viewport.clientHeight + gap) / (nextUnit + gap)));
+      return { unit: nextUnit, size };
+    };
+    const fileFit = fit(fileViewport, '.file-row', this.fileRowUnit, this.filePageSize);
+    const clientFit = fit(clientViewport, '.client-row', this.clientRowUnit, this.clientPageSize);
+    if (fileFit.unit !== this.fileRowUnit) { this.fileRowUnit = fileFit.unit; changed = true; }
+    if (fileFit.size !== this.filePageSize) { this.filePageSize = fileFit.size; changed = true; }
+    if (clientFit.unit !== this.clientRowUnit) { this.clientRowUnit = clientFit.unit; changed = true; }
+    if (clientFit.size !== this.clientPageSize) { this.clientPageSize = clientFit.size; changed = true; }
+    if (changed) this.render();
   }
 
   render() {
@@ -1043,15 +1135,32 @@ export class HostController {
       case 'ended': this.renderTerminal(); break;
       default: this.renderIdle();
     }
+    this.updateWindowTitle();
     this.updateStatus();
     this.updateOverallUI();
+    this.schedulePagination();
   }
 
-  renderWorkspace(...mainChildren) {
+  renderWorkspace(mainChildren, overlays = []) {
+    const nodes = Array.isArray(mainChildren) ? mainChildren : [mainChildren];
     return el('div', { class: 'host-layout' },
-      el('div', { class: 'host-main' }, ...mainChildren),
+      overlays.filter(Boolean).map((node) => el('div', { class: 'host-toast' }, node)),
+      el('div', { class: 'host-main' }, ...nodes),
       this.renderClientPanel(),
     );
+  }
+
+  renderHostStream() {
+    const accepted = this.hasAcceptedClients();
+    return [
+      this.renderLinkSlot(),
+      this.renderActionSlot(),
+      accepted ? this.renderTransferPanel() : this.renderEditorPanel(),
+    ];
+  }
+
+  noticeOverlay() {
+    return this.notice ? this.calloutBox(t(this.notice.key), 'warn') : null;
   }
 
   renderDisclaimer() {
@@ -1079,145 +1188,131 @@ export class HostController {
   }
 
   renderPreparing() {
-    this.screen(
-      this.head('app.titleHost', 'app.subtitleHost'),
-      this.renderWorkspace(
-        el('div', { class: 'xp-panel state-card' },
-          el('div', { class: 'spinner', 'aria-hidden': 'true' }),
-          el('h2', { text: t('app.preparingTitle') }),
-          el('p', { class: 'muted', text: t('app.preparingBody') }),
-          el('div', { class: 'actions actions-center' },
-            el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.cancel'), onclick: () => this.cancelSharing() }),
-          ),
-        ),
-      ),
-    );
+    this.screen(this.renderWorkspace(this.renderHostStream(), [this.noticeOverlay()]));
   }
 
   renderIdle() {
-    const main = [];
-    if (this.notice) main.push(this.calloutBox(t(this.notice.key), 'warn'));
-    main.push(el('div', { class: 'xp-panel' }, ...this.renderFileEditor()));
-    if (this.notice && this.allReady() && !this.room) {
-      main.push(el('div', { class: 'actions' },
-        el('button', { type: 'button', class: 'btn btn-primary', text: t('app.retryLink'), onclick: () => { void this.createRoom(); } }),
-      ));
-    }
-    this.screen(
-      this.head('app.titleHost', 'app.subtitleHost'),
-      this.renderWorkspace(...main),
-    );
+    this.screen(this.renderWorkspace(this.renderHostStream(), [this.noticeOverlay()]));
   }
 
   renderWaiting() {
-    const main = [this.renderLinkPanel()];
-    main.push(el('div', { class: 'xp-panel' }, ...this.renderFileEditor()));
-    this.screen(
-      this.head('app.titleHost', 'app.subtitleHost'),
-      ...(this.notice ? [this.calloutBox(t(this.notice.key), 'warn')] : []),
-      this.renderWorkspace(...main),
-    );
+    this.screen(this.renderWorkspace(this.renderHostStream(), [this.noticeOverlay()]));
   }
 
   renderSession() {
     const acceptedNow = this.progressClients();
-    const allComplete = acceptedNow.length > 0 && acceptedNow.every((c) => c.status === 'complete');
     const allPaused = acceptedNow.length > 0 && acceptedNow.every((c) => c.status === 'paused');
-    const children = allComplete
-      ? [this.head('app.completeHostTitle', 'app.completeHostBody')]
-      : [this.head('app.transferTitle', 'app.transferHostSubtitle')];
-    if (this.notice) children.push(this.calloutBox(t(this.notice.key), 'warn'));
-    if (!this.room?.online) {
-      children.push(this.calloutBox(t('app.roomOffline'), 'warn'));
-    }
+    const overlays = [this.noticeOverlay()];
+    if (!this.room?.online) overlays.push(this.calloutBox(t('app.roomOffline'), 'warn'));
     if (allPaused) {
-      children.push(el('div', { class: 'callout callout-warn' },
+      overlays.push(el('div', { class: 'callout callout-warn' },
         el('strong', { text: t('app.pausedTitle') }),
         el('p', { text: t('app.pausedHost') }),
       ));
     }
-    children.push(el('div', { class: 'transfer-toolbar' },
-      el('div', { class: 'field-inline' },
-        el('label', { for: 'padding-mode', text: t('app.padModeLabel') }),
-        el('select', {
-          id: 'padding-mode', class: 'select select-small',
-          onchange: (ev) => {
-            const value = ev.target.value;
-            if (!['balanced', 'strong', 'off'].includes(value)) return;
-            this.paddingMode = value;
-            for (const c of this.acceptedClients()) {
-              if (c.session && c.status === 'connecting') c.session.paddingMode = value;
-            }
-          },
-        },
-          el('option', { value: 'balanced', text: t('app.pad.balanced'), selected: this.paddingMode === 'balanced' }),
-          el('option', { value: 'strong', text: t('app.pad.strong'), selected: this.paddingMode === 'strong' }),
-          el('option', { value: 'off', text: t('app.pad.off'), selected: this.paddingMode === 'off' }),
-        ),
-      ),
-    ));
-    children.push(this.renderWorkspace(
-      this.renderLinkPanel(true),
-      el('div', { class: 'xp-panel' },
-        el('h2', { class: 'section-label', text: t('app.filesLockedTitle') }),
-        el('p', { class: 'hint', text: t('app.filesLocked') }),
-        this.renderTransferFiles(),
-      ),
-    ));
-    const canPause = this.acceptedClients().some((c) => c.status === 'transfer' && c.transportOnline);
-    const canResume = this.acceptedClients().some((c) => c.status === 'paused' && c.transportOnline);
-    children.push(el('div', { class: 'actions controls-row' },
-      el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.pauseAll'), disabled: !canPause, onclick: () => this.pauseAll() }),
-      el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.resumeAll'), disabled: !canResume, onclick: () => this.resumeAll() }),
-      el('button', { type: 'button', class: 'btn btn-danger', text: t('app.endTransfer'), onclick: () => this.endSession() }),
-    ));
-    children.push(el('p', { class: 'hint', text: t('app.stayOpen') }));
-    this.screen(...children);
+    this.screen(this.renderWorkspace(this.renderHostStream(), overlays));
     this.updateClientProgressUI();
   }
 
   renderTerminal() {
     const term = this.terminal || { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', isError: false };
-    this.screen(
-      this.head(term.titleKey, term.bodyKey),
-      this.renderWorkspace(
-        el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
-          el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '✓' }),
-          el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars || {}) }),
-          el('div', { class: 'actions actions-center' },
-            el('a', { class: 'btn btn-primary', href: '/send', text: t('app.newTransfer') }),
-            el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
-          ),
+    this.screen(this.renderWorkspace(
+      el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
+        el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '✓' }),
+        el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars || {}) }),
+        el('div', { class: 'actions actions-center' },
+          el('a', { class: 'btn btn-primary', href: '/send', text: t('app.newTransfer') }),
+          el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
         ),
       ),
-    );
+    ));
   }
 
-  renderLinkPanel(compact = false) {
-    const panel = el('div', { class: `xp-panel link-panel${compact ? ' link-panel-compact' : ''}` });
-    panel.append(el('div', { class: 'panel-head' },
-      el('div', {},
-        el('h2', { text: t('app.linkTitle') }),
-        el('p', { class: 'muted', text: t('app.linkHint', { max: this.maxClients }) }),
+  renderLinkSlot() {
+    const active = Boolean(this.room?.online);
+    const preparing = this.phase === 'preparing';
+    const stateText = active ? t('app.linkActive') : preparing ? t('app.connecting') : t('status.linkOffline');
+    const panel = el('div', { class: `xp-panel link-panel link-slot${active ? '' : ' is-inactive'}` },
+      el('div', { class: 'panel-head' },
+        el('div', {},
+          el('h2', { text: t('app.linkTitle') }),
+          el('p', { class: 'muted', title: t('app.linkHint', { max: this.maxClients }), text: t('app.linkHint', { max: this.maxClients }) }),
+        ),
+        el('span', { class: `link-state${active ? ' is-online' : ''}`, text: stateText }),
       ),
-      el('span', { class: `link-state${this.room?.online ? ' is-online' : ''}`, text: this.room?.online ? t('app.linkActive') : t('status.linkOffline') }),
-    ));
-    if (this.room?.online) {
+    );
+    if (active) {
       const input = el('input', { id: 'link-input', class: 'link-input', type: 'text', readonly: '', value: this.room.link, 'aria-label': t('app.linkTitle') });
       const copyBtn = el('button', { type: 'button', class: 'btn btn-primary', text: t('app.copyLink'), onclick: () => this.copyLink(input, copyBtn) });
       panel.append(el('div', { class: 'link-row' }, input, copyBtn));
-    } else {
+    } else if (preparing) {
+      panel.append(el('div', { class: 'link-placeholder' },
+        el('span', { class: 'spinner spinner-small', 'aria-hidden': 'true' }),
+        el('span', { text: t('app.preparingBody') }),
+      ));
+    } else if (this.room) {
       panel.append(el('div', { class: 'actions' },
         !this.hasAcceptedClients()
           ? el('button', { type: 'button', class: 'btn btn-primary', text: t('app.retryLink'), onclick: () => this.retryRoom() })
           : el('button', { type: 'button', class: 'btn btn-danger', text: t('app.endTransfer'), onclick: () => this.endSession() }),
       ));
+    } else {
+      panel.append(el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'btn btn-primary', text: t('app.retryLink'), onclick: () => this.retryRoom() }),
+      ));
     }
     return panel;
   }
 
-  renderFileEditor() {
-    const children = [];
+  renderActionSlot() {
+    const slot = el('div', { class: 'action-slot' });
+    if (this.hasAcceptedClients()) {
+      const canPause = this.acceptedClients().some((c) => c.status === 'transfer' && c.transportOnline);
+      const canResume = this.acceptedClients().some((c) => c.status === 'paused' && c.transportOnline);
+      slot.append(el('div', { class: 'xp-panel action-bar' },
+        el('div', { class: 'field-inline' },
+          el('label', { for: 'padding-mode', text: t('app.padModeLabel') }),
+          el('select', {
+            id: 'padding-mode', class: 'select select-small',
+            onchange: (ev) => {
+              const value = ev.target.value;
+              if (!['balanced', 'strong', 'off'].includes(value)) return;
+              this.paddingMode = value;
+              for (const c of this.acceptedClients()) {
+                if (c.session && c.status === 'connecting') c.session.paddingMode = value;
+              }
+            },
+          },
+            el('option', { value: 'balanced', text: t('app.pad.balanced'), selected: this.paddingMode === 'balanced' }),
+            el('option', { value: 'strong', text: t('app.pad.strong'), selected: this.paddingMode === 'strong' }),
+            el('option', { value: 'off', text: t('app.pad.off'), selected: this.paddingMode === 'off' }),
+          ),
+        ),
+        el('div', { class: 'action-buttons' },
+          el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.pauseAll'), disabled: !canPause, onclick: () => this.pauseAll() }),
+          el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.resumeAll'), disabled: !canResume, onclick: () => this.resumeAll() }),
+          el('button', { type: 'button', class: 'btn btn-danger btn-small', text: t('app.endTransfer'), onclick: () => this.endSession() }),
+        ),
+      ));
+      return slot;
+    }
+    if (this.phase === 'preparing') {
+      slot.append(el('div', { class: 'xp-panel action-bar action-preparing' },
+        el('div', { class: 'field-inline' },
+          el('span', { class: 'spinner spinner-small', 'aria-hidden': 'true' }),
+          el('span', { text: t('app.preparingTitle') }),
+        ),
+        el('div', { class: 'action-buttons' },
+          el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.cancel'), onclick: () => this.cancelSharing() }),
+        ),
+      ));
+      return slot;
+    }
+    slot.append(this.renderDropzone());
+    return slot;
+  }
+
+  renderDropzone() {
     const input = el('input', { type: 'file', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
     input.addEventListener('change', () => {
       this.addFiles(input.files);
@@ -1241,29 +1336,93 @@ export class HostController {
       if (ev.target !== dropzone) return;
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); input.click(); }
     });
-    children.push(dropzone);
-    if (this.files.length) {
-      const pending = this.pendingFiles();
-      const canAcceptSome = pending.some((f) => f.status === 'unack' || f.status === 'ready');
-      if (pending.length) {
-        children.push(el('div', { class: 'file-toolbar' },
-          el('p', { class: 'confirm-hint', text: t('app.confirmShareHint') }),
-          el('button', {
-            type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptAll'),
-            disabled: !canAcceptSome, onclick: () => this.acceptAllFiles(),
-          }),
-        ));
-      }
+    return dropzone;
+  }
+
+  renderEditorPanel() {
+    const panel = el('section', { class: 'xp-panel files-panel' });
+    const pending = this.pendingFiles();
+    const canAcceptSome = pending.some((f) => f.status === 'unack' || f.status === 'ready');
+    panel.append(el('div', { class: 'panel-head files-head' },
+      el('div', { class: 'files-head-copy' },
+        el('h2', { class: 'section-label', text: t('app.metadataTitle') }),
+        el('p', { class: 'panel-sub', text: pending.length ? t('app.confirmShareHint') : t('app.filesReadyHint') }),
+      ),
+      el('button', {
+        type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptAll'),
+        disabled: !canAcceptSome, onclick: () => this.acceptAllFiles(),
+      }),
+    ));
+    const { items, page, pages } = this.slicePage(this.files, 'file');
+    const viewport = el('div', { class: 'paged-viewport', dataset: { fileViewport: '' } });
+    if (!items.length) {
+      viewport.append(el('p', { class: 'empty muted', text: t('app.noFiles') }));
+    } else {
+      const list = el('ul', { class: 'file-list' });
+      for (const entry of items) list.append(this.renderFileRow(entry));
+      viewport.append(list);
     }
-    children.push(el('h2', { class: 'section-label', text: t('app.metadataTitle') }));
-    if (!this.files.length) {
-      children.push(el('p', { class: 'empty muted', text: t('app.noFiles') }));
-      return children;
+    panel.append(viewport, this.renderPager('file', page, pages));
+    return panel;
+  }
+
+  renderTransferFiles(items) {
+    const list = el('ul', { class: 'file-list transfer-list' });
+    for (const f of items) {
+      const ext = f.name.includes('.') ? f.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
+      list.append(el('li', { class: 'file-row transfer-row', dataset: { transferId: f.id } },
+        el('div', { class: 'file-info' },
+          el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
+          el('div', { class: 'file-name-wrap' },
+            el('strong', { class: 'file-name', title: f.name, text: f.name }),
+            el('span', { class: 'file-sub', text: formatBytes(f.size, getLocale()) }),
+          ),
+        ),
+        el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
+      ));
     }
-    const list = el('ul', { class: 'file-list' });
-    for (const entry of this.files) list.append(this.renderFileRow(entry));
-    children.push(list);
-    return children;
+    return list;
+  }
+
+  renderTransferPanel() {
+    const panel = el('section', { class: 'xp-panel files-panel' });
+    panel.append(el('div', { class: 'panel-head files-head' },
+      el('div', { class: 'files-head-copy' },
+        el('h2', { class: 'section-label', text: t('app.filesLockedTitle') }),
+        el('p', { class: 'panel-sub', text: t('app.filesLocked') }),
+      ),
+      el('span', { class: 'file-count', text: `${this.transferFiles.length}` }),
+    ));
+    const { items, page, pages } = this.slicePage(this.transferFiles, 'file');
+    const viewport = el('div', { class: 'paged-viewport', dataset: { fileViewport: '' } });
+    viewport.append(this.renderTransferFiles(items));
+    panel.append(viewport, this.renderPager('file', page, pages));
+    return panel;
+  }
+
+  renderClientPanel() {
+    const listItems = Array.from(this.clients.values());
+    const count = listItems.length;
+    const panel = el('aside', { class: 'client-panel xp-panel', 'aria-label': t('app.clientsTitle') });
+    panel.append(el('div', { class: 'panel-head client-head' },
+      el('h2', { text: t('app.clientsTitle') }),
+      el('span', {
+        class: `count-badge${count >= this.maxClients ? ' is-full' : ''}`,
+        title: count >= this.maxClients ? t('app.clientLimit', { max: this.maxClients }) : '',
+        text: t('app.clientsCount', { count, max: this.maxClients }),
+      }),
+    ));
+    const { items, page, pages } = this.slicePage(listItems, 'client');
+    const viewport = el('div', { class: 'paged-viewport', dataset: { clientViewport: '' } });
+    if (!items.length) {
+      viewport.append(el('p', { class: 'empty muted', text: t('app.noClients') }));
+    } else {
+      const list = el('ul', { class: 'client-list' });
+      for (const c of items) list.append(this.renderClientRow(c));
+      viewport.append(list);
+    }
+    panel.append(viewport, this.renderPager('client', page, pages));
+    return panel;
   }
 
   renderFileRow(entry) {
@@ -1334,13 +1493,15 @@ export class HostController {
       row.append(el('p', { class: 'file-status pending', text: t('app.fileNotInspected') }));
     } else if (entry.status === 'ready' && result) {
       const unchanged = entry.mode === 'keep' || !result.inspected;
-      if (pendingShare) row.append(el('p', { class: 'file-status pending', text: t('app.fileSharePrompt') }));
-      else row.append(el('p', { class: 'file-status ok', text: unchanged ? t('app.fileKept') : t('app.fileSanitized') }));
+      const meta = el('div', { class: 'file-meta-row' });
+      if (pendingShare) meta.append(el('p', { class: 'file-status pending', text: t('app.fileSharePrompt') }));
+      else meta.append(el('p', { class: 'file-status ok', text: unchanged ? t('app.fileKept') : t('app.fileSanitized') }));
       if (result.entries?.length || result.notes?.some((n) => ['malformedKept', 'extensionMismatch', 'readFailedKept'].includes(n))) {
-        row.append(this.renderReport(entry, result));
+        meta.append(this.renderReport(entry, result));
       } else if (result.inspected && !pendingShare) {
-        row.append(el('p', { class: 'file-status muted', text: t('app.noFindings') }));
+        meta.append(el('p', { class: 'file-status muted', text: t('app.noFindings') }));
       }
+      row.append(meta);
     }
     return row;
   }
@@ -1375,24 +1536,6 @@ export class HostController {
     const raw = t(rawKey);
     if (raw !== rawKey) return raw;
     return t('meta.generic');
-  }
-
-  renderClientPanel() {
-    const count = this.clients.size;
-    const panel = el('aside', { class: 'client-panel xp-panel', 'aria-label': t('app.clientsTitle') });
-    panel.append(el('div', { class: 'panel-head' },
-      el('h2', { text: t('app.clientsTitle') }),
-      el('span', { class: `count-badge${count >= this.maxClients ? ' is-full' : ''}`, text: t('app.clientsCount', { count, max: this.maxClients }) }),
-    ));
-    if (count >= this.maxClients) panel.append(el('p', { class: 'hint', text: t('app.clientLimit', { max: this.maxClients }) }));
-    if (!count) {
-      panel.append(el('p', { class: 'empty muted', text: t('app.noClients') }));
-      return panel;
-    }
-    const list = el('ul', { class: 'client-list' });
-    for (const c of this.clients.values()) list.append(this.renderClientRow(c));
-    panel.append(list);
-    return panel;
   }
 
   clientStatus(c) {
@@ -1457,24 +1600,6 @@ export class HostController {
       el('span', { class: 'client-symbols', 'aria-hidden': 'true', text: sas.symbols.join(' ') }),
       el('span', { class: 'client-digits', text: `${sas.digits.slice(0, 3)} ${sas.digits.slice(3)}` }),
     );
-  }
-
-  renderTransferFiles() {
-    const list = el('ul', { class: 'file-list transfer-list' });
-    for (const f of this.transferFiles) {
-      const ext = f.name.includes('.') ? f.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
-      list.append(el('li', { class: 'file-row transfer-row', dataset: { transferId: f.id } },
-        el('div', { class: 'file-info' },
-          el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
-          el('div', { class: 'file-name-wrap' },
-            el('strong', { class: 'file-name', title: f.name, text: f.name }),
-            el('span', { class: 'file-sub', text: formatBytes(f.size, getLocale()) }),
-          ),
-        ),
-        el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
-      ));
-    }
-    return list;
   }
 
   copyLink(input, button) {

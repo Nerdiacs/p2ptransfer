@@ -4,7 +4,7 @@ P2PTransfer is a small, self-hostable web tool for sending files directly from o
 
 ## What it does
 
-- Drop files anywhere in the host browser; they stay in that tab. A direct-connection disclaimer is shown before every new send visit, and every added file must be accepted (individually or via Accept all) before it is shared. The Clients panel is always visible on host pages.
+- Drop files anywhere in the host browser; they stay in that tab. A direct-connection disclaimer is shown before every new send visit, and every added file must be accepted (individually or via Accept all) before it is shared. The invite link is created immediately after the disclaimer (not gated on file acceptance). The Clients panel is visible on every host page after the disclaimer. On desktop, the link, action slot and file/client panes keep fixed positions, do not scroll the page, and paginate lists using available height; phones/tablets use normal vertical scrolling.
 - Get one invite link whose URL fragment pins an ephemeral P-256 host public key. The link stays active while the host tab/socket stays open and accepts up to 20 pending+accepted clients; closing the host page/session removes all room, client and session state from the relay.
 - Each client generates its own single-use keypair and compares a distinct six-symbol + six-digit verification code with the host out of band. The host approves every client separately.
 - After both sides consent, an independent direct WebRTC DataChannel per client carries fixed-size AES-256-GCM records. Each client verifies every file's Merkle root before saving it.
@@ -104,7 +104,7 @@ internal/config/           env parsing/validation (single source of settings)
 internal/signaling/        in-memory multi-client rooms/sessions, WebSocket handler, guest tickets, rate limits
 internal/webapp/           embedded assets, headers/CSP, config API, optional legal pages
 internal/protocoltest/     independent Go stdlib verification of JS protocol vectors
-web/                       embed.go + source HTML + checked-in minified dist/
+web/                       embed.go + source HTML (dist/ generated and git-ignored)
 web/src/core/              encoding, crypto/handshake, frames, Merkle, manifests, padding
 web/src/protocol/          SecureSession state machine (auth, manifest, transfer, resume)
 web/src/net/               small WebSocket wrapper
@@ -126,17 +126,17 @@ Runtime/build dependencies are deliberately tiny:
 - **Test-only:** Node test runner and `@playwright/test` **1.66.1** in `e2e/`; no test package ships in the runtime image.
 - **Frontend runtime:** zero packages. No JS framework, no CSS framework, no crypto library, no i18n library, no WebRTC library. CSS is an in-repo design system. Fonts are local system fonts (Segoe UI/Tahoma/Verdana default, 18px root scale).
 
-`web/dist/` is checked in, minified and content-hashed so `go build`/`go test` work without local Node. Rebuild it with the Docker build or `cd tools/minify && go run . -web ../../web -out ../../web/dist`.
+`web/dist/` is generated, minified, content-hashed and git-ignored. Build it with Docker (`make build` / `make test`) or `cd tools/minify && go run . -web ../../web -out ../../web/dist` before running Go commands directly from a fresh checkout.
 
 Every feature folder contains an `AGENTS.md` describing purpose, files, invariants and required doc updates. Read root [AGENTS.md](AGENTS.md) and [SECURITY.md](SECURITY.md) before contributing.
 
 ## Testing
 
 - `make test`: `go test -race ./...` (config, multi-client relay lifecycle/cleanup/tickets/rate limits, Origin checks, headers, legal pages, protocol vectors) and `node --test web/tests/*.test.mjs` (crypto, frames, Merkle, padding, filename sanitizer, manifest validation, metadata fixtures, i18n parity, UI metrics/scene mapping, fixed vectors).
-- `make e2e`: Playwright browser tests cover landing/i18n/legal pages/source link, fresh-visit direct-connection disclaimer, file share acceptance/deny/Accept all and drop-anywhere, default stripping and relay-frame secrecy, keep-all vs custom metadata policy with a persistent link, unsupported/malformed right-side actions, pause/resume + forced transport loss with hash equality, tampered client key (SAS mismatch + auth failure), deny/decline/invalid links, concurrent multi-client delivery, grey disconnected clients + slot removal, responsive window geometry (full-HD/4K/tablet/phone), and a static low-cost landing background. Tests run real Chromium contexts with real WebRTC and Web Crypto.
+- `make e2e`: Playwright browser tests cover landing/i18n/legal pages/source link, fresh-visit direct-connection disclaimer, instant invite link, file share acceptance/deny/Accept all and drop-anywhere, XP close-confirmation dialog, stable desktop slots/pagination, default stripping and relay-frame secrecy, keep-all vs custom metadata policy with a persistent link, unsupported/malformed right-side actions, pause/resume + forced transport loss with hash equality, tampered client key (SAS mismatch + auth failure), deny/decline/invalid links, concurrent multi-client delivery, grey disconnected clients + slot removal, responsive window geometry (full-HD/4K/tablet/phone), and a static low-cost landing background. Tests run real Chromium contexts with real WebRTC and Web Crypto.
 - `make check-docs`: ensures `SECURITY.md` and every tracked feature folder's `AGENTS.md` exist and are non-empty.
 
-If Docker is not available in a development sandbox, the equivalent direct commands are `go test -race ./...`, `node --test web/tests/*.test.mjs` from `web/`, and `cd e2e && npx playwright install chromium && npx playwright test` (Node 26, Go 1.27.3, Chromium deps required).
+If Docker is not available in a development sandbox, first build the ignored assets with `cd tools/minify && go run . -web ../../web -out ../../web/dist`, then run `go test -race ./...`, `node --test web/tests/*.test.mjs` from `web/`, and `cd e2e && npx playwright install chromium && npx playwright test` (Node 26, Go 1.27.3, Chromium deps required).
 
 ## Known limitations
 

@@ -53,7 +53,8 @@ export async function passDisclaimer(page) {
   const button = page.getByRole('button', { name: 'I understand - choose files' });
   await button.waitFor({ state: 'visible', timeout: 8000 });
   await button.click();
-  await page.getByRole('heading', { name: 'Send files' }).waitFor({ state: 'visible' });
+  await expect(page.locator('#window-title')).toHaveText('Send files');
+  await page.locator('.files-panel').waitFor({ state: 'visible' });
 }
 
 export async function acceptAddedFiles(page) {

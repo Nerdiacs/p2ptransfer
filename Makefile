@@ -13,7 +13,7 @@ FEATURE_DIRS := cmd/p2pft internal/config internal/signaling internal/webapp int
 	web/src/workers web/tests tools/minify e2e docs
 
 .DEFAULT_GOAL := all
-.PHONY: all help build run test e2e check check-docs clean check-docker
+.PHONY: all help build run assets test e2e check check-docs clean check-docker
 
 all: help build
 
@@ -39,7 +39,10 @@ check-docs: ## Verify SECURITY.md and every feature folder's AGENTS.md exist and
 	@for d in $(FEATURE_DIRS); do test -s "$$d/AGENTS.md" || { echo "missing $$d/AGENTS.md"; exit 1; }; done
 	@echo "docs: SECURITY.md and $(words $(FEATURE_DIRS)) feature guides present"
 
-test: check-docker check-docs ## Run Go tests (race) and Node unit tests inside Docker containers
+assets: ## Build the generated web assets into the git-ignored web/dist
+	$(DOCKER) run --rm -v "$(CURDIR)":/src -w /src/tools/minify $(GO_TEST_IMAGE) go run . -web ../../web -out ../../web/dist
+
+test: check-docker check-docs assets ## Run Go tests (race) and Node unit tests inside Docker containers
 	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race ./...
 	$(DOCKER) run --rm -v "$(CURDIR)/web":/web:ro -w /web $(NODE_TEST_IMAGE) node --test tests/*.test.mjs
 
@@ -49,5 +52,5 @@ e2e: check-docker ## Build and run browser end-to-end tests (Playwright image) i
 
 check: test e2e ## Run documentation guard, unit tests and browser end-to-end tests
 
-clean: ## Remove local test artifacts (generated web/dist stays checked in)
-	rm -rf e2e/test-results e2e/playwright-report bin coverage.out
+clean: ## Remove local test artifacts and generated web assets
+	rm -rf e2e/test-results e2e/playwright-report bin coverage.out web/dist

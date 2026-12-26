@@ -108,6 +108,8 @@ test('disclaimer is shown on every fresh send visit before any key or link exist
   await expect(page.getByRole('heading', { name: 'Clients' })).toBeVisible();
   await expect(page.locator('.count-badge')).toHaveText('0 / 20');
   await expect(page.locator('.xp-kicker')).toHaveCount(0);
+  await expect(page.locator('#link-input')).toBeVisible();
+  await expect(page.getByText('Inactive until files are accepted')).toHaveCount(0);
   await expectNoConsoleErrors(errors);
 });
 
@@ -119,27 +121,29 @@ test('added files require share acceptance, support accept all/deny, and accept 
   const host = await openHost(browser);
   await expect(host.page.getByRole('heading', { name: 'Clients' })).toBeVisible();
   await expect(host.page.locator('.count-badge')).toHaveText('0 / 20');
+  const link = await waitForLink(host.page);
 
   await host.page.locator('input[type=file]').setInputFiles([firstPath, secondPath]);
   const rows = host.page.locator('li.file-row');
   await expect(rows).toHaveCount(2);
   await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(2);
   await expect(host.page.getByRole('button', { name: 'Accept all' })).toBeVisible();
-  await expect(host.page.locator('#link-input')).toHaveCount(0);
+  expect(await waitForLink(host.page)).toBe(link);
 
-  // Deny one individually, accept the other individually.
+  // Deny one individually, accept the other individually; the link never changes.
   await host.page.locator('li.file-row', { hasText: 'first.png' }).getByRole('button', { name: 'Deny' }).click();
   await expect(rows).toHaveCount(1);
-  await expect(host.page.locator('#link-input')).toHaveCount(0);
+  expect(await waitForLink(host.page)).toBe(link);
   await host.page.locator('li.file-row', { hasText: 'second.png' }).getByRole('button', { name: 'Accept', exact: true }).click();
-  const link = await waitForLink(host.page);
+  await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(0);
   await expect(host.page.locator('#net-status')).not.toContainText('Waiting for clients');
+  expect(await waitForLink(host.page)).toBe(link);
 
   // Drop a file outside the dropzone; it still has to be accepted before joining the manifest.
   await host.page.evaluate((bytes) => {
     const dt = new DataTransfer();
     dt.items.add(new File([new Uint8Array(bytes)], 'dropped.png', { type: 'image/png' }));
-    document.querySelector('h1').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    document.querySelector('main').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
   }, Array.from(png));
   const dropped = host.page.locator('li.file-row', { hasText: 'dropped.png' });
   await expect(dropped).toBeVisible();
@@ -186,7 +190,7 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
 
   await acceptGuestAndManifest(host.page, guest.page);
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
-  await expect(host.page.getByRole('heading', { name: 'Transfer complete' })).toBeVisible({ timeout: 30000 });
+  await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 30000 });
   await expect(guest.page.locator('#overall-progress-bar')).toHaveJSProperty('value', 1);
 
   const downloaded = await saveGuestFile(guest.page, 'photo.png');
@@ -294,22 +298,24 @@ test('unsupported and malformed files require explicit confirmation and never si
 
   const host = await openHost(browser);
   const guest = await openGuest(browser);
+  const link = await waitForLink(host.page);
   await host.page.locator('input[type=file]').setInputFiles([binPath, brokenPath]);
   const binRow = host.page.locator('li.file-row', { hasText: 'archive.bin' });
   const brokenRow = host.page.locator('li.file-row', { hasText: 'broken.png' });
   await expect(binRow).toHaveClass(/is-pending/);
   await expect(binRow).toContainText('Not inspected');
   await expect(brokenRow.getByRole('button', { name: 'Keep all metadata' })).toBeVisible();
-  await expect(host.page.locator('#link-input')).toHaveCount(0);
+  expect(await waitForLink(host.page)).toBe(link);
 
   // Acknowledging the unsupported file alone is not enough while the PNG is still failing closed.
   await binRow.getByRole('button', { name: 'Send unchanged' }).click();
-  await expect(host.page.locator('#link-input')).toHaveCount(0);
   await expect(binRow).not.toHaveClass(/is-pending/);
+  expect(await waitForLink(host.page)).toBe(link);
 
   // Explicit Keep-all is the only way to send the original malformed file.
   await brokenRow.getByRole('button', { name: 'Keep all metadata' }).click();
-  const link = await waitForLink(host.page);
+  await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(0);
+  expect(await waitForLink(host.page)).toBe(link);
   await brokenRow.getByText('Inspect metadata report').click();
   await expect(brokenRow.locator('.report')).toContainText('Metadata could not be parsed');
 
@@ -379,7 +385,7 @@ test('pause, resume, and interrupted transport recover from committed bytes', as
   expect(hostPcCount).toBeGreaterThan(0);
 
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 90000 });
-  await expect(host.page.getByRole('heading', { name: 'Transfer complete' })).toBeVisible({ timeout: 90000 });
+  await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 90000 });
   // A second RTCPeerConnection proves the transport was renegotiated rather than the old one surviving.
   await expect.poll(() => host.page.evaluate(() => window.__p2pftPcs.length)).toBeGreaterThan(hostPcCount);
 
@@ -431,7 +437,7 @@ test('a tampered client key changes the code and authentication blocks the trans
   await expect(guest.page.locator('h1')).toHaveText('Stopped by a security check', { timeout: 30000 });
   await expect(guest.page.locator('.terminal-body')).toContainText(/auth_failed|frame_auth/);
   await expect(guest.page.getByRole('button', { name: 'Accept & receive' })).toHaveCount(0);
-  await expect(host.page.getByRole('heading', { name: 'Transfer complete' })).toHaveCount(0);
+  await expect(host.page.locator('#window-title')).not.toHaveText('Transfer complete');
   await expect(host.page.locator('.client-row.is-accepted')).toContainText('Stopped', { timeout: 30000 });
   await expect(host.page.locator('h1')).not.toHaveText('Stopped by a security check');
   await host.context.close();
@@ -480,8 +486,8 @@ test('reject, guest decline, invalid link and rejected links behave safely', asy
   await expect(guest2.page.locator('h1')).toHaveText('Session ended');
   await expect(guest2.page.locator('.terminal-body')).toContainText('You declined');
   await expect(host.page.locator('.client-row.is-accepted').last()).toContainText(/Declined|Disconnected/, { timeout: 20000 });
-  await expect(host.page.locator('h1')).toHaveText('Direct transfer');
-  await expect(host.page.getByRole('heading', { name: 'Transfer complete' })).toHaveCount(0);
+  await expect(host.page.locator('#window-title')).toHaveText('Direct transfer');
+  await expect(host.page.locator('#window-title')).not.toHaveText('Transfer complete');
   expect(await waitForLink(host.page)).toBe(link);
 
   await expectNoConsoleErrors([...host.errors, ...guest.errors, ...guest2.errors]);
@@ -519,7 +525,7 @@ test('multiple clients receive concurrently, disconnected clients grey out, and 
 
   await joinAndAccept(host.page, guest2.page, link);
   await expect(guest2.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
-  await expect(host.page.getByRole('heading', { name: 'Transfer complete' })).toBeVisible({ timeout: 30000 });
+  await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 30000 });
   await expect(host.page.locator('.client-row')).toHaveCount(2);
   await expect(host.page.locator('.client-row.is-complete')).toHaveCount(2);
   await expect(host.page.locator('.count-badge')).toHaveText('2 / 20');
@@ -595,4 +601,74 @@ test('landing background is static when idle and avoids backdrop blur', async ({
     return style.backdropFilter || style.webkitBackdropFilter || 'none';
   }));
   expect(filters.every((value) => value === 'none')).toBe(true);
+});
+
+test('window close shows an XP confirmation dialog; Cancel/outside stay and OK returns home', async ({ browser }) => {
+  const host = await openHost(browser);
+  const page = host.page;
+  const dialog = page.locator('.xp-dialog');
+  const backdrop = page.locator('.xp-modal-backdrop');
+
+  await page.locator('.titlebar-close').click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('Close P2PTransfer?');
+  await expect(backdrop).toBeVisible();
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('#window-title')).toHaveText('Send files');
+
+  await page.locator('.titlebar-close').click();
+  await expect(dialog).toBeVisible();
+  await backdrop.click({ position: { x: 4, y: 4 } });
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator('.files-panel')).toBeVisible();
+
+  await page.locator('.titlebar-close').click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'OK' }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator('h1')).toContainText('Send files directly');
+  await expectNoConsoleErrors(host.errors);
+  await host.context.close();
+});
+
+test('desktop host keeps slots stable and paginates files using available height', async ({ browser }, testInfo) => {
+  const dir = testDir(testInfo);
+  const png = buildPng();
+  const paths = [];
+  for (let i = 1; i <= 6; i++) paths.push(writeFixture(dir, `page-${i}.png`, png));
+  const host = await openHost(browser);
+  await host.page.setViewportSize({ width: 1440, height: 900 });
+  await host.page.waitForTimeout(120);
+  const link = await waitForLink(host.page);
+  const before = await host.page.locator('.files-panel').boundingBox();
+
+  await host.page.locator('input[type=file]').setInputFiles(paths);
+  await host.page.locator('.file-row').first().waitFor({ state: 'visible' });
+  const filePager = host.page.locator('[data-file-pager]');
+  await expect(filePager).toBeVisible();
+  await expect(filePager.locator('.pager-label')).toHaveText(/Page \d+ of \d+/);
+  const visibleRows = await host.page.locator('[data-file-viewport] .file-row').count();
+  expect(visibleRows).toBeGreaterThan(0);
+  expect(visibleRows).toBeLessThan(6);
+
+  const labelBefore = await filePager.locator('.pager-label').innerText();
+  await filePager.getByRole('button', { name: 'Previous' }).click();
+  await expect(filePager.locator('.pager-label')).not.toHaveText(labelBefore);
+  const afterPaging = await host.page.locator('.files-panel').boundingBox();
+  expect(Math.abs(afterPaging.y - before.y)).toBeLessThan(1);
+  expect(Math.abs(afterPaging.height - before.height)).toBeLessThan(1);
+  const body = await host.page.locator('.window-body').evaluate((el) => ({ sh: el.scrollHeight, ch: el.clientHeight }));
+  expect(body.sh).toBeLessThanOrEqual(body.ch + 1);
+
+  await host.page.getByRole('button', { name: 'Accept all' }).click();
+  await expect(host.page.locator('.file-row.is-pending')).toHaveCount(0);
+  expect(await waitForLink(host.page)).toBe(link);
+  const afterAccept = await host.page.locator('.files-panel').boundingBox();
+  expect(Math.abs(afterAccept.y - before.y)).toBeLessThan(1);
+  expect(Math.abs(afterAccept.height - before.height)).toBeLessThan(1);
+  await expect(host.page.locator('[data-client-pager]')).toBeVisible();
+  await expect(host.page.locator('[data-client-pager] .pager-label')).toHaveText('Page 1 of 1');
+  await expectNoConsoleErrors(host.errors);
+  await host.context.close();
 });

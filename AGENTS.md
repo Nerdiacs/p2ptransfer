@@ -16,7 +16,7 @@ P2PTransfer (internally P2PFT) is a zero-knowledge browser P2P file transfer. Th
 4. Protocol/crypto/metadata changes need tests and updated docs/vectors. Keep test vectors cross-checked by Go stdlib (`internal/protocoltest`) and JS.
 5. Use single sources of truth: `config.Config`/env loader, `docs/protocol.md` + constants in `web/src/core/*`, `web/src/strip/report.js` categories, `web/src/i18n/{en,de}.js`, `web/src/app.css` tokens, `web/tests/fixtures.mjs`, `web/tests/vectors/*`.
 6. Update the touched feature folder's `AGENTS.md` (and add one for any new source folder) in the same change. `make check-docs` checks presence.
-7. `web/dist/` is generated but checked in so Go builds without Node. Rebuild via Docker (`make build`) or `cd tools/minify && go run . -web ../../web -out ../../web/dist`; never hand-edit `web/dist/`.
+7. `web/dist/` is generated and git-ignored; never commit it. Build it before compiling/testing with Docker (`make build` or `make test`) or `cd tools/minify && go run . -web ../../web -out ../../web/dist`; never hand-edit `web/dist/`.
 8. Use only the normal ASCII hyphen-minus `-` in copy, docs, comments, tests and commit messages. Never use em dashes, en dashes or other long dash variants; see `docs/copy-style.md`. The product name is `P2PTransfer` (keep `P2PFT_*` env vars and `p2pft.lang` unchanged).
 9. No test hooks in production bundles. Browser tests inject helpers via Playwright `addInitScript`/`routeWebSocket`.
 

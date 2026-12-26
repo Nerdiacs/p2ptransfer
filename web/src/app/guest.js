@@ -64,6 +64,10 @@ export class GuestController {
     void this.boot();
   }
 
+  shouldGuardExit() {
+    return !this.destroyed && !['boot', 'joining', 'ended'].includes(this.phase);
+  }
+
   dispose() {
     if (this.destroyed) return;
     this.destroyed = true;
