@@ -22,7 +22,7 @@ import (
 	"p2pft/internal/signaling"
 )
 
-const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2pft-worker"
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2pft-worker"
 
 // Server is the HTTP application. All static content is immutable and embedded.
 type Server struct {
@@ -94,6 +94,12 @@ func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 			ct = "text/javascript; charset=utf-8"
 		case strings.HasSuffix(name, ".css"):
 			ct = "text/css; charset=utf-8"
+		case strings.HasSuffix(name, ".png"):
+			ct = "image/png"
+		case strings.HasSuffix(name, ".ico"):
+			ct = "image/x-icon"
+		case strings.HasSuffix(name, ".webmanifest"):
+			ct = "application/manifest+json; charset=utf-8"
 		default:
 			if ct == "" {
 				ct = "application/octet-stream"
@@ -118,7 +124,12 @@ func validAssetPath(p string) bool {
 			return false
 		}
 	}
-	return strings.HasSuffix(rest, ".js") || strings.HasSuffix(rest, ".css")
+	for _, ext := range []string{".js", ".css", ".png", ".ico", ".webmanifest"} {
+		if strings.HasSuffix(rest, ext) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) loadLegal(dir string) error {

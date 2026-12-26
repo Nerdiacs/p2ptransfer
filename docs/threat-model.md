@@ -82,7 +82,7 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 - Source files are never modified; sanitized copies are separate Blobs. See `docs/metadata-stripping.md` for exact behavior and limits.
 
 ### T9. Web platform issues
-- CSP: `default-src 'none'`, self-only scripts/styles/workers/connect/images, no inline code, `require-trusted-types-for 'script'`, narrow `p2pft-worker` Trusted Types policy for the worker URL. DOM rendering uses `textContent` and `createElement`; no HTML injection sinks.
+- CSP: `default-src 'none'`, self-only scripts/styles/workers/connect/images/manifests, no inline code, `require-trusted-types-for 'script'`, narrow `p2pft-worker` Trusted Types policy for the worker URL. DOM rendering uses `textContent` and `createElement`; no HTML injection sinks.
 - No cookies, analytics, external fonts, CDNs, or third-party requests. `localStorage` holds only the language choice. Legal text is escaped server-side.
 - Security headers include no-referrer, nosniff, frame denial, COOP/CORP, restrictive Permissions-Policy, no-store HTML/API, immutable hashed assets, HSTS only over TLS.
 - Web Crypto requires a secure context: HTTPS or localhost. Serving over plain HTTP on a LAN is unsupported for real use.

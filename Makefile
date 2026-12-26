@@ -11,6 +11,7 @@ GO_TEST_IMAGE ?= golang:1.27.3-bookworm
 NODE_TEST_IMAGE ?= node:26-bookworm-slim
 GO_DOCKER := $(DOCKER) run --rm -v "$(CURDIR)":/src -w /src -e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE)
 MINIFY_DOCKER := $(DOCKER) run --rm -v "$(CURDIR)":/src -w /src/tools/minify -e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE)
+ICONS_DOCKER := $(DOCKER) run --rm -v "$(CURDIR)":/src -w /src/tools/icons -e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE)
 
 DIST_DIR := dist
 DEV_DIR := $(DIST_DIR)/dev
@@ -20,12 +21,12 @@ RELEASE_WEB := $(RELEASE_DIR)/web
 DEV_BIN := $(DEV_DIR)/p2pft
 RELEASE_BIN := $(RELEASE_DIR)/p2pft
 
-FEATURE_DIRS := cmd/p2pft internal/config internal/signaling internal/webapp internal/devserver \
+FEATURE_DIRS := assets cmd/p2pft internal/config internal/signaling internal/webapp internal/devserver \
 	internal/protocoltest web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
-	web/src/bg web/src/net web/src/workers web/tests tools/minify tools/dev e2e docs
+	web/src/bg web/src/net web/src/workers web/src/pwa web/tests web/static tools/minify tools/dev tools/icons e2e docs
 
 .DEFAULT_GOAL := all
-.PHONY: all help build release dev assets assets-dev assets-release run test e2e check check-docs clean check-docker
+.PHONY: all help build release dev assets assets-dev assets-release icons run test e2e check check-docs clean check-docker
 
 all: help build
 
@@ -38,6 +39,9 @@ help: ## Show this help and build the Docker image when invoked without a target
 
 check-docker:
 	@command -v $(DOCKER) >/dev/null 2>&1 || { echo "error: Docker is required for this target (found no '$(DOCKER)' on PATH)."; exit 1; }
+
+icons: check-docker ## Regenerate favicon, Apple and Android icons from assets/logo_fullsize.png
+	$(ICONS_DOCKER) go run . -src ../../assets/logo_fullsize.png -out ../../web/static/pwa
 
 assets-release: check-docker ## Build release web assets into dist/release/web
 	$(MINIFY_DOCKER) go run . -web ../../web -mode release -out ../../$(RELEASE_WEB)
@@ -74,6 +78,7 @@ test: check-docker check-docs assets-release ## Run Go, dev tool, minify and Nod
 	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race ./...
 	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race -tags dev ./internal/devserver
 	$(DOCKER) run --rm -v "$(CURDIR)/tools/minify":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test ./...
+	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src/tools/icons -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test ./...
 	$(DOCKER) run --rm -v "$(CURDIR)/tools/dev":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race ./...
 	$(DOCKER) run --rm -v "$(CURDIR)/web":/web:ro -w /web $(NODE_TEST_IMAGE) node --test tests/*.test.mjs
 

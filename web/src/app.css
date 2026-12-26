@@ -311,6 +311,16 @@ button { color: inherit; }
 .limits { padding: 18px 20px; margin-top: 1rem; }
 .limits h2 { font-size: 1.12rem; margin-bottom: 0.35rem; }
 .limits p { color: var(--muted); margin-bottom: 0; font-size: 0.94rem; }
+.install-hint {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px 18px; max-width: 42rem; margin-top: 1.4rem; padding: 13px 15px;
+}
+.install-hint-copy { flex: 1 1 17rem; }
+.install-hint h2 { margin: 0 0 0.25rem; font-size: 1rem; }
+.install-hint p { margin: 0; color: var(--muted); font-size: 0.92rem; }
+.install-hint-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.install-hint .btn { min-height: 40px; }
+@media (pointer: coarse) { .install-hint .btn { min-height: 44px; } }
 .site-footer {
   padding: 1.6rem 0 1.2rem; display: flex; flex-wrap: wrap; justify-content: center; align-items: center;
   gap: 0.4rem 0.65rem; color: var(--faint); font-size: 0.82rem; text-align: center;

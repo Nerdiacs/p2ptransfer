@@ -15,6 +15,8 @@ func TestClassify(t *testing.T) {
 		{"web/src/app.css", kindWeb},
 		{"web/index.html", kindWeb},
 		{"web/app.html", kindWeb},
+		{"web/site.webmanifest", kindWeb},
+		{"web/static/pwa/icon-192.png", kindWeb},
 		{"web/tests/ui.test.mjs", kindNone},
 		{"tools/minify/main.go", kindWeb},
 		{"tools/minify/main_test.go", kindNone},

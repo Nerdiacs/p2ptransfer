@@ -5,20 +5,25 @@
 package main
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/evanw/esbuild/pkg/api"
 )
 
 var (
-	commentRE = regexp.MustCompile(`(?s)<!--.*?-->`)
-	spaceRE   = regexp.MustCompile(`\s+`)
+	commentRE     = regexp.MustCompile(`(?s)<!--.*?-->`)
+	spaceRE       = regexp.MustCompile(`\s+`)
+	assetRefRE    = regexp.MustCompile(`\{\{ASSET:([a-z0-9.-]+)\}\}`)
+	placeholderRE = regexp.MustCompile(`\{\{[A-Z][A-Z0-9_]*\}\}`)
 )
 
 func die(format string, args ...any) {
@@ -82,7 +87,20 @@ func main() {
 		die("css bundle: %v", err)
 	}
 
-	for _, a := range []asset{worker, app, landing, css} {
+	staticURLs, staticAssets, err := buildStaticAssets(*webDir)
+	if err != nil {
+		die("static assets: %v", err)
+	}
+	webmanifestData, err := buildWebmanifest(*webDir, minify, staticURLs)
+	if err != nil {
+		die("webmanifest: %v", err)
+	}
+	webmanifest := hashedAsset("site", ".webmanifest", webmanifestData)
+
+	allAssets := []asset{worker, app, landing, css}
+	allAssets = append(allAssets, staticAssets...)
+	allAssets = append(allAssets, webmanifest)
+	for _, a := range allAssets {
 		if err := os.WriteFile(filepath.Join(assetsDir, a.name), a.data, 0o644); err != nil {
 			die("write %s: %v", a.name, err)
 		}
@@ -102,6 +120,21 @@ func main() {
 		die("write manifest: %v", err)
 	}
 
+	favicon, err := requireStaticURL(staticURLs, "favicon.ico")
+	if err != nil {
+		die("static assets: %v", err)
+	}
+	appleTouchIcon, err := requireStaticURL(staticURLs, "apple-touch-icon.png")
+	if err != nil {
+		die("static assets: %v", err)
+	}
+	htmlAssets := map[string]string{
+		"{{CSS}}":              manifest["css"],
+		"{{JS}}":               "",
+		"{{MANIFEST}}":         "/assets/" + webmanifest.name,
+		"{{FAVICON}}":          favicon,
+		"{{APPLE_TOUCH_ICON}}": appleTouchIcon,
+	}
 	for _, page := range []struct{ src, dst, js string }{
 		{"index.html", "index.html", manifest["landing"]},
 		{"app.html", "app.html", manifest["app"]},
@@ -110,8 +143,14 @@ func main() {
 		if err != nil {
 			die("read %s: %v", page.src, err)
 		}
-		html := strings.ReplaceAll(string(raw), "{{CSS}}", manifest["css"])
-		html = strings.ReplaceAll(html, "{{JS}}", page.js)
+		html := string(raw)
+		htmlAssets["{{JS}}"] = page.js
+		for placeholder, url := range htmlAssets {
+			html = strings.ReplaceAll(html, placeholder, url)
+		}
+		if missing := placeholderRE.FindString(html); missing != "" {
+			die("%s: unresolved placeholder %s", page.src, missing)
+		}
 		if minify {
 			html = minifyHTML(html)
 		}
@@ -122,6 +161,104 @@ func main() {
 
 	fmt.Printf("%s: built %s (%d B), %s (%d B), %s (%d B), %s (%d B)\n",
 		*mode, app.name, len(app.data), landing.name, len(landing.data), worker.name, len(worker.data), css.name, len(css.data))
+}
+
+func buildStaticAssets(webDir string) (map[string]string, []asset, error) {
+	dir := filepath.Join(webDir, "static", "pwa")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read %s: %w", dir, err)
+	}
+	urls := make(map[string]string)
+	var assets []asset
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(entry.Name()))
+		if ext != ".png" && ext != ".ico" {
+			continue
+		}
+		base := strings.ToLower(strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name())))
+		if !validStaticBase(base) {
+			return nil, nil, fmt.Errorf("invalid static asset name %q", entry.Name())
+		}
+		data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			return nil, nil, fmt.Errorf("read %s: %w", entry.Name(), err)
+		}
+		a := hashedAsset(base, ext, data)
+		urls[entry.Name()] = "/assets/" + a.name
+		assets = append(assets, a)
+	}
+	return urls, assets, nil
+}
+
+func validStaticBase(base string) bool {
+	if base == "" {
+		return false
+	}
+	for _, r := range base {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func buildWebmanifest(webDir string, minify bool, staticURLs map[string]string) ([]byte, error) {
+	raw, err := os.ReadFile(filepath.Join(webDir, "site.webmanifest"))
+	if err != nil {
+		return nil, fmt.Errorf("read site.webmanifest: %w", err)
+	}
+	rendered, missing := replaceAssetRefs(string(raw), staticURLs)
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("missing static assets for %s", strings.Join(missing, ", "))
+	}
+	if !json.Valid([]byte(rendered)) {
+		return nil, fmt.Errorf("rendered site.webmanifest is not valid JSON")
+	}
+	if !minify {
+		return []byte(rendered), nil
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(rendered)); err != nil {
+		return nil, err
+	}
+	return compact.Bytes(), nil
+}
+
+func replaceAssetRefs(input string, staticURLs map[string]string) (string, []string) {
+	missing := make(map[string]struct{})
+	output := assetRefRE.ReplaceAllStringFunc(input, func(token string) string {
+		match := assetRefRE.FindStringSubmatch(token)
+		url, ok := staticURLs[match[1]]
+		if !ok {
+			missing[match[1]] = struct{}{}
+			return token
+		}
+		return url
+	})
+	missingNames := make([]string, 0, len(missing))
+	for name := range missing {
+		missingNames = append(missingNames, name)
+	}
+	sort.Strings(missingNames)
+	return output, missingNames
+}
+
+func requireStaticURL(staticURLs map[string]string, name string) (string, error) {
+	url, ok := staticURLs[name]
+	if !ok {
+		return "", fmt.Errorf("missing required static asset %s", name)
+	}
+	return url, nil
+}
+
+func hashedAsset(base, ext string, data []byte) asset {
+	sum := sha256.Sum256(data)
+	hash := fmt.Sprintf("%x", sum[:6])
+	return asset{name: base + "." + hash + ext, hash: hash, data: data}
 }
 
 func pathContains(parent, child string) bool {

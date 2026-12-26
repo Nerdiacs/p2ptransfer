@@ -88,6 +88,82 @@ test('landing, language preference, legal pages and no console errors', async ({
   await expectNoConsoleErrors(errors);
 });
 
+test('PWA metadata is linked and install hint is landing-only on iOS and Android', async ({ browser }) => {
+  const iphoneUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+  const androidUA = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36';
+
+  const iosContext = await browser.newContext({ userAgent: iphoneUA, viewport: { width: 390, height: 844 } });
+  const iosPage = await iosContext.newPage();
+  const iosErrors = trackErrors(iosPage);
+  await iosPage.goto('/');
+  const iosHint = iosPage.locator('#install-hint');
+  await expect(iosHint).toBeVisible();
+  await expect(iosHint).toContainText('Tap Share, then Add to Home Screen');
+  await expect(iosPage.locator('#install-hint-action')).toBeHidden();
+  await iosPage.locator('.lang-btn[data-lang="de"]').click();
+  await expect(iosHint).toContainText('Tippe auf Teilen');
+  await expect(iosPage.locator('link[rel="manifest"]')).toHaveAttribute('href', /^\/assets\/site\.[0-9a-f]+\.webmanifest$/);
+  await iosPage.goto('/send');
+  await expect(iosPage.locator('#install-hint')).toHaveCount(0);
+  await expectNoConsoleErrors(iosErrors);
+  await iosContext.close();
+
+  const standaloneContext = await browser.newContext({ userAgent: iphoneUA, viewport: { width: 390, height: 844 } });
+  await standaloneContext.addInitScript(() => {
+    Object.defineProperty(window.navigator, 'standalone', { get: () => true, configurable: true });
+  });
+  const standalonePage = await standaloneContext.newPage();
+  await standalonePage.goto('/');
+  await expect(standalonePage.locator('#install-hint')).toBeHidden();
+  await standaloneContext.close();
+
+  const androidContext = await browser.newContext({ userAgent: androidUA, viewport: { width: 390, height: 844 } });
+  const androidPage = await androidContext.newPage();
+  const androidErrors = trackErrors(androidPage);
+  await androidPage.goto('/');
+  const androidHint = androidPage.locator('#install-hint');
+  await expect(androidHint).toBeVisible();
+  await expect(androidHint).toContainText('Open your browser menu');
+  const action = androidPage.locator('#install-hint-action');
+  await expect(action).toBeHidden();
+  const origin = new URL(androidPage.url()).origin;
+  const manifestHref = await androidPage.locator('link[rel="manifest"]').getAttribute('href');
+  const manifestResponse = await androidPage.request.get(new URL(manifestHref, origin).toString());
+  expect(manifestResponse.ok()).toBeTruthy();
+  const manifest = await manifestResponse.json();
+  expect(manifest.start_url).toBe('/');
+  expect(manifest.scope).toBe('/');
+  expect(manifest.display).toBe('standalone');
+  expect(manifest.icons.map((icon) => `${icon.sizes} ${icon.purpose}`)).toEqual([
+    '192x192 any', '512x512 any', '192x192 maskable', '512x512 maskable',
+  ]);
+  for (const icon of manifest.icons) {
+    const iconResponse = await androidPage.request.get(new URL(icon.src, origin).toString());
+    expect(iconResponse.ok(), icon.src).toBeTruthy();
+    expect(iconResponse.headers()['content-type']).toBe('image/png');
+  }
+  const prevented = await androidPage.evaluate(() => {
+    window.__p2pftInstallPrompts = 0;
+    const event = new Event('beforeinstallprompt', { cancelable: true });
+    Object.defineProperty(event, 'prompt', {
+      value: () => { window.__p2pftInstallPrompts += 1; },
+    });
+    Object.defineProperty(event, 'userChoice', {
+      value: Promise.resolve({ outcome: 'accepted' }),
+    });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(prevented).toBeTruthy();
+  await expect(action).toBeVisible();
+  await expect(action).toHaveText('Install app');
+  await action.click();
+  await expect(androidHint).toBeHidden();
+  expect(await androidPage.evaluate(() => window.__p2pftInstallPrompts)).toBe(1);
+  await expectNoConsoleErrors(androidErrors);
+  await androidContext.close();
+});
+
 test('disclaimer is shown on every fresh send visit before any key or link exists', async ({ page }) => {
   const errors = trackErrors(page);
   await page.goto('/send');

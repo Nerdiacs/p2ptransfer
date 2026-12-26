@@ -27,7 +27,8 @@ func classify(rel string) changeKind {
 	if rel == "go.mod" || rel == "go.sum" {
 		return kindGo
 	}
-	if rel == "web/index.html" || rel == "web/app.html" || strings.HasPrefix(rel, "web/src/") {
+	if rel == "web/index.html" || rel == "web/app.html" || rel == "web/site.webmanifest" ||
+		strings.HasPrefix(rel, "web/src/") || strings.HasPrefix(rel, "web/static/") {
 		return kindWeb
 	}
 	if !strings.Contains(rel, "/") {

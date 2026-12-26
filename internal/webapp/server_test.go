@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func TestSecurityHeadersAndRoutes(t *testing.T) {
 			t.Fatalf("%s: empty body", path)
 		}
 		csp := res.Header.Get("Content-Security-Policy")
-		for _, want := range []string{"default-src 'none'", "script-src 'self'", "connect-src 'self'", "worker-src 'self'", "frame-ancestors 'none'", "trusted-types p2pft-worker", "require-trusted-types-for 'script'"} {
+		for _, want := range []string{"default-src 'none'", "script-src 'self'", "manifest-src 'self'", "connect-src 'self'", "worker-src 'self'", "frame-ancestors 'none'", "trusted-types p2pft-worker", "require-trusted-types-for 'script'"} {
 			if !strings.Contains(csp, want) {
 				t.Errorf("%s: CSP missing %q: %s", path, want, csp)
 			}
@@ -113,6 +114,23 @@ func TestHTMLUsesHashedAssetsAndNoInlineScripts(t *testing.T) {
 		if !strings.Contains(body, `<link rel="stylesheet" href="/assets/`) {
 			t.Errorf("%s missing stylesheet link", path)
 		}
+		for _, want := range []string{
+			`<link rel="manifest" href="/assets/`,
+			`<link rel="icon" type="image/x-icon" href="/assets/`,
+			`<link rel="apple-touch-icon" href="/assets/`,
+			`<meta name="apple-mobile-web-app-capable" content="yes">`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s missing %s", path, want)
+			}
+		}
+		hasHint := strings.Contains(body, `id="install-hint"`)
+		if path == "/" && !hasHint {
+			t.Error("landing page missing install hint")
+		}
+		if path != "/" && hasHint {
+			t.Errorf("%s must not contain the landing-page install hint", path)
+		}
 		const sourceURL = `href="https://github.com/Nerdiacs/p2ptransfer"`
 		if !strings.Contains(body, sourceURL) {
 			t.Errorf("%s missing Source Code link", path)
@@ -120,6 +138,102 @@ func TestHTMLUsesHashedAssetsAndNoInlineScripts(t *testing.T) {
 		cleaned := strings.ReplaceAll(body, sourceURL, "")
 		if strings.Contains(cleaned, "http://") || strings.Contains(cleaned, "https://") {
 			t.Errorf("%s references an unexpected external URL", path)
+		}
+	}
+}
+
+func linkHref(t *testing.T, body, rel string) string {
+	t.Helper()
+	re := regexp.MustCompile(`<link rel="` + regexp.QuoteMeta(rel) + `"[^>]*href="([^"]+)"`)
+	match := re.FindStringSubmatch(body)
+	if len(match) != 2 {
+		t.Fatalf("no link rel=%q found", rel)
+	}
+	return match[1]
+}
+
+func TestPWAManifestAndIcons(t *testing.T) {
+	ts := newTestServer(t, "")
+	_, landing := get(t, ts.URL+"/")
+	for _, rel := range []string{"manifest", "icon", "apple-touch-icon"} {
+		if href := linkHref(t, landing, rel); !strings.HasPrefix(href, "/assets/") {
+			t.Errorf("%s link = %q, want a hashed asset URL", rel, href)
+		}
+	}
+
+	manifestPath := linkHref(t, landing, "manifest")
+	res, body := get(t, ts.URL+manifestPath)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("manifest status = %d", res.StatusCode)
+	}
+	if res.Header.Get("Content-Type") != "application/manifest+json; charset=utf-8" {
+		t.Fatalf("manifest content type = %q", res.Header.Get("Content-Type"))
+	}
+	if !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
+		t.Fatalf("manifest is not immutable: %q", res.Header.Get("Cache-Control"))
+	}
+	if strings.Contains(body, "{{") {
+		t.Fatal("manifest contains an unresolved placeholder")
+	}
+	var manifest struct {
+		ID              string `json:"id"`
+		Name            string `json:"name"`
+		ShortName       string `json:"short_name"`
+		StartURL        string `json:"start_url"`
+		Scope           string `json:"scope"`
+		Display         string `json:"display"`
+		BackgroundColor string `json:"background_color"`
+		ThemeColor      string `json:"theme_color"`
+		Icons           []struct {
+			Src     string `json:"src"`
+			Sizes   string `json:"sizes"`
+			Type    string `json:"type"`
+			Purpose string `json:"purpose"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal([]byte(body), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	if manifest.ID != "/" || manifest.StartURL != "/" || manifest.Scope != "/" ||
+		manifest.Name != "P2PTransfer" || manifest.ShortName != "P2PTransfer" || manifest.Display != "standalone" ||
+		manifest.BackgroundColor != "#0a0d0b" || manifest.ThemeColor != "#0a0d0b" {
+		t.Fatalf("unexpected manifest metadata: %+v", manifest)
+	}
+	iconKinds := make(map[string]bool)
+	for _, icon := range manifest.Icons {
+		iconKinds[icon.Sizes+" "+icon.Purpose] = true
+		if icon.Type != "image/png" || !strings.HasPrefix(icon.Src, "/assets/") || strings.Contains(icon.Src, "{{") {
+			t.Errorf("invalid manifest icon: %+v", icon)
+			continue
+		}
+		iconRes, iconBody := get(t, ts.URL+icon.Src)
+		if iconRes.StatusCode != http.StatusOK || iconRes.Header.Get("Content-Type") != "image/png" {
+			t.Errorf("icon %s: status %d, type %q", icon.Src, iconRes.StatusCode, iconRes.Header.Get("Content-Type"))
+		}
+		if !bytes.HasPrefix([]byte(iconBody), []byte("\x89PNG\r\n\x1a\n")) {
+			t.Errorf("icon %s is not PNG", icon.Src)
+		}
+		if !strings.Contains(iconRes.Header.Get("Cache-Control"), "immutable") {
+			t.Errorf("icon %s is not immutable", icon.Src)
+		}
+	}
+	for _, want := range []string{"192x192 any", "512x512 any", "192x192 maskable", "512x512 maskable"} {
+		if !iconKinds[want] {
+			t.Errorf("manifest missing icon kind %q", want)
+		}
+	}
+
+	for _, tc := range []struct{ rel, contentType, magic string }{
+		{"icon", "image/x-icon", "\x00\x00\x01\x00"},
+		{"apple-touch-icon", "image/png", "\x89PNG\r\n\x1a\n"},
+	} {
+		path := linkHref(t, landing, tc.rel)
+		assetRes, assetBody := get(t, ts.URL+path)
+		if assetRes.StatusCode != http.StatusOK || assetRes.Header.Get("Content-Type") != tc.contentType {
+			t.Errorf("%s: status %d, type %q", tc.rel, assetRes.StatusCode, assetRes.Header.Get("Content-Type"))
+		}
+		if !bytes.HasPrefix([]byte(assetBody), []byte(tc.magic)) {
+			t.Errorf("%s has unexpected file signature", tc.rel)
 		}
 	}
 }

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -46,5 +49,50 @@ func TestMinifyHTML(t *testing.T) {
 	in := "<!-- remove -->\n<p>keep  text</p>\n"
 	if got := minifyHTML(in); got != "<p>keep text</p>" {
 		t.Fatalf("minifyHTML() = %q", got)
+	}
+}
+
+func TestHashedAssetUsesContentHash(t *testing.T) {
+	first := hashedAsset("icon-192", ".png", []byte("one"))
+	second := hashedAsset("icon-192", ".png", []byte("two"))
+	if first.name == second.name || first.name != "icon-192."+first.hash+".png" {
+		t.Fatalf("unexpected asset names: %q, %q", first.name, second.name)
+	}
+	if len(first.hash) != 12 || strings.ToLower(first.hash) != first.hash {
+		t.Fatalf("unexpected hash %q", first.hash)
+	}
+	if !validStaticBase("icon-maskable-192") || validStaticBase("Icon") || validStaticBase("../x") {
+		t.Fatal("static asset base validation is incorrect")
+	}
+}
+
+func TestReplaceAssetRefsReportsMissing(t *testing.T) {
+	got, missing := replaceAssetRefs(
+		`{"ok":"{{ASSET:icon-192.png}}","bad":"{{ASSET:nope.png}}"}`,
+		map[string]string{"icon-192.png": "/assets/icon-192.abcdef123456.png"},
+	)
+	if !strings.Contains(got, "/assets/icon-192.abcdef123456.png") {
+		t.Fatalf("reference not replaced: %s", got)
+	}
+	if len(missing) != 1 || missing[0] != "nope.png" {
+		t.Fatalf("missing = %v, want [nope.png]", missing)
+	}
+}
+
+func TestBuildWebmanifestValidatesReplacedJSON(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "site.webmanifest"),
+		[]byte(`{"icons":[{"src":"{{ASSET:icon-192.png}}"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := buildWebmanifest(dir, true, map[string]string{"icon-192.png": "/assets/icon-192.abcdef123456.png"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "\n") || !json.Valid(out) {
+		t.Fatalf("manifest is not compact JSON: %q", out)
+	}
+	if _, err := buildWebmanifest(dir, true, map[string]string{}); err == nil {
+		t.Fatal("missing asset reference should fail")
 	}
 }
