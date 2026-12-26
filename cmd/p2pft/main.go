@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"p2pft/internal/config"
+	"p2pft/internal/devserver"
 	"p2pft/internal/signaling"
 	"p2pft/internal/webapp"
 )
@@ -41,7 +42,7 @@ func main() {
 
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           app.Handler(),
+		Handler:           devserver.Wrap(app.Handler()),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    32 << 10,
