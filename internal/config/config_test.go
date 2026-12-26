@@ -8,7 +8,7 @@ import (
 
 var envKeys = []string{
 	"P2PFT_LISTEN", "P2PFT_PUBLIC_ORIGINS", "P2PFT_LEGAL_DIR", "P2PFT_ICE_SERVERS", "P2PFT_SESSION_SECRET",
-	"P2PFT_ROOM_TTL", "P2PFT_PENDING_TTL", "P2PFT_SESSION_TTL", "P2PFT_TRUST_PROXY", "P2PFT_TLS_CERT",
+	"P2PFT_PENDING_TTL", "P2PFT_SESSION_TTL", "P2PFT_TRUST_PROXY", "P2PFT_TLS_CERT",
 	"P2PFT_TLS_KEY", "P2PFT_TURN_URLS", "P2PFT_TURN_SECRET", "P2PFT_TURN_TTL", "P2PFT_MAX_ROOMS", "P2PFT_MAX_CONNECTIONS",
 }
 
@@ -25,7 +25,7 @@ func TestDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Listen != ":8080" || cfg.RoomTTL != 10*time.Minute || cfg.PendingTTL != 2*time.Minute || cfg.SessionTTL != 12*time.Hour {
+	if cfg.Listen != ":8080" || cfg.PendingTTL != 2*time.Minute || cfg.SessionTTL != 12*time.Hour {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 	if len(cfg.SessionSecret) != 32 || cfg.SecretFromEnv {
@@ -44,7 +44,6 @@ func TestValidEnvironment(t *testing.T) {
 	clearEnv(t)
 	t.Setenv("P2PFT_LISTEN", "127.0.0.1:9000")
 	t.Setenv("P2PFT_PUBLIC_ORIGINS", "https://Send.Example, http://localhost:8080")
-	t.Setenv("P2PFT_ROOM_TTL", "45s")
 	t.Setenv("P2PFT_PENDING_TTL", "30s")
 	t.Setenv("P2PFT_SESSION_TTL", "1h")
 	t.Setenv("P2PFT_TRUST_PROXY", "true")
@@ -64,7 +63,7 @@ func TestValidEnvironment(t *testing.T) {
 	if !cfg.TrustProxy || cfg.MaxRooms != 12 || cfg.MaxConnections != 34 || !cfg.SecretFromEnv || len(cfg.SessionSecret) != 32 {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
-	if len(cfg.ICEServers) != 2 || cfg.RoomTTL != 45*time.Second || cfg.SessionTTL != time.Hour {
+	if len(cfg.ICEServers) != 2 || cfg.PendingTTL != 30*time.Second || cfg.SessionTTL != time.Hour {
 		t.Fatalf("unexpected ice/ttl: %+v", cfg)
 	}
 }
@@ -79,7 +78,7 @@ func TestInvalidEnvironment(t *testing.T) {
 		{"origin query", "P2PFT_PUBLIC_ORIGINS", "https://example.com?x=1"},
 		{"short secret", "P2PFT_SESSION_SECRET", "AAAA"},
 		{"padded secret", "P2PFT_SESSION_SECRET", strings.Repeat("A", 43) + "="},
-		{"zero ttl", "P2PFT_ROOM_TTL", "0s"},
+		{"zero pending ttl", "P2PFT_PENDING_TTL", "0s"},
 		{"negative ttl", "P2PFT_SESSION_TTL", "-1h"},
 		{"bad duration", "P2PFT_PENDING_TTL", "soon"},
 		{"bad bool", "P2PFT_TRUST_PROXY", "maybe"},

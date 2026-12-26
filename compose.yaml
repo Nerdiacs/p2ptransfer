@@ -23,8 +23,8 @@ services:
       P2PFT_TURN_URLS: ${P2PFT_TURN_URLS:-}
       P2PFT_TURN_SECRET: ${P2PFT_TURN_SECRET:-}
       P2PFT_TURN_TTL: ${P2PFT_TURN_TTL:-1h}
-      P2PFT_ROOM_TTL: ${P2PFT_ROOM_TTL:-10m}
       P2PFT_PENDING_TTL: ${P2PFT_PENDING_TTL:-2m}
+      # Guest resume-ticket lifetime; active sessions and invite links do not expire while the host stays open.
       P2PFT_SESSION_TTL: ${P2PFT_SESSION_TTL:-12h}
     # To add legal pages, mount a directory containing privacy.en.txt/privacy.de.txt/imprint.*.txt:
     # volumes:

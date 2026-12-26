@@ -1,20 +1,33 @@
-# P2PFT protocol v1
+# P2PTransfer protocol v2
 
-This is the normative description of what the browsers and relay implement. The fixed test vectors in `web/tests/vectors/protocol-vectors.json` are verified by both the JavaScript tests and an independent Go standard-library test (`internal/protocoltest`). Any protocol change requires a version bump and regenerated vectors.
+This is the normative description of what the browsers and relay implement. Relay topology v2 introduces one persistent host room with up to 20 independently authenticated clients. The per-client session cryptography (transcript, HKDF labels, SAS, auth, frames, manifest, resume) remains the v1 suite; the fixed test vectors in `web/tests/vectors/protocol-vectors.json` are unchanged and verified by both JavaScript and an independent Go standard-library test (`internal/protocoltest`). Any incompatible per-client cryptographic change requires a new suite version and regenerated vectors.
 
-## 1. Roles and link format
+## 1. Roles, link and room lifetime
 
-- **Host** (`h`): owns the files, creates a room, sends data.
-- **Guest** (`g`): opens the link, receives data.
-- **Relay**: untrusted WebSocket rendezvous/signaling service. It never receives file content, manifests, names, hashes, private keys, shared secrets, or the verification code.
+- **Host** (`h`): owns the files, opens one persistent room over a WebSocket, approves each client, and sends data.
+- **Client/guest** (`g`): opens the link, requests to join, compares its verification code with the host, and receives data.
+- **Relay**: untrusted WebSocket rendezvous/signaling service. It never receives file content, manifests, names, hashes, private keys, shared secrets, or verification codes.
 
 Link: `https://<origin>/t/<roomId>#k=<hostPub>`
 
 - `roomId`: 16 random bytes from a CSPRNG, encoded as 22-character unpadded base64url.
 - `hostPub`: 65-byte uncompressed P-256 public key (`0x04 || X || Y`), unpadded base64url.
 - The fragment is read locally and removed from the visible URL with `history.replaceState`; browsers do not send fragments to servers.
-- The host generates one ephemeral identity per room. The guest generates one ephemeral identity per join. Private keys are non-extractable Web Crypto `CryptoKey`s and are never stored or transmitted.
-- One pending guest per room; the room is sealed on acceptance and removed from the room table. Rejecting, a guest leaving before acceptance, or a timeout destroys the room and host key; the host creates a new key and room.
+
+Identity and key separation:
+
+- The host generates one ephemeral identity per room and keeps its non-extractable private key in memory while the room is open. The same link and host identity may be used by several clients.
+- Each client generates a fresh ephemeral identity for every join attempt. Private keys are non-extractable Web Crypto `CryptoKey`s and are never stored or transmitted.
+- Each accepted client derives its connection independently from the host key and that client's public key. The transcript includes `roomId`, `hostPub` and that client's `guestPub`, so every client gets distinct symmetric keys, authentication tokens and a distinct SAS. Client sessions never share transport or file keys.
+
+Room lifetime and capacity:
+
+- A room exists only while its host WebSocket is attached. There is no time-based room expiry and the link remains usable for as long as the host keeps the tab/session open.
+- A room has at most 20 client slots (pending plus accepted). A full room rejects new joins with `room_full`. Removing a slot frees capacity for the same link.
+- Pending requests must be accepted or denied within `PendingTTL`. A pending request times out or disappears if that guest disconnects; the room and other clients are unaffected.
+- Denying a pending request removes only that request. The host may approve additional clients without rotating the room or link.
+- An accepted client that loses its signaling socket keeps its slot and session state so it can resume with its guest ticket and the host sees it as disconnected. The host can explicitly remove that slot.
+- Closing the host session, closing the host page/socket, or a host WebSocket disconnect deletes the room, every pending/accepted slot, every session and all associated routing immediately. Every connected guest receives `closed {reason:"host_left"}` (or `removed` for an explicit single-slot removal). No host state survives the host connection, and a guest ticket cannot recreate it.
 
 ## 2. Cryptography
 
@@ -57,7 +70,7 @@ Control keys are fresh for every WebRTC transport because `transportId` is a ran
 - Treat `m[8..15]` as a 64-bit big-endian integer; `digits = value mod 1,000,000`, zero-padded to six digits.
 - Display `symbols[0..5]` and `digits[0..2] " " digits[3..5]` (for example `🍎 🏀 🍄 🥬 🍇 🍊  388 778`).
 
-Symbols (index order 0–63):
+Symbols (index order 0-63):
 
 ```
 🍎 🍊 🍋 🍉 🍇 🍓 🍒 🍑 🥭 🍍 🥥 🥝 🍅 🥑 🥦 🥕
@@ -116,7 +129,7 @@ After authentication, control frames carry one of these objects (all fields requ
 | Message | Direction | Fields / meaning |
 |---|---|---|
 | `auth` | both | `token`; first control frame only |
-| `manifest` | h→g | `files:[{id,name,size,root}]`; 1–32 files, ids 1..32 unique, canonical sanitized names ≤200 UTF-8 bytes, safe-integer sizes, base64url 32-byte Merkle roots |
+| `manifest` | h→g | `files:[{id,name,size,root}]`; 1-32 files, ids 1..32 unique, canonical sanitized names ≤200 UTF-8 bytes, safe-integer sizes, base64url 32-byte Merkle roots |
 | `manifest_ok` | g→h | Guest accepts the manifest; only valid once |
 | `ack` | g→h | `fileId, epoch, next, bytes`; all committed records < next; bytes appended to current file |
 | `file_done` | g→h | `fileId, epoch`; sent after END verified and persisted |
@@ -139,7 +152,7 @@ After authentication on the first transport, the host sends its manifest (all fi
 
 - Files are sent sequentially in manifest order, each in its own epoch key. The guest sends `ack` every 8 records and after END. The host keeps at most 64 unacknowledged records in flight (about 1 MiB) and never reuses a counter within an epoch key.
 - The host constructs a plan per file attempt: remaining data records, random NOISE count, then END. NOISE positions are random among non-END slots. The initial `remaining = size - committedBytes`.
-- Padding mode selected by the host: `balanced` (extra 0–10% of remaining bytes), `strong` (0–25% if remaining ≤64 MiB, otherwise 0–15%), `off` (0 NOISE). Extra is capped at 128 MiB per attempt. Extra is chosen uniformly with a CSPRNG fraction and converted to NOISE records; at least one NOISE record is added for non-off modes. After resume, the remaining size is used again, so overhead is chosen per attempt. The guest accepts at most `ceil(remaining/16343) + maxDecoys(remaining) + 3` records per epoch, where `maxDecoys` uses the 25% bound (+4 slack), bounding memory/DoS.
+- Padding mode selected by the host: `balanced` (extra 0-10% of remaining bytes), `strong` (0-25% if remaining ≤64 MiB, otherwise 0-15%), `off` (0 NOISE). Extra is capped at 128 MiB per attempt. Extra is chosen uniformly with a CSPRNG fraction and converted to NOISE records; at least one NOISE record is added for non-off modes. After resume, the remaining size is used again, so overhead is chosen per attempt. The guest accepts at most `ceil(remaining/16343) + maxDecoys(remaining) + 3` records per epoch, where `maxDecoys` uses the 25% bound (+4 slack), bounding memory/DoS.
 - Receiver: expected active file is the first unverified file in manifest order. Frame fileId, epoch, and counter must match; otherwise protocol error. DATA chunks are appended; NOISE discarded; END requires committed bytes == size. The receiver computes the Merkle root incrementally as bytes arrive and compares it with the manifest root before marking the file verified. Only then are `ack` and `file_done` sent, and the verified `Blob` becomes available for saving.
 - Sender marks the file complete on `file_done`; on the last file both sides enter complete state. File bytes are never rendered; downloads use `application/octet-stream` and `<a download>`.
 
@@ -158,51 +171,59 @@ The receiver accumulates leaves while decrypting, so verification does not re-re
 - **Every later authenticated transport:** guest increments `epoch` for every unverified file, resets its expected record counter, and sends `resume_state` with committed bytes and verified flags. Host validates (same file order, bytes ≤ size, verified ⇒ bytes == size), adopts epochs, skips verified files, and starts each unverified file at its committed byte offset under the announced epoch key. Host also increments epoch locally only from the guest's authenticated state; nonces never repeat.
 - If the guest has not accepted the manifest, `resume_state` has `accepted=false` and empty files; host re-sends the manifest.
 - A page reload destroys all in-memory keys and state; resume is impossible. The app shows a terminal error; a new link is required.
-- Signaling discovery: after a sealed session, the relay issues HMAC tickets. Reconnecting uses `resume` + ticket. `resumed` tells the reconnecting side whether its peer is online; the already-online peer receives `peer_online`. Signal messages are not queued while a peer is offline (`error code=peer_offline`); clients re-offer when both are online. Guest may send `{ "t":"request_offer" }` inside signal data when it lacks a transport; host re-offers.
+- Signaling discovery: after a client slot is accepted, the relay issues that guest an HMAC resume ticket tied to its slot. A guest that loses its signaling socket reconnects with `resume` + ticket and receives `resumed`; the long-lived host socket receives `peer_online {client}`. Signal messages are not queued while a guest is offline (`error code=peer_offline`); guests re-offer with `{ "t":"request_offer" }` inside signal data when they lack a transport, and the host re-offers. Host socket loss ends the room instead of resuming it.
 
 ## 4. Relay WebSocket protocol
 
-Endpoint `/ws`; JSON text messages only; no compression; inbound message limit 70 KiB; read limit enforced; server pings every 25 s; bounded send queue (64 messages, slow clients closed). Origin must be in `P2PFT_PUBLIC_ORIGINS` or equal the request Host. Requests before session establishment have 20 s to bind; cleanup runs every 200 ms.
+Endpoint `/ws`; JSON text messages only; no compression; inbound message limit 70 KiB; read limit enforced; server pings every 25 s; bounded send queue (64 messages, slow clients closed). Origin must be in `P2PFT_PUBLIC_ORIGINS` or equal the request Host. Requests before binding have 20 s to bind; cleanup runs every 200 ms.
+
+All client identifiers (`client`) are 22-character canonical base64url encodings of 16 random bytes generated by the relay. Hosts address one slot by this opaque identifier; guests never choose or learn another client's identifier, public key, address or session ticket.
 
 Client→server (strict JSON, no unknown fields):
 
 | type | fields | notes |
 |---|---|---|
-| `create` | `v:1` | Host only. Rate-limited. Creates 128-bit room ID (16 random bytes). |
-| `join` | `v:1`, `room`, `pub` | Guest only. `pub` must be canonical base64url of 65 bytes starting `0x04` (structural check only). Room must be waiting. Locks the room to one pending guest. |
-| `decision` | `accept:boolean` | Host with pending guest only. `true` seals the room and creates a session for both; `false` closes both with `rejected`. |
-| `signal` | `data:string` ≤64 KiB, non-empty | Session connections only. Relayed unchanged to the other role, or `error peer_offline`. |
-| `resume` | `ticket` | Unbound connections only. Verifies HMAC ticket, rebinds role (replacing any prior connection for that role), recreates stateless session routing after a relay restart. |
+| `create` | `v:2` | Unbound host only. Rate-limited. Creates a room whose lifetime is the host socket. Replies `created`. |
+| `join` | `v:2`, `room`, `pub` | Unbound guest only. `pub` must be canonical base64url of 65 bytes starting `0x04` (structural check only). Room must exist and have fewer than 20 slots. Creates a pending slot, replies `waiting`, and sends `request` to the host. Full room: final `closed {reason:"room_full"}`. |
+| `resume` | `ticket` | Unbound guest only. Verifies the guest ticket and requires an existing accepted slot in a live host room. Never creates room/session state. Replaces any previous guest socket for that slot. |
+| `decision` | `client`, `accept:boolean` | Bound host only. Pending slot only. Accept converts the slot into an accepted session for that guest; deny removes the pending slot and closes the guest with `rejected`. |
+| `remove` | `client` | Bound host only. Removes a pending or accepted slot, deletes its session, and closes any attached guest with `closed {reason:"removed"}`. |
+| `close` | none | Bound host only. Tears down the room, all slots/sessions, and closes every guest with `host_left`; host receives final `closed {reason:"closed"}`. |
+| `signal` | host: `client`, `data`; guest: `data` | `data` is a non-empty string ≤64 KiB. Host signals are routed only to the addressed accepted guest; guest signals are routed only to the host, annotated with that guest's `client` id. Never queued. Offline guest: `error {code:"peer_offline", client}` to host. |
 
 Server→client:
 
-- `created {room, expiresIn}`
-- `waiting` (to guest after join)
-- `request {pub}` (to host when a guest is pending)
-- `accepted {session, ticket, expiresIn}` (to both on accept)
-- `signal {data}`
-- `resumed {session, peerOnline?, expiresIn}`
-- `peer_online`, `peer_offline`
-- `error {code}` (`peer_offline` only today)
-- final `closed {reason}` followed by WebSocket close. Reasons: `unavailable`, `rejected`, `host_left`, `guest_left`, `expired`, `pending_timeout`, `rate_limited`, `busy`, `invalid_ticket`, `bad_message`, `internal`. Unknown/invalid rooms all yield the same `unavailable` response.
+- `created {room}` (host)
+- `waiting` (guest)
+- `request {client, pub}` (host)
+- `accepted {client}` (host, after its accept decision)
+- `accepted {session, ticket, expiresIn}` (guest; `expiresIn` is the guest resume-ticket lifetime)
+- `request_closed {client, reason}` (host; reasons include `guest_left`, `pending_timeout`, `rejected`)
+- `signal {data}` (guest) / `signal {client, data}` (host)
+- `peer_offline {client}` / `peer_online {client}` (host; guest signaling presence for an accepted slot)
+- `error {code, client?}` (`peer_offline` today)
+- `resumed {session, peerOnline:true, expiresIn}` (guest)
+- final `closed {reason}` followed by WebSocket close. Reasons: `unavailable`, `rejected`, `removed`, `room_full`, `host_left`, `guest_left`, `pending_timeout`, `rate_limited`, `busy`, `invalid_ticket`, `bad_message`, `closed`, `expired`, `internal`. Unknown/invalid rooms yield `unavailable`. `unavailable`, `rejected`, `host_left`, `removed`, `room_full`, `invalid_ticket`, `bad_message`, `closed`, `expired`, `internal` are terminal for that guest connection.
 
-Tickets: `base64url(JSON{sid,role,exp}) || "." || base64url(HMAC-SHA256(secret, body))`. They are not bearer access to files (files never traverse the relay) and expire with the session. If the relay restarts without the same `P2PFT_SESSION_SECRET`, outstanding tickets are invalid and active signaling cannot reconnect; existing direct WebRTC channels are unaffected.
+Tickets: `base64url(JSON{sid,role:"g",exp}) || "." || base64url(HMAC-SHA256(secret, body))`. They authorize only guest signaling resume for one accepted slot while that session still exists in a live host room. They are not bearer access to files and cannot recreate state after host close, host disconnect, relay restart, slot removal or ticket expiry. There are no host tickets; the host's live WebSocket owns the room.
 
 Lifecycle details:
 
-- Waiting room expires at `RoomTTL`; pending decision must complete within `min(PendingTTL, remaining room TTL)`. Expiry closes room/guest and host must create a fresh room/key.
-- Host disconnect in waiting/pending closes the room; pending guest gets `host_left`. Pending guest disconnect notifies host `guest_left`.
-- Sealed sessions survive either side disconnecting; the peer is notified `peer_offline`. When both are offline, session routing is dropped; tickets can recreate it until expiry.
-- Session expiry sends `closed {reason:"expired"}` to online peers.
+- No waiting-room TTL exists. The link is valid while the host is attached to the room. Pending decisions must complete within `PendingTTL`.
+- Host disconnect (socket close/error) removes the room and every slot/session and closes all pending and accepted guests with `host_left`; pending guest disconnect removes that pending slot and sends the host `request_closed {reason:"guest_left"}`.
+- Accepted guest disconnect keeps its slot (offline), deletes no session, sends the host `peer_offline {client}`, and allows `resume` with the guest ticket. Resume rebinds the slot, closes any previous guest socket for that slot as replaced, and sends the host `peer_online {client}`.
+- The host socket must stay connected to keep the link and signalling available. Existing authenticated DataChannels continue delivering data independently of relay availability, but new joins and transport renegotiation require the room/host signalling path.
+- Active sessions do not time out. `P2PFT_SESSION_TTL` limits only the lifetime of an issued guest resume ticket (rounded up to whole Unix seconds at issuance).
 - `P2PFT_TRUST_PROXY=true` is required to honor `X-Forwarded-For` for rate limiting; otherwise the socket peer address is used.
-- Rate limits: host room creation 30/min burst 10; guest joins 60/min burst 30 (per IP). Limits: `MaxRooms`, `MaxConnections`.
+- Rate limits: host room creation 30/min burst 10; guest joins 60/min burst 30 (per IP). Limits: `MaxRooms`, `MaxConnections`, and the fixed 20 slots per room.
 
-Relay logs contain warnings/errors about process state only; connection identifiers, public keys, tickets, SDP/ICE, and IP addresses are never logged by the application.
+Relay logs contain warnings/errors about process state only; connection identifiers, client ids, public keys, tickets, SDP/ICE, IP addresses, file facts and counts are never logged by the application.
 
 ## 5. Limits and versioning
 
-- Files per manifest: 1–32; sanitized name ≤200 UTF-8 bytes; file size is a JSON safe integer (0 to 2^53−1).
+- Clients per room: at most 20 pending+accepted slots.
+- Files per manifest: 1-32; sanitized name ≤200 UTF-8 bytes; file size is a JSON safe integer (0 to 2^53-1).
 - Control JSON ≤65,532 bytes; data frame fixed 16,384 bytes; record window 64; ACK interval 8.
 - Metadata inspection limit: 256 MiB per file; files above or unsupported formats are sent only after explicit confirmation (or explicit Keep-all).
 - All time/count integers are validated as finite safe integers in the listed ranges; invalid values fail the session.
-- Protocol version mismatch is not negotiable. The version byte and versioned labels must change if incompatible semantics are introduced; existing test vectors must be regenerated and the version bumped.
+- Relay message version is 2 for `create`/`join`; per-client cryptographic labels stay at `p2pft/v1` because that session protocol is unchanged. Incompatible changes to either layer require a version bump; cryptographic vector changes must be regenerated and cross-checked by Go and JS.

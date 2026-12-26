@@ -1,4 +1,4 @@
-# P2PFT — all build and test tooling runs in Docker. Local Make + Docker are enough.
+# P2PTransfer - all build and test tooling runs in Docker. Local Make + Docker are enough.
 SHELL := /bin/sh
 
 IMAGE ?= p2pft:local
@@ -18,7 +18,7 @@ FEATURE_DIRS := cmd/p2pft internal/config internal/signaling internal/webapp int
 all: help build
 
 help: ## Show this help and build the Docker image when invoked without a target
-	@printf 'P2PFT — local commands (no Go, Node or browser needed on this machine)\n\n'
+	@printf 'P2PTransfer - local commands (no Go, Node or browser needed on this machine)\n\n'
 	@printf 'Usage: make [target]\n\n'
 	@printf 'Targets:\n'
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)

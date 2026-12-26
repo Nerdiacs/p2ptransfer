@@ -49,16 +49,18 @@ export function wsCaptureInitScript() {
   window.WebSocket = Capturing;
 }
 
-export async function waitForNewLink(page, oldLink, timeout = 20000) {
-  await page.waitForFunction(
-    (old) => {
-      const input = document.querySelector('#link-input');
-      return Boolean(input && input.value && input.value !== old);
-    },
-    oldLink,
-    { timeout },
-  );
-  return page.locator('#link-input').inputValue();
+export async function passDisclaimer(page) {
+  const button = page.getByRole('button', { name: 'I understand - choose files' });
+  await button.waitFor({ state: 'visible', timeout: 8000 });
+  await button.click();
+  await page.getByRole('heading', { name: 'Send files' }).waitFor({ state: 'visible' });
+}
+
+export async function acceptAddedFiles(page) {
+  const button = page.getByRole('button', { name: 'Accept all' });
+  await button.waitFor({ state: 'visible', timeout: 10000 });
+  while (await button.isDisabled()) await page.waitForTimeout(25);
+  await button.click();
 }
 
 export async function waitForLink(page) {
@@ -66,7 +68,7 @@ export async function waitForLink(page) {
   return page.locator('#link-input').inputValue();
 }
 
-export async function readSas(page) {
+export async function readGuestSas(page) {
   await page.locator('.sas-symbols').waitFor({ state: 'visible' });
   return {
     symbols: (await page.locator('.sas-symbols').first().innerText()).trim(),
@@ -74,17 +76,26 @@ export async function readSas(page) {
   };
 }
 
+export async function readHostSas(page) {
+  const row = page.locator('.client-row.is-pending').first();
+  await row.waitFor({ state: 'visible' });
+  return {
+    symbols: (await row.locator('.client-symbols').innerText()).trim(),
+    digits: (await row.locator('.client-digits').innerText()).trim(),
+  };
+}
+
 export async function joinAsGuest(host, guest, link) {
   await guest.goto(link);
-  await host.getByRole('button', { name: 'Accept guest' }).waitFor({ state: 'visible' });
   await guest.locator('.sas-symbols').waitFor({ state: 'visible' });
-  const hostSas = await readSas(host);
-  const guestSas = await readSas(guest);
+  await host.locator('.client-row.is-pending').first().waitFor({ state: 'visible' });
+  const hostSas = await readHostSas(host);
+  const guestSas = await readGuestSas(guest);
   return { hostSas, guestSas };
 }
 
 export async function acceptGuestAndManifest(host, guest, { padding } = {}) {
-  await host.getByRole('button', { name: 'Accept guest' }).click();
+  await host.locator('.client-row.is-pending').last().getByRole('button', { name: 'Accept', exact: true }).click();
   await guest.getByRole('button', { name: 'Accept & receive' }).waitFor({ state: 'visible', timeout: 25000 });
   if (padding) await host.locator('#padding-mode').selectOption(padding);
   await guest.getByRole('button', { name: 'Accept & receive' }).click();

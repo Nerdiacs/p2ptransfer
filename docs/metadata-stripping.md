@@ -49,7 +49,7 @@ Known sensitive fields inside EXIF are still kept/dropped individually so “str
   - `software`: Software, ProcessingSoftware.
   - `dates`: DateTime, DateTimeOriginal, DateTimeDigitized, OffsetTime*, SubSecTime*.
   - `author`: Artist, Copyright, XPAuthor, CameraOwnerName.
-  - `location`: entire GPS IFD (all tags) — kept only when `location` is not stripped.
+  - `location`: entire GPS IFD (all tags) - kept only when `location` is not stripped.
   - `embedded`: ImageDescription, UserComment, XPTitle, XPComment, XPKeywords, XPSubject.
   - Technical allowlist (kept on rebuild): orientation, resolution units, YCbCr settings, ICC tag, common exposure/capture/scene settings, and Interop index/version. Unknown tags are always removed on rebuild.
   - MakerNote and thumbnail IFD are always removed when stripping is active.
@@ -61,7 +61,7 @@ Known sensitive fields inside EXIF are still kept/dropped individually so “str
 
 - Validates signature, chunk bounds (≤64 MiB each), chunk-type letters, CRCs, first IHDR, presence of IDAT, final IEND, no trailing data.
 - Always kept: critical chunks (IHDR, PLTE, IDAT, IEND) and display chunks iCCP, sRGB, gAMA, cHRM, cICP, mDCv, cLLi, sBIT, bKGD, hIST, tRNS, pHYs, APNG acTL/fcTL/fdAT, sPLT, sTER, oFFs, sCAL, pCAL.
-- Text (`tEXt`, `zTXt`, `iTXt`): keyword (Latin-1, 1–80 bytes, before first NUL) is classified; compressed text is never decompressed (avoids decompression bombs). Rules:
+- Text (`tEXt`, `zTXt`, `iTXt`): keyword (Latin-1, 1-80 bytes, before first NUL) is classified; compressed text is never decompressed (avoids decompression bombs). Rules:
   - `XML:com.adobe.xmp` → mixed XMP, always dropped when stripping.
   - keyword containing gps/location/latitude/longitude → `location`; time/date → `dates`; starting with author/artist/copyright/creator/owner/byline/credit/contact/email → `author`; software/generator/processing/application → `software`; everything else → `embedded`.
   - Entry id is `png.text.<category>` or `xmp`.

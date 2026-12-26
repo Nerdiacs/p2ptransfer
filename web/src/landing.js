@@ -1,26 +1,17 @@
 import { initI18n } from './i18n/index.js';
 import { loadConfig } from './app/config.js';
 import { initChrome } from './app/chrome.js';
-import { LatticeBackground } from './bg/lattice.js';
+import { FieldBackground } from './bg/field.js';
 
 async function boot() {
   initI18n();
   let config = { legal: { privacy: false, imprint: false } };
   try { config = await loadConfig(); } catch { /* landing still works; legal links stay hidden */ }
-  const bg = new LatticeBackground(document.getElementById('bg'));
-  bg.set({ mode: 'idle', progress: 0, peers: 0 });
+  const bg = new FieldBackground(document.getElementById('bg'));
+  // Static idle composition: no animation timer runs on the landing page.
+  bg.set({ mode: 'idle', files: 0, clients: 0, progress: 0, speed: 0 });
   initChrome(config);
-
-  // Decorative memory-card cells; purely presentational and state-free.
-  const cells = document.getElementById('memory-cells');
-  if (cells) {
-    const pattern = [0, 1, 1, 0, 1, 0, 0, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 1, 1, 0, 1, 0, 1];
-    pattern.forEach((on, i) => {
-      const cell = document.createElement('span');
-      cell.className = 'memory-cell' + (on ? (i % 5 === 0 ? ' is-warm' : ' is-lit') : '');
-      cells.append(cell);
-    });
-  }
+  window.addEventListener('pagehide', () => bg.dispose(), { once: true });
 }
 
 boot();

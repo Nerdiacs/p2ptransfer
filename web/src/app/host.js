@@ -1,9 +1,10 @@
-// Host controller: local file preparation, one-time room/identity, verification,
-// and the sending side of the encrypted session.
+// Host controller: local file preparation, one persistent multi-client room,
+// per-client verification, and concurrent encrypted sessions.
 import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
-import { formatBytes, formatDuration, percent } from './format.js';
-import { setNetStatus, errorText } from './chrome.js';
+import { formatBytes, percent } from './format.js';
+import { setNetStatus, setWindowTitle, errorText, setOverallProgress } from './chrome.js';
+import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { RelaySocket } from '../net/signaling.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
@@ -12,12 +13,11 @@ import { CATEGORIES } from '../strip/report.js';
 import { SecureSession } from '../protocol/session.js';
 
 const ALL_STRIP = () => ({ location: true, device: true, dates: true, author: true, software: true, embedded: true });
+const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EDITABLE = new Set(['idle', 'waiting']);
-const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;
 
 function createAnalysisWorker() {
   const url = __WORKER_URL__;
-  // Trusted Types requires a narrow policy for the only worker URL we ever load.
   const tt = globalThis.trustedTypes;
   if (tt && typeof tt.createPolicy === 'function') {
     const policy = tt.createPolicy('p2pft-worker', {
@@ -30,57 +30,53 @@ function createAnalysisWorker() {
   }
   return new Worker(url);
 }
-const CLOSED_NOTICE = {
-  rejected: 'app.rejectedNotice',
-  guest_left: 'app.guestLeftNotice',
-  expired: 'app.expiredNotice',
-  pending_timeout: 'app.timeoutNotice',
-  invalid_request: 'app.invalidRequest',
-  bad_message: 'app.roomError',
-  rate_limited: 'app.rateLimited',
-  busy: 'app.busy',
-};
+
+function emptyProgress() {
+  return { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: 0 };
+}
 
 export class HostController {
   constructor(root, config, bg) {
     this.root = root;
     this.config = config;
     this.bg = bg;
+    this.maxClients = Number.isInteger(config.maxClients) ? config.maxClients : 20;
 
-    this.phase = 'idle';
-    this.autoCreate = true;
+    this.phase = 'disclaimer';
+    this.consented = false;
+    this.notice = null;
+    this.terminal = null;
     this.files = [];
     this.nextKey = 1;
     this.requestSeq = 0;
-    this.globalMode = 'strip';
     this.paddingMode = 'balanced';
-    this.notice = null;
 
-    this.room = null;
     this.identity = null;
-    this.connection = null;
-    this.sas = null;
-    this.pendingAccepted = false;
-    this.roomAttempt = 0;
-    this.roomRetryTimer = null;
-    this.autoCreateTimer = null;
-    this.linkTimer = null;
-
+    this.room = null;
     this.relay = null;
     this.connGen = 0;
     this.wsOnline = false;
-    this.peerOnline = false;
-    this.sessionTicket = null;
-    this.reconnectTimer = null;
-    this.reconnectDelay = 500;
+    this.roomAttempt = 0;
+    this.autoCreateTimer = null;
 
-    this.session = null;
+    this.clients = new Map();
+    this.clientSeq = 0;
     this.transferFiles = [];
-    this.fileStates = new Map();
-    this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: 0 };
-    this.transportOnline = false;
-    this.terminal = null;
+    this.transferLocked = false;
+    this.speed = new SpeedMeter();
     this.destroyed = false;
+    this.dropOverlay = null;
+    this.dragDepth = 0;
+    this.pendingDrops = [];
+
+    this.onWindowDragEnter = (ev) => this.handleWindowDragEnter(ev);
+    this.onWindowDragOver = (ev) => this.handleWindowDragOver(ev);
+    this.onWindowDragLeave = (ev) => this.handleWindowDragLeave(ev);
+    this.onWindowDrop = (ev) => this.handleWindowDrop(ev);
+    window.addEventListener('dragenter', this.onWindowDragEnter);
+    window.addEventListener('dragover', this.onWindowDragOver);
+    window.addEventListener('dragleave', this.onWindowDragLeave);
+    window.addEventListener('drop', this.onWindowDrop);
 
     this.worker = createAnalysisWorker();
     this.worker.onmessage = (ev) => this.onWorkerResult(ev.data);
@@ -93,76 +89,173 @@ export class HostController {
   // ------------------------------------------------------------------ helpers
 
   allReady() {
-    return this.files.length > 0 && this.files.every((f) => f.status === 'ready');
+    return this.files.length > 0 && this.files.every((f) => f.status === 'ready' && f.shareAccepted);
+  }
+
+  pendingFiles() {
+    return this.files.filter((f) => f.status !== 'ready' || !f.shareAccepted);
+  }
+
+  acceptedClients() {
+    return Array.from(this.clients.values()).filter((c) => c.accepted);
+  }
+
+  progressClients() {
+    return this.acceptedClients().filter((c) => !['declined', 'ended', 'error'].includes(c.status));
+  }
+
+  hasAcceptedClients() {
+    return this.acceptedClients().length > 0;
   }
 
   isEditable() {
-    return EDITABLE.has(this.phase);
+    return EDITABLE.has(this.phase) && !this.transferLocked;
   }
 
   totalSize() {
     return this.transferFiles.reduce((sum, f) => sum + f.size, 0);
   }
 
+  totalSentBytes() {
+    let total = 0;
+    for (const c of this.progressClients()) {
+      if (c.status === 'complete') total += c.progress.totalSize || 0;
+      else total += c.progress.totalBytes || 0;
+    }
+    return total;
+  }
+
+  overallRatio() {
+    const accepted = this.progressClients();
+    if (!accepted.length) return 0;
+    let sent = 0;
+    let total = 0;
+    for (const c of accepted) {
+      const size = c.progress.totalSize || this.totalSize();
+      total += size;
+      sent += c.status === 'complete' ? size : Math.min(size, c.progress.totalBytes || 0);
+    }
+    return total > 0 ? percent(sent, total) : 0;
+  }
+
   dispose() {
+    if (this.destroyed) return;
     this.destroyed = true;
-    this.clearRoomRetry();
-    this.clearAutoCreateTimer();
-    this.clearLinkTimer();
-    this.clearReconnectTimer();
+    this.clearAutoCreate();
     this.roomAttempt += 1;
-    if (this.session) { this.session.dispose(); this.session = null; }
+    for (const c of this.clients.values()) {
+      try { c.session?.dispose(); } catch { /* ignore */ }
+      c.session = null;
+    }
+    if (this.relay && this.wsOnline) {
+      try { this.relay.send({ type: 'close' }); } catch { /* ignore */ }
+    }
     this.dropRelay();
+    window.removeEventListener('dragenter', this.onWindowDragEnter);
+    window.removeEventListener('dragover', this.onWindowDragOver);
+    window.removeEventListener('dragleave', this.onWindowDragLeave);
+    window.removeEventListener('drop', this.onWindowDrop);
+    if (this.dropOverlay) {
+      this.dropOverlay.remove();
+      this.dropOverlay = null;
+    }
     try { this.worker.terminate(); } catch { /* ignore */ }
   }
 
   onLocaleChange() {
     this.render();
     this.updateBg();
-    this.updateProgressUI();
+    this.updateClientProgressUI();
+    if (this.dropOverlay && !this.dropOverlay.hidden) this.updateDropOverlayText();
   }
 
-  dropRelay() {
-    this.connGen += 1;
-    const relay = this.relay;
-    this.relay = null;
-    this.wsOnline = false;
-    if (relay) relay.close();
+  isFileDrag(ev) {
+    const types = ev.dataTransfer?.types;
+    if (!types) return false;
+    for (let i = 0; i < types.length; i++) if (types[i] === 'Files') return true;
+    return false;
   }
 
-  clearReconnectTimer() {
-    if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+  ensureDropOverlay() {
+    if (this.dropOverlay) return this.dropOverlay;
+    this.dropOverlay = el('div', { class: 'drop-overlay', hidden: true, 'aria-hidden': 'true' },
+      el('div', { class: 'drop-overlay-card' },
+        el('span', { class: 'drop-icon', text: '↓' }),
+        el('strong', { 'data-drop-title': '', text: '' }),
+        el('span', { 'data-drop-hint': '', text: '' }),
+      ),
+    );
+    document.body.append(this.dropOverlay);
+    return this.dropOverlay;
   }
 
-  clearRoomRetry() {
-    if (this.roomRetryTimer) { clearTimeout(this.roomRetryTimer); this.roomRetryTimer = null; }
+  updateDropOverlayText() {
+    if (!this.dropOverlay) return;
+    const title = this.dropOverlay.querySelector('[data-drop-title]');
+    const hint = this.dropOverlay.querySelector('[data-drop-hint]');
+    if (title) title.textContent = t('app.dropAnywhere');
+    if (hint) hint.textContent = t('app.dropAnywhereHint');
   }
 
-  clearAutoCreateTimer() {
-    if (this.autoCreateTimer) { clearTimeout(this.autoCreateTimer); this.autoCreateTimer = null; }
+  showDropOverlay(show) {
+    const overlay = this.ensureDropOverlay();
+    if (show) this.updateDropOverlayText();
+    overlay.hidden = !show;
   }
 
-  // Debounce link creation so rapid edits (for example ticking several custom
-  // categories) are not interrupted by the host view switching to "preparing".
-  scheduleAutoCreate() {
-    this.clearAutoCreateTimer();
-    if (this.phase !== 'idle' || !this.autoCreate || !this.allReady()) return;
-    this.autoCreateTimer = setTimeout(() => {
-      this.autoCreateTimer = null;
-      if (!this.destroyed && this.phase === 'idle' && this.autoCreate && this.allReady()) this.createRoom();
-    }, 350);
+  canStageDrop() {
+    return this.isEditable() || this.phase === 'disclaimer';
   }
 
-  clearLinkTimer() {
-    if (this.linkTimer) { clearInterval(this.linkTimer); this.linkTimer = null; }
+  handleWindowDragEnter(ev) {
+    if (!this.isFileDrag(ev) || !this.canStageDrop()) return;
+    ev.preventDefault();
+    this.dragDepth += 1;
+    this.showDropOverlay(true);
   }
 
-  clearRoomState() {
-    this.room = null;
-    this.identity = null;
-    this.connection = null;
-    this.sas = null;
-    this.pendingAccepted = false;
+  handleWindowDragOver(ev) {
+    if (!this.isFileDrag(ev)) return;
+    ev.preventDefault();
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = this.canStageDrop() ? 'copy' : 'none';
+  }
+
+  handleWindowDragLeave(ev) {
+    if (!this.isFileDrag(ev) || !this.dropOverlay || this.dropOverlay.hidden) return;
+    this.dragDepth = Math.max(0, this.dragDepth - 1);
+    if (this.dragDepth === 0) this.showDropOverlay(false);
+  }
+
+  handleWindowDrop(ev) {
+    if (!this.isFileDrag(ev)) return;
+    ev.preventDefault();
+    this.dragDepth = 0;
+    this.showDropOverlay(false);
+    const files = ev.dataTransfer?.files;
+    if (!files?.length) return;
+    if (this.isEditable()) this.addFiles(files);
+    else if (this.phase === 'disclaimer') {
+      this.pendingDrops.push(...Array.from(files).filter((f) => f instanceof File));
+      this.render();
+    }
+  }
+
+  // ------------------------------------------------------------- disclaimer
+
+  continueFromDisclaimer() {
+    if (this.phase !== 'disclaimer') return;
+    this.consented = true;
+    this.phase = 'idle';
+    this.notice = null;
+    if (this.pendingDrops.length) {
+      const queued = this.pendingDrops;
+      this.pendingDrops = [];
+      this.addFiles(queued);
+      return;
+    }
+    this.render();
+    this.updateBg();
+    this.updateStatus();
   }
 
   // ------------------------------------------------------------- file handling
@@ -171,12 +264,11 @@ export class HostController {
     if (!this.isEditable() || this.terminal) return;
     const selected = Array.from(list || []).filter((f) => f instanceof File);
     if (!selected.length) return;
-    this.beginEdit();
-    this.autoCreate = true;
+    this.notice = null;
     for (const file of selected) {
       const entry = {
-        key: this.nextKey++, file, mode: this.globalMode === 'keep' ? 'keep' : 'strip',
-        strip: ALL_STRIP(), ack: false, status: 'analyzing', requestId: 0, result: null, error: null,
+        key: this.nextKey++, file, mode: 'strip', strip: ALL_STRIP(), ack: false, shareAccepted: false,
+        status: 'analyzing', requestId: 0, result: null, error: null,
       };
       this.files.push(entry);
       this.queueAnalysis(entry);
@@ -184,47 +276,28 @@ export class HostController {
     this.onFilesChanged();
   }
 
-  beginEdit() {
-    this.notice = null;
-    this.clearAutoCreateTimer();
-    if (this.phase === 'waiting') this.invalidateWaiting();
-  }
-
-  invalidateWaiting() {
-    this.clearRoomRetry();
-    this.clearAutoCreateTimer();
-    this.clearLinkTimer();
-    this.roomAttempt += 1;
-    this.dropRelay();
-    this.clearRoomState();
-    this.phase = 'idle';
-    this.autoCreate = true;
-  }
-
   removeFile(key) {
     if (!this.isEditable() || this.terminal) return;
-    this.beginEdit();
-    this.autoCreate = true;
+    this.notice = null;
     this.files = this.files.filter((f) => f.key !== key);
     this.onFilesChanged();
   }
 
-  setFileMode(entry, mode) {
+  setFileMode(entry, mode, accept = false) {
     if (!this.isEditable() || this.terminal) return;
     if (!['strip', 'keep', 'custom'].includes(mode)) return;
-    this.beginEdit();
-    this.autoCreate = true;
+    this.notice = null;
     entry.mode = mode;
     entry.strip = ALL_STRIP();
     entry.ack = false;
+    if (accept) entry.shareAccepted = true;
     this.queueAnalysis(entry);
     this.onFilesChanged();
   }
 
   toggleCategory(entry, category, checked) {
     if (!this.isEditable() || this.terminal || !CATEGORIES.includes(category)) return;
-    this.beginEdit();
-    this.autoCreate = true;
+    this.notice = null;
     entry.mode = 'custom';
     entry.strip = { ...entry.strip, [category]: Boolean(checked) };
     entry.ack = false;
@@ -232,28 +305,44 @@ export class HostController {
     this.onFilesChanged();
   }
 
-  applyGlobalMode() {
-    if (!this.isEditable() || this.terminal || !this.files.length) return;
-    this.beginEdit();
-    this.autoCreate = true;
-    const mode = this.globalMode === 'keep' ? 'keep' : 'strip';
-    for (const entry of this.files) {
-      entry.mode = mode;
-      entry.strip = ALL_STRIP();
-      entry.ack = false;
-      this.queueAnalysis(entry);
+  acceptFile(entry) {
+    if (!this.isEditable() || this.terminal) return;
+    if (entry.status === 'analyzing') return;
+    this.notice = null;
+    if (entry.status === 'error') {
+      this.setFileMode(entry, 'keep', true);
+      return;
     }
+    if (entry.status === 'unack') {
+      entry.ack = true;
+      entry.status = 'ready';
+    }
+    if (entry.status !== 'ready') return;
+    entry.shareAccepted = true;
     this.onFilesChanged();
   }
 
-  acknowledge(entry, checked) {
+  denyFile(entry) {
+    this.removeFile(entry.key);
+  }
+
+  acceptAllFiles() {
     if (!this.isEditable() || this.terminal) return;
-    this.beginEdit();
-    this.autoCreate = true;
-    entry.ack = Boolean(checked);
-    if (entry.status === 'unack' && entry.ack) entry.status = 'ready';
-    else if (entry.status === 'ready' && entry.result?.needsAck && !entry.ack) entry.status = 'unack';
-    this.onFilesChanged();
+    let changed = false;
+    for (const entry of this.files) {
+      if (entry.status === 'ready') {
+        if (!entry.shareAccepted) { entry.shareAccepted = true; changed = true; }
+      } else if (entry.status === 'unack') {
+        entry.ack = true;
+        entry.status = 'ready';
+        entry.shareAccepted = true;
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.notice = null;
+      this.onFilesChanged();
+    }
   }
 
   queueAnalysis(entry) {
@@ -308,20 +397,44 @@ export class HostController {
     this.render();
     this.updateBg();
     this.updateStatus();
+    this.updateOverallUI();
   }
 
-  // --------------------------------------------------------------- room / relay
+  clearAutoCreate() {
+    if (this.autoCreateTimer) {
+      clearTimeout(this.autoCreateTimer);
+      this.autoCreateTimer = null;
+    }
+  }
+
+  scheduleAutoCreate() {
+    this.clearAutoCreate();
+    if (this.phase !== 'idle' || !this.consented || !this.allReady() || this.room) return;
+    this.autoCreateTimer = setTimeout(() => {
+      this.autoCreateTimer = null;
+      if (!this.destroyed && this.phase === 'idle' && this.consented && this.allReady() && !this.room) void this.createRoom();
+    }, 350);
+  }
+
+  // ---------------------------------------------------------------- room/relay
+
+  dropRelay() {
+    this.connGen += 1;
+    const relay = this.relay;
+    this.relay = null;
+    this.wsOnline = false;
+    if (relay) relay.close();
+  }
 
   async createRoom() {
-    if (this.destroyed || !this.autoCreate || !this.allReady() || !this.isEditable() && this.phase !== 'preparing') return;
-    this.clearRoomRetry();
-    this.clearAutoCreateTimer();
-    this.clearLinkTimer();
-    this.clearReconnectTimer();
-    this.dropRelay();
-    this.clearRoomState();
+    if (this.destroyed || !this.consented || !this.allReady()) return;
     const attempt = ++this.roomAttempt;
+    this.clearAutoCreate();
+    this.dropRelay();
+    this.identity = null;
+    this.room = null;
     this.phase = 'preparing';
+    this.notice = null;
     this.render();
     this.updateStatus();
     this.updateBg();
@@ -329,52 +442,35 @@ export class HostController {
     try {
       identity = await generateIdentity();
     } catch {
-      if (attempt === this.roomAttempt && !this.destroyed) this.scheduleRecreate('app.roomError', 1500);
+      if (attempt === this.roomAttempt && !this.destroyed) {
+        this.phase = 'idle';
+        this.notice = { key: 'app.roomError' };
+        this.render();
+      }
       return;
     }
-    if (attempt !== this.roomAttempt || this.phase !== 'preparing' || this.destroyed) return;
+    if (attempt !== this.roomAttempt || this.destroyed) return;
     this.identity = identity;
-    this.openRelay('create');
+    this.openRoomRelay(attempt);
   }
 
-  scheduleRecreate(noticeKey, delay) {
-    if (this.session || this.destroyed) return;
-    this.clearRoomRetry();
-    this.clearAutoCreateTimer();
-    this.clearLinkTimer();
-    this.roomAttempt += 1;
-    this.dropRelay();
-    this.clearRoomState();
-    this.phase = 'preparing';
-    this.autoCreate = true;
-    if (noticeKey) this.notice = { key: noticeKey };
-    this.render();
-    this.updateBg();
-    this.updateStatus();
-    this.roomRetryTimer = setTimeout(() => {
-      this.roomRetryTimer = null;
-      if (!this.destroyed && this.phase === 'preparing' && this.autoCreate && this.allReady()) this.createRoom();
-    }, delay);
-  }
-
-  openRelay(purpose) {
+  openRoomRelay(attempt) {
     const gen = ++this.connGen;
     const relay = new RelaySocket({
       onOpen: () => {
-        if (gen !== this.connGen) return;
+        if (gen !== this.connGen || attempt !== this.roomAttempt) return;
         this.wsOnline = true;
-        if (purpose === 'create') relay.send({ type: 'create', v: 1 });
-        else if (purpose === 'resume' && this.sessionTicket) relay.send({ type: 'resume', ticket: this.sessionTicket });
+        relay.send({ type: 'create', v: 2 });
         this.updateStatus();
       },
       onMessage: (msg) => {
-        if (gen !== this.connGen) return;
+        if (gen !== this.connGen || attempt !== this.roomAttempt) return;
         this.handleRelayMessage(msg);
       },
       onClose: () => {
-        if (gen !== this.connGen) return;
+        if (gen !== this.connGen || attempt !== this.roomAttempt) return;
         this.wsOnline = false;
-        this.handleRelayClose(purpose);
+        this.handleRelayClose();
       },
     });
     this.relay = relay;
@@ -382,164 +478,227 @@ export class HostController {
   }
 
   handleRelayMessage(msg) {
+    if (this.destroyed) return;
     switch (msg.type) {
       case 'created': {
-        if (this.phase !== 'preparing' || !this.identity || typeof msg.room !== 'string' || !ROOM_RE.test(msg.room)) return;
-        const ttl = Number.isFinite(msg.expiresIn) && msg.expiresIn > 0 ? msg.expiresIn : this.config.roomTtl;
+        if (this.phase !== 'preparing' || !this.identity || typeof msg.room !== 'string' || !ID_RE.test(msg.room)) return;
         const link = `${location.origin}/t/${msg.room}#k=${b64uEncode(this.identity.publicKeyRaw)}`;
-        this.room = { id: msg.room, link, expiresAt: Date.now() + ttl * 1000 };
+        this.room = { id: msg.room, link, online: true };
         this.phase = 'waiting';
         this.notice = null;
-        this.clearLinkTimer();
-        this.linkTimer = setInterval(() => this.updateLinkExpiry(), 500);
         this.render();
         this.updateBg();
         this.updateStatus();
         return;
       }
       case 'request':
-        if (this.phase === 'waiting') void this.handleGuestRequest(msg.pub);
+        if (this.phase !== 'waiting' && this.phase !== 'preparing') return;
+        if (typeof msg.client !== 'string' || !ID_RE.test(msg.client)) return;
+        void this.addPendingClient(msg.client, msg.pub);
         return;
-      case 'accepted':
-        if (this.phase === 'pending' && this.connection) this.handleAccepted(msg);
+      case 'accepted': {
+        if (typeof msg.client !== 'string') return;
+        const c = this.clients.get(msg.client);
+        if (c && c.pending && !c.session) this.startClientSession(c);
         return;
-      case 'closed':
-        if (this.session) this.handleSessionClosed(msg.reason);
-        else if (this.isEditable() || this.phase === 'preparing' || this.phase === 'pending') {
-          const key = CLOSED_NOTICE[msg.reason] || 'app.roomError';
-          const delay = msg.reason === 'rate_limited' || msg.reason === 'busy' ? 4000 : 600;
-          this.scheduleRecreate(key, delay);
+      }
+      case 'request_closed': {
+        if (typeof msg.client !== 'string') return;
+        const c = this.clients.get(msg.client);
+        if (c && c.pending) {
+          this.clients.delete(msg.client);
+          this.render();
+          this.updateStatus();
+          this.updateBg();
+          this.updateOverallUI();
         }
         return;
-      case 'signal':
-      case 'resumed':
+      }
+      case 'signal': {
+        if (typeof msg.client !== 'string' || typeof msg.data !== 'string') return;
+        const c = this.clients.get(msg.client);
+        if (!c?.session) return;
+        let parsed;
+        try { parsed = JSON.parse(msg.data); } catch { return; }
+        c.session.handleSignal(parsed);
+        return;
+      }
       case 'peer_online':
-      case 'peer_offline':
-      case 'error':
-        if (this.session) this.handleSessionRelayMessage(msg);
+      case 'peer_offline': {
+        if (typeof msg.client !== 'string') return;
+        const c = this.clients.get(msg.client);
+        if (!c?.accepted) return;
+        c.peerOnline = msg.type === 'peer_online';
+        c.session?.noteSignal(this.wsOnline, c.peerOnline);
+        this.render();
+        this.updateStatus();
+        this.updateBg();
+        return;
+      }
+      case 'error': {
+        if (msg.code !== 'peer_offline') return;
+        const c = typeof msg.client === 'string' ? this.clients.get(msg.client) : null;
+        if (!c) return;
+        c.peerOnline = false;
+        c.session?.noteSignal(this.wsOnline, false);
+        this.updateStatus();
+        return;
+      }
+      case 'closed':
+        this.handleRelayClose();
         return;
       default:
         return;
     }
   }
 
-  handleRelayClose(purpose) {
-    if (this.destroyed || this.terminal) return;
-    this.clearReconnectTimer();
-    if (this.session) {
-      this.peerOnline = false;
-      this.session.noteSignal(false, false);
-      this.scheduleSessionReconnect();
-      this.updateStatus();
-      return;
+  handleRelayClose() {
+    if (this.destroyed || this.phase === 'ended') return;
+    this.wsOnline = false;
+    if (this.room) this.room.online = false;
+    if (this.phase === 'preparing') {
+      this.phase = 'idle';
+      this.notice = { key: 'app.roomError' };
+    } else {
+      this.notice = { key: 'app.roomOffline' };
     }
-    if (this.phase === 'preparing' || this.phase === 'waiting' || this.phase === 'pending') {
-      this.scheduleRecreate('app.roomError', purpose === 'create' ? 1200 : 1000);
+    for (const [id, c] of this.clients) {
+      if (c.pending) {
+        this.clients.delete(id);
+        continue;
+      }
+      c.peerOnline = false;
+      c.session?.noteSignal(false, false);
     }
+    this.render();
+    this.updateStatus();
+    this.updateBg();
+    this.updateOverallUI();
   }
 
-  updateLinkExpiry() {
-    if (this.phase !== 'waiting' || !this.room) return;
-    const node = this.root.querySelector('[data-link-expiry]');
-    if (!node) return;
-    const remaining = Math.max(0, (this.room.expiresAt - Date.now()) / 1000);
-    node.textContent = t('app.linkExpires', { time: formatDuration(remaining, getLocale()) });
+  retryRoom() {
+    if (this.hasAcceptedClients() || !this.allReady()) return;
+    this.clients.clear();
+    this.identity = null;
+    this.room = null;
+    void this.createRoom();
   }
 
-  async handleGuestRequest(pubText) {
-    if (this.phase !== 'waiting' || !this.identity || !this.room) return;
+  cancelSharing() {
+    if (this.hasAcceptedClients()) return;
+    this.roomAttempt += 1;
+    this.clients.clear();
+    this.dropRelay();
+    this.identity = null;
+    this.room = null;
+    this.phase = 'idle';
+    this.notice = null;
+    this.render();
+    this.updateStatus();
+    this.updateBg();
+    this.updateOverallUI();
+  }
+
+  async addPendingClient(id, pubText) {
+    if (!this.identity || !this.room || this.clients.has(id)) return;
     if (typeof pubText !== 'string') {
-      this.invalidGuestRequest();
+      this.relay?.send({ type: 'decision', client: id, accept: false });
       return;
     }
     const guestPub = b64uDecode(pubText);
     if (!guestPub || guestPub.length !== 65 || guestPub[0] !== 0x04) {
-      this.invalidGuestRequest();
+      this.relay?.send({ type: 'decision', client: id, accept: false });
       return;
     }
-    const gen = this.connGen;
-    const identity = this.identity;
-    const roomId = this.room.id;
+    if (this.clients.size >= this.maxClients) {
+      this.relay?.send({ type: 'decision', client: id, accept: false });
+      return;
+    }
     let connection;
     try {
-      connection = await deriveConnection({ privateKey: identity.privateKey, hostPubRaw: identity.publicKeyRaw, guestPubRaw: guestPub, roomId, role: 'h' });
+      connection = await deriveConnection({
+        privateKey: this.identity.privateKey, hostPubRaw: this.identity.publicKeyRaw, guestPubRaw: guestPub,
+        roomId: this.room.id, role: 'h',
+      });
     } catch {
-      this.invalidGuestRequest();
+      this.relay?.send({ type: 'decision', client: id, accept: false });
       return;
     }
-    if (gen !== this.connGen || this.phase !== 'waiting' || this.identity !== identity || this.destroyed) return;
-    this.connection = connection;
-    this.sas = connection.sas;
-    this.pendingAccepted = false;
-    this.phase = 'pending';
-    this.render();
-    this.updateBg();
-    this.updateStatus();
-  }
-
-  invalidGuestRequest() {
-    if (this.phase !== 'waiting') return;
-    this.scheduleRecreate('app.invalidRequest', 800);
-  }
-
-  rejectPending() {
-    if (this.phase !== 'pending' || this.pendingAccepted) return;
-    if (this.relay) this.relay.send({ type: 'decision', accept: false });
-    this.scheduleRecreate('app.rejectedNotice', 800);
-  }
-
-  acceptPending() {
-    if (this.phase !== 'pending' || this.pendingAccepted || !this.relay) return;
-    this.pendingAccepted = true;
-    this.relay.send({ type: 'decision', accept: true });
-    this.render();
-    this.updateStatus();
-  }
-
-  newLink() {
-    if (this.phase !== 'waiting') return;
-    this.invalidateWaiting();
-    this.autoCreate = true;
-    this.createRoom();
-  }
-
-  cancelPreparing() {
-    if (this.phase !== 'preparing' && this.phase !== 'waiting') return;
-    this.autoCreate = false;
-    this.clearRoomRetry();
-    this.clearAutoCreateTimer();
-    this.clearLinkTimer();
-    this.roomAttempt += 1;
-    this.dropRelay();
-    this.clearRoomState();
+    if (this.destroyed || !this.room || this.clients.has(id) || this.clients.size >= this.maxClients) return;
+    this.clientSeq += 1;
+    const c = {
+      id, n: this.clientSeq, pub: guestPub, connection, sas: connection.sas,
+      accepted: false, pending: true, status: 'pending', peerOnline: true, transportOnline: false,
+      session: null, progress: emptyProgress(), fileStates: new Map(), error: null,
+    };
+    this.clients.set(id, c);
     this.notice = null;
-    this.phase = 'idle';
     this.render();
+    this.updateStatus();
     this.updateBg();
+  }
+
+  acceptClient(id) {
+    const c = this.clients.get(id);
+    if (!c || !c.pending || c.status === 'accepting' || !this.room?.online) return;
+    if (!this.allReady() || this.clients.size > this.maxClients) return;
+    c.status = 'accepting';
+    this.relay?.send({ type: 'decision', client: id, accept: true });
+    this.render();
     this.updateStatus();
   }
 
-  editFiles() {
-    if (this.phase !== 'waiting') return;
-    this.invalidateWaiting();
-    this.autoCreate = false;
+  denyClient(id) {
+    const c = this.clients.get(id);
+    if (!c || !c.pending || c.status === 'accepting') return;
+    this.relay?.send({ type: 'decision', client: id, accept: false });
+    this.clients.delete(id);
     this.render();
-    this.updateBg();
     this.updateStatus();
+    this.updateBg();
+    this.updateOverallUI();
   }
 
-  // ------------------------------------------------------------ session setup
-
-  handleAccepted(msg) {
-    if (typeof msg.ticket !== 'string' || msg.ticket.length === 0 || msg.ticket.length > 512) {
-      this.scheduleRecreate('app.roomError', 1000);
-      return;
+  removeClient(id) {
+    const c = this.clients.get(id);
+    if (!c) return;
+    if (c.accepted) {
+      if (!window.confirm(t('app.confirmRemoveClient'))) return;
+      this.relay?.send({ type: 'remove', client: id });
+    } else {
+      this.relay?.send({ type: 'remove', client: id });
     }
+    const session = c.session;
+    c.session = null;
+    if (session) {
+      try { session.dispose(); } catch { /* ignore */ }
+    }
+    this.clients.delete(id);
+    if (!this.hasAcceptedClients()) {
+      this.transferLocked = false;
+      this.transferFiles = [];
+      this.speed.reset();
+    }
+    this.render();
+    this.updateStatus();
+    this.updateBg();
+    this.updateOverallUI();
+  }
+
+  sendClientSignal(id, data) {
+    if (!this.relay || !this.wsOnline) return false;
+    return this.relay.send({ type: 'signal', client: id, data });
+  }
+
+  startClientSession(c) {
+    if (!c || c.session || !this.allReady()) return;
     const items = [];
     for (let i = 0; i < this.files.length; i++) {
       const f = this.files[i];
       if (f.status !== 'ready' || !f.result || !(f.result.blob instanceof Blob)) {
-        this.scheduleRecreate('app.roomError', 1000);
+        c.status = 'error';
+        c.error = 'analysis_failed';
+        this.render();
         return;
       }
       items.push({ id: i + 1, name: f.result.name, size: f.result.size, root: f.result.root, blob: f.result.blob });
@@ -547,111 +706,43 @@ export class HostController {
     let session;
     try {
       session = new SecureSession({
-        role: 'h', connection: this.connection, iceServers: this.config.iceServers,
-        sendSignal: (data) => this.sendSignal(data),
-        onEvent: (type, detail) => this.onSessionEvent(type, detail),
+        role: 'h', connection: c.connection, iceServers: this.config.iceServers,
+        sendSignal: (data) => this.sendClientSignal(c.id, data),
+        onEvent: (type, detail) => this.onClientEvent(c, type, detail),
         files: items, paddingMode: this.paddingMode,
       });
     } catch {
-      this.scheduleRecreate('app.roomError', 1200);
+      c.status = 'error';
+      c.error = 'session_failed';
+      this.render();
       return;
     }
-    this.session = session;
-    this.sessionTicket = msg.ticket;
-    this.transferFiles = items.map(({ id, name, size }) => ({ id, name, size }));
-    this.fileStates = new Map(items.map((f) => [f.id, { status: 'queued', bytes: 0 }]));
+    if (!this.transferLocked) {
+      this.transferLocked = true;
+      this.transferFiles = items.map(({ id, name, size }) => ({ id, name, size }));
+    }
+    c.session = session;
+    c.accepted = true;
+    c.pending = false;
+    c.status = 'connecting';
+    c.peerOnline = true;
+    c.transportOnline = false;
     const total = items.reduce((sum, f) => sum + f.size, 0);
-    this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: total };
-    this.pendingAccepted = false;
-    this.transportOnline = false;
-    this.peerOnline = true;
-    this.reconnectDelay = 500;
+    c.fileStates = new Map(items.map((f) => [f.id, { status: 'queued', bytes: 0 }]));
+    c.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: total };
     this.notice = null;
-    this.terminal = null;
-    this.phase = 'connecting';
     this.render();
     this.updateBg();
     this.updateStatus();
+    this.updateOverallUI();
     session.noteSignal(this.wsOnline, true);
   }
 
-  sendSignal(data) {
-    if (!this.relay || !this.wsOnline) return false;
-    return this.relay.send({ type: 'signal', data });
-  }
-
-  handleSessionRelayMessage(msg) {
-    if (!this.session) return;
-    switch (msg.type) {
-      case 'signal': {
-        if (typeof msg.data !== 'string') return;
-        let parsed;
-        try { parsed = JSON.parse(msg.data); } catch { return; }
-        this.session.handleSignal(parsed);
-        return;
-      }
-      case 'peer_offline':
-        this.peerOnline = false;
-        this.session.noteSignal(this.wsOnline, false);
-        this.updateStatus();
-        return;
-      case 'peer_online':
-        this.peerOnline = true;
-        this.session.noteSignal(this.wsOnline, true);
-        this.updateStatus();
-        return;
-      case 'error':
-        if (msg.code === 'peer_offline') {
-          this.peerOnline = false;
-          this.session.noteSignal(this.wsOnline, false);
-          this.updateStatus();
-        }
-        return;
-      case 'resumed':
-        this.wsOnline = true;
-        this.peerOnline = Boolean(msg.peerOnline);
-        this.reconnectDelay = 500;
-        this.session.noteSignal(true, this.peerOnline);
-        this.render();
-        this.updateBg();
-        this.updateStatus();
-        return;
-      default:
-        return;
-    }
-  }
-
-  scheduleSessionReconnect() {
-    if (this.destroyed || !this.session || !this.sessionTicket || this.reconnectTimer) return;
-    const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 5000);
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.destroyed || !this.session || !this.sessionTicket) return;
-      this.dropRelay();
-      this.openRelay('resume');
-    }, delay);
-  }
-
-  handleSessionClosed(reason) {
-    if (!this.session) return;
-    if (reason === 'expired' || reason === 'invalid_ticket') {
-      this.session.dispose();
-      this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.sessionExpiredHost', isError: false });
-      return;
-    }
-    this.dropRelay();
-    this.scheduleSessionReconnect();
-    this.updateStatus();
-  }
-
-  // ------------------------------------------------------------- session events
-
-  onSessionEvent(type, detail = {}) {
-    if (this.destroyed) return;
+  onClientEvent(c, type, detail = {}) {
+    if (this.destroyed || !this.clients.has(c.id)) return;
     switch (type) {
       case 'transport':
-        this.transportOnline = detail.state === 'online';
+        c.transportOnline = detail.state === 'online';
         if (this.phase !== 'ended') {
           this.render();
           this.updateBg();
@@ -659,254 +750,485 @@ export class HostController {
         }
         return;
       case 'manifest-accepted':
-        this.phase = 'transfer';
-        for (const [id, st] of this.fileStates) {
-          if (st.status !== 'complete') this.fileStates.set(id, { status: 'queued', bytes: 0 });
+        c.status = 'transfer';
+        for (const [id, st] of c.fileStates) {
+          if (st.status !== 'complete') c.fileStates.set(id, { status: 'queued', bytes: 0 });
         }
         this.render();
         this.updateBg();
         this.updateStatus();
         return;
-      case 'progress': {
-        this.progress = detail;
-        const fs = this.fileStates.get(detail.fileId);
-        if (fs && fs.status !== 'complete') {
-          fs.bytes = detail.bytes;
-          fs.status = 'transferring';
+      case 'progress':
+        c.progress = detail;
+        {
+          const fs = c.fileStates.get(detail.fileId);
+          if (fs && fs.status !== 'complete') {
+            fs.bytes = detail.bytes;
+            fs.status = 'transferring';
+          }
         }
-        this.updateProgressUI();
+        this.speed.sample(this.totalSentBytes(), nowMs());
+        this.updateClientProgressUI();
         return;
-      }
       case 'file-complete': {
         const file = this.transferFiles.find((f) => f.id === detail.fileId);
-        const fs = this.fileStates.get(detail.fileId);
+        const fs = c.fileStates.get(detail.fileId);
         if (fs) { fs.status = 'complete'; fs.bytes = file ? file.size : 0; }
-        this.updateProgressUI();
+        this.speed.sample(this.totalSentBytes(), nowMs());
+        this.updateClientProgressUI();
         return;
       }
       case 'paused':
-        this.phase = 'paused';
+        c.status = 'paused';
         this.render();
         this.updateBg();
         this.updateStatus();
         return;
       case 'resumed':
-        this.phase = 'transfer';
+        c.status = 'transfer';
         this.render();
         this.updateBg();
         this.updateStatus();
         return;
       case 'complete':
-        this.phase = 'complete';
-        for (const f of this.transferFiles) this.fileStates.set(f.id, { status: 'complete', bytes: f.size });
+        c.status = 'complete';
+        for (const f of c.fileStates.keys()) c.fileStates.set(f, { status: 'complete', bytes: this.transferFiles.find((x) => x.id === f)?.size || 0 });
         this.render();
         this.updateBg();
         this.updateStatus();
         return;
       case 'peer-declined':
-        this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.guestDeclinedNotice', isError: false });
+        c.status = 'declined';
+        c.session = null;
+        c.transportOnline = false;
+        this.render();
+        this.updateBg();
+        this.updateStatus();
         return;
       case 'peer-ended':
-        this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.peerEnded', isError: false });
+        c.status = 'ended';
+        c.session = null;
+        c.transportOnline = false;
+        this.render();
+        this.updateBg();
+        this.updateStatus();
         return;
       case 'peer-aborted':
-        this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: 'app.peerAborted', vars: { code: detail.code || 'unknown' }, isError: true });
+        c.status = 'error';
+        c.error = detail.code || 'peer_aborted';
+        c.session = null;
+        c.transportOnline = false;
+        this.render();
+        this.updateBg();
+        this.updateStatus();
         return;
       case 'fatal':
-        this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: 'app.fatalBody', vars: { code: detail.code || 'unknown' }, isError: true });
+        c.status = 'error';
+        c.error = detail.code || 'fatal';
+        c.session = null;
+        c.transportOnline = false;
+        this.render();
+        this.updateBg();
+        this.updateStatus();
         return;
       default:
         return;
     }
   }
 
-  async endTransfer() {
-    if (!this.session || this.phase === 'ended') return;
-    if (!window.confirm(t('app.confirmEnd'))) return;
-    this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.leftSession', isError: false, notify: true });
+  pauseAll() {
+    for (const c of this.acceptedClients()) {
+      if (c.session && c.status === 'transfer' && c.transportOnline) c.session.pause();
+    }
+    this.updateStatus();
   }
 
-  finishTerminal({ titleKey, bodyKey, vars = {}, isError = false, notify = false }) {
-    const session = this.session;
-    this.session = null;
-    this.sessionTicket = null;
-    this.clearReconnectTimer();
-    this.clearRoomRetry();
-    this.clearLinkTimer();
-    this.roomAttempt += 1;
-    if (session) {
-      if (notify) {
-        // Send the authenticated bye frame, then close. No further UI depends on it.
-        void session.end().catch(() => {});
-      } else {
-        session.dispose();
-      }
+  resumeAll() {
+    for (const c of this.acceptedClients()) {
+      if (c.session && c.status === 'paused' && c.transportOnline) c.session.resume();
+    }
+    this.render();
+    this.updateStatus();
+  }
+
+  endSession() {
+    if (this.phase === 'ended') return;
+    if (!window.confirm(t('app.confirmEnd'))) return;
+    for (const c of this.clients.values()) {
+      try { c.session?.dispose(); } catch { /* ignore */ }
+      c.session = null;
+    }
+    if (this.relay && this.wsOnline) {
+      try { this.relay.send({ type: 'close' }); } catch { /* ignore */ }
     }
     this.dropRelay();
-    this.transportOnline = false;
-    this.peerOnline = false;
+    this.roomAttempt += 1;
+    this.clients.clear();
+    this.room = null;
+    this.identity = null;
+    this.transferLocked = false;
+    this.transferFiles = [];
+    this.speed.reset();
     this.phase = 'ended';
-    this.terminal = { titleKey, bodyKey, vars, isError };
+    this.terminal = { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', isError: false };
     this.notice = null;
     this.render();
     this.updateBg();
     this.updateStatus();
+    this.updateOverallUI();
   }
 
-  // ----------------------------------------------------------------- rendering
+  // -------------------------------------------------------------- progress/bg
+
+  clientRatio(c) {
+    if (c.status === 'complete') return 1;
+    const total = c.progress.totalSize || this.totalSize();
+    return total > 0 ? percent(c.progress.totalBytes || 0, total) : 0;
+  }
+
+  clientSynced(c) {
+    let done = 0;
+    for (const fs of c.fileStates.values()) if (fs.status === 'complete') done += 1;
+    return { done, total: c.fileStates.size || this.transferFiles.length };
+  }
+
+  acceptedSummary() {
+    const summary = summarizeFiles(this.files.map((f) => ({ name: f.result?.name || f.file.name, size: f.result?.size ?? f.file.size })));
+    return summary;
+  }
+
+  updateBg() {
+    const accepted = this.progressClients();
+    const summary = this.transferLocked ? summarizeFiles(this.transferFiles) : this.acceptedSummary();
+    let mode = 'idle';
+    if (this.phase === 'preparing') mode = 'connecting';
+    else if (this.phase === 'waiting') {
+      if (accepted.length) {
+        if (accepted.every((c) => c.status === 'complete')) mode = 'complete';
+        else if (accepted.some((c) => c.status === 'error')) mode = 'error';
+        else if (accepted.some((c) => c.status === 'transfer')) mode = 'transferring';
+        else if (accepted.every((c) => c.status === 'paused')) mode = 'paused';
+        else if (accepted.some((c) => c.status === 'connecting')) mode = 'connecting';
+        else mode = 'verifying';
+      } else if (Array.from(this.clients.values()).some((c) => c.pending)) mode = 'verifying';
+      else if (this.room) mode = 'waiting';
+    } else if (this.phase === 'ended' && this.terminal?.isError) mode = 'error';
+    const active = accepted.filter((c) => ['transfer', 'connecting', 'paused'].includes(c.status) && c.peerOnline !== false).length;
+    if (!accepted.some((c) => c.status === 'transfer' || c.status === 'connecting')) this.speed.reset();
+    this.bg.set({
+      mode,
+      progress: accepted.length ? this.overallRatio() : 0,
+      files: summary.count,
+      bytes: summary.totalBytes,
+      typeMix: summary.typeMix,
+      clients: active,
+      speed: this.speed.rate,
+    });
+  }
+
+  updateOverallUI() {
+    const accepted = this.acceptedClients();
+    if (!accepted.length || this.phase === 'ended') {
+      setOverallProgress({ hidden: true, ratio: 0, text: '' });
+      return;
+    }
+    const ratio = this.overallRatio();
+    setOverallProgress({
+      hidden: false,
+      ratio,
+      text: `${Math.round(ratio * 100)}%`,
+      label: t('app.overallProgress'),
+    });
+  }
+
+  updateClientProgressUI() {
+    if (this.destroyed) return;
+    const accepted = this.acceptedClients();
+    for (const c of accepted) {
+      const counts = this.clientSynced(c);
+      const { done, total } = counts;
+      const text = this.root.querySelector(`[data-client-progress="${c.id}"]`);
+      if (text) text.textContent = t('app.clientSynced', { done, total });
+      const bar = this.root.querySelector(`[data-client-bar="${c.id}"]`);
+      if (bar) bar.value = this.clientRatio(c);
+    }
+    const scoped = this.progressClients();
+    const acceptedCount = scoped.length;
+    for (const f of this.transferFiles) {
+      const node = this.root.querySelector(`[data-transfer-state="${f.id}"]`);
+      if (!node) continue;
+      let done = 0;
+      for (const c of scoped) {
+        if (c.fileStates.get(f.id)?.status === 'complete') done += 1;
+      }
+      if (done === acceptedCount && acceptedCount > 0) {
+        node.textContent = t('app.fileVerified');
+        node.className = 'file-state state-complete';
+      } else if (done > 0) {
+        node.textContent = t('app.fileClientsDone', { done, total: acceptedCount });
+        node.className = 'file-state state-transferring';
+      } else {
+        node.textContent = t('app.fileQueued');
+        node.className = 'file-state state-queued';
+      }
+    }
+    this.updateOverallUI();
+    this.updateBg();
+  }
 
   updateStatus() {
     let state = null;
     let text = '';
+    const accepted = this.acceptedClients();
     switch (this.phase) {
+      case 'disclaimer':
       case 'idle': state = null; break;
       case 'preparing': state = 'connecting'; text = t('app.connecting'); break;
-      case 'waiting': state = 'waiting'; text = t('status.waiting'); break;
-      case 'pending': state = 'verifying'; text = t('status.verifying'); break;
-      case 'connecting': state = 'connecting'; text = t('app.connecting'); break;
-      case 'transfer':
-        if (this.transportOnline) { state = 'online'; text = t('status.transferring'); }
-        else { state = 'offline'; text = t('app.reconnecting'); }
+      case 'waiting': {
+        if (!this.room?.online) {
+          state = 'offline';
+          text = t('status.linkOffline');
+        } else if (accepted.length) {
+          if (accepted.every((c) => c.status === 'complete')) { state = 'complete'; text = t('status.complete'); }
+          else if (accepted.every((c) => c.status === 'paused')) { state = 'paused'; text = t('status.paused'); }
+          else if (accepted.every((c) => !c.peerOnline)) { state = 'offline'; text = t('app.reconnecting'); }
+          else { state = 'online'; text = t('status.transferring'); }
+        } else if (Array.from(this.clients.values()).some((c) => c.pending)) {
+          state = 'verifying'; text = t('status.requests');
+        }
+        // With no pending/active clients the link panel already says the link is active;
+        // keep the top-right status area quiet instead of showing a waiting label.
+
         break;
-      case 'paused': state = 'paused'; text = t('status.paused'); break;
-      case 'complete': state = 'complete'; text = t('status.complete'); break;
+      }
       case 'ended':
         if (this.terminal?.isError) { state = 'error'; text = t('status.error'); }
-        else state = null;
         break;
-      default: state = null;
-    }
-    if (this.session && !this.transportOnline && this.phase !== 'ended') {
-      state = 'offline'; text = t('app.reconnecting');
+      default: break;
     }
     setNetStatus(state, text);
   }
 
-  updateBg() {
-    let mode = 'idle';
-    let peers = 0;
-    let progress = 0;
-    switch (this.phase) {
-      case 'preparing': mode = 'waiting'; peers = 0; break;
-      case 'waiting': mode = 'waiting'; peers = 1; break;
-      case 'pending': mode = 'verifying'; peers = 1; break;
-      case 'connecting': mode = 'connecting'; peers = 2; break;
-      case 'transfer': mode = 'transferring'; peers = 2; progress = percent(this.progress.totalBytes, this.progress.totalSize); break;
-      case 'paused': mode = 'paused'; peers = 2; progress = percent(this.progress.totalBytes, this.progress.totalSize); break;
-      case 'complete': mode = 'complete'; peers = 2; progress = 1; break;
-      case 'ended': mode = this.terminal?.isError ? 'error' : 'idle'; progress = 0; break;
-      default: mode = 'idle';
-    }
-    if (this.phase === 'connecting' && this.session && this.transportOnline) {
-      mode = 'connecting';
-    }
-    this.bg.set({ mode, peers, progress, activity: this.phase === 'transfer' ? 0.55 : 0.12 });
-  }
+  // ----------------------------------------------------------------- rendering
 
-  head(titleKey, subtitleKey) {
+  head(titleKey, subtitleKey, windowTitleKey = titleKey) {
+    setWindowTitle(t(windowTitleKey));
     return el('div', { class: 'stage-head' },
       el('div', {},
-        el('p', { class: 'eyebrow', text: 'P2PFT / SECURE TRANSFER' }),
         el('h1', { text: t(titleKey) }),
         el('p', { class: 'lead-sm', text: t(subtitleKey) }),
       ),
     );
   }
 
-  screen(...children) {
-    clear(this.root);
-    const section = el('section', { class: 'glass stage' }, ...children);
-    this.root.append(section);
-    return section;
-  }
-
   calloutBox(text, kind = 'info') {
     return el('div', { class: `callout callout-${kind}`, role: kind === 'danger' ? 'alert' : 'status' }, text);
   }
 
-  metaLabel(id) {
-    const key = `meta.${id}`;
-    const value = t(key);
-    return value === key ? t('meta.generic') : value;
+  screen(...children) {
+    clear(this.root);
+    this.root.append(el('div', { class: 'screen' }, ...children));
   }
 
   render() {
     if (this.destroyed) return;
     switch (this.phase) {
+      case 'disclaimer': this.renderDisclaimer(); break;
       case 'idle': this.renderIdle(); break;
       case 'preparing': this.renderPreparing(); break;
-      case 'waiting': this.renderWaiting(); break;
-      case 'pending': this.renderPending(); break;
-      case 'connecting':
-      case 'transfer':
-      case 'paused':
-      case 'complete': this.renderSession(); break;
+      case 'waiting':
+        if (this.hasAcceptedClients()) this.renderSession();
+        else this.renderWaiting();
+        break;
       case 'ended': this.renderTerminal(); break;
       default: this.renderIdle();
     }
     this.updateStatus();
+    this.updateOverallUI();
   }
 
-  renderPreparing() {
-    const children = [this.head('app.titleHost', 'app.subtitleHost')];
-    if (this.notice) children.push(this.calloutBox(t(this.notice.key), 'warn'));
-    children.push(el('div', { class: 'state-card' },
-      el('div', { class: 'spinner', 'aria-hidden': 'true' }),
-      el('h2', { text: t('app.preparingTitle') }),
-      el('p', { class: 'muted', text: t('app.preparingBody') }),
-      el('div', { class: 'actions' },
-        el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.cancel'), onclick: () => this.cancelPreparing() }),
-      ),
-    ));
-    this.screen(...children);
-  }
-
-  renderWaiting() {
-    const children = [this.head('app.titleHost', 'app.subtitleHost')];
-    if (this.notice) children.push(this.calloutBox(t(this.notice.key), 'warn'));
-    const linkInput = el('input', { id: 'link-input', class: 'link-input', type: 'text', readonly: '', value: this.room?.link || '', 'aria-label': t('app.linkTitle') });
-    const copyBtn = el('button', { type: 'button', class: 'btn btn-primary', text: t('app.copyLink'), onclick: () => this.copyLink(linkInput, copyBtn) });
-    children.push(el('div', { class: 'link-panel' },
-      el('div', { class: 'panel-head' },
-        el('div', {}, el('h2', { text: t('app.linkTitle') }), el('p', { class: 'muted', text: t('app.linkHint') })),
-        el('span', { class: 'expiry', 'data-link-expiry': '' }),
-      ),
-      el('div', { class: 'link-row' }, linkInput, copyBtn),
-      el('div', { class: 'actions' },
-        el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.newLink'), onclick: () => this.newLink() }),
-        el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.editFiles'), onclick: () => this.editFiles() }),
-      ),
-    ));
-    const waiting = el('div', { class: 'waiting-line' }, el('span', { class: 'pulse-dot', 'aria-hidden': 'true' }), el('span', { text: t('app.waitingBody') }));
-    children.push(waiting);
-    children.push(...this.renderFileEditor(true));
-    this.screen(...children);
-    this.updateLinkExpiry();
-  }
-
-  renderIdle() {
-    this.screen(
-      this.head('app.titleHost', 'app.subtitleHost'),
-      ...this.renderFileEditor(false),
+  renderWorkspace(...mainChildren) {
+    return el('div', { class: 'host-layout' },
+      el('div', { class: 'host-main' }, ...mainChildren),
+      this.renderClientPanel(),
     );
   }
 
-  renderFileEditor(compact) {
+  renderDisclaimer() {
+    const item = (titleKey, bodyKey) => el('li', { class: 'notice-item' },
+      el('span', { class: 'notice-icon', 'aria-hidden': 'true', text: '!' }),
+      el('div', {}, el('strong', { text: t(titleKey) }), el('p', { text: t(bodyKey) })),
+    );
+    this.screen(
+      this.head('app.disclaimerTitle', 'app.disclaimerSub', 'app.ackTitle'),
+      el('div', { class: 'xp-panel disclaimer-panel' },
+        el('ul', { class: 'notice-list' },
+          item('app.disclaimerFilesTitle', 'app.disclaimerFiles'),
+          item('app.disclaimerIpTitle', 'app.disclaimerIp'),
+          item('app.disclaimerLinkTitle', 'app.disclaimerLink'),
+        ),
+        el('div', { class: 'actions' },
+          el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
+          el('button', { type: 'button', class: 'btn btn-primary', text: t('app.disclaimerContinue'), onclick: () => this.continueFromDisclaimer() }),
+        ),
+        this.pendingDrops.length
+          ? el('p', { class: 'hint', text: t('app.filesQueuedAfterDisclaimer', { count: this.pendingDrops.length }) })
+          : null,
+      ),
+    );
+  }
+
+  renderPreparing() {
+    this.screen(
+      this.head('app.titleHost', 'app.subtitleHost'),
+      this.renderWorkspace(
+        el('div', { class: 'xp-panel state-card' },
+          el('div', { class: 'spinner', 'aria-hidden': 'true' }),
+          el('h2', { text: t('app.preparingTitle') }),
+          el('p', { class: 'muted', text: t('app.preparingBody') }),
+          el('div', { class: 'actions actions-center' },
+            el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.cancel'), onclick: () => this.cancelSharing() }),
+          ),
+        ),
+      ),
+    );
+  }
+
+  renderIdle() {
+    const main = [];
+    if (this.notice) main.push(this.calloutBox(t(this.notice.key), 'warn'));
+    main.push(el('div', { class: 'xp-panel' }, ...this.renderFileEditor()));
+    if (this.notice && this.allReady() && !this.room) {
+      main.push(el('div', { class: 'actions' },
+        el('button', { type: 'button', class: 'btn btn-primary', text: t('app.retryLink'), onclick: () => { void this.createRoom(); } }),
+      ));
+    }
+    this.screen(
+      this.head('app.titleHost', 'app.subtitleHost'),
+      this.renderWorkspace(...main),
+    );
+  }
+
+  renderWaiting() {
+    const main = [this.renderLinkPanel()];
+    main.push(el('div', { class: 'xp-panel' }, ...this.renderFileEditor()));
+    this.screen(
+      this.head('app.titleHost', 'app.subtitleHost'),
+      ...(this.notice ? [this.calloutBox(t(this.notice.key), 'warn')] : []),
+      this.renderWorkspace(...main),
+    );
+  }
+
+  renderSession() {
+    const acceptedNow = this.progressClients();
+    const allComplete = acceptedNow.length > 0 && acceptedNow.every((c) => c.status === 'complete');
+    const allPaused = acceptedNow.length > 0 && acceptedNow.every((c) => c.status === 'paused');
+    const children = allComplete
+      ? [this.head('app.completeHostTitle', 'app.completeHostBody')]
+      : [this.head('app.transferTitle', 'app.transferHostSubtitle')];
+    if (this.notice) children.push(this.calloutBox(t(this.notice.key), 'warn'));
+    if (!this.room?.online) {
+      children.push(this.calloutBox(t('app.roomOffline'), 'warn'));
+    }
+    if (allPaused) {
+      children.push(el('div', { class: 'callout callout-warn' },
+        el('strong', { text: t('app.pausedTitle') }),
+        el('p', { text: t('app.pausedHost') }),
+      ));
+    }
+    children.push(el('div', { class: 'transfer-toolbar' },
+      el('div', { class: 'field-inline' },
+        el('label', { for: 'padding-mode', text: t('app.padModeLabel') }),
+        el('select', {
+          id: 'padding-mode', class: 'select select-small',
+          onchange: (ev) => {
+            const value = ev.target.value;
+            if (!['balanced', 'strong', 'off'].includes(value)) return;
+            this.paddingMode = value;
+            for (const c of this.acceptedClients()) {
+              if (c.session && c.status === 'connecting') c.session.paddingMode = value;
+            }
+          },
+        },
+          el('option', { value: 'balanced', text: t('app.pad.balanced'), selected: this.paddingMode === 'balanced' }),
+          el('option', { value: 'strong', text: t('app.pad.strong'), selected: this.paddingMode === 'strong' }),
+          el('option', { value: 'off', text: t('app.pad.off'), selected: this.paddingMode === 'off' }),
+        ),
+      ),
+    ));
+    children.push(this.renderWorkspace(
+      this.renderLinkPanel(true),
+      el('div', { class: 'xp-panel' },
+        el('h2', { class: 'section-label', text: t('app.filesLockedTitle') }),
+        el('p', { class: 'hint', text: t('app.filesLocked') }),
+        this.renderTransferFiles(),
+      ),
+    ));
+    const canPause = this.acceptedClients().some((c) => c.status === 'transfer' && c.transportOnline);
+    const canResume = this.acceptedClients().some((c) => c.status === 'paused' && c.transportOnline);
+    children.push(el('div', { class: 'actions controls-row' },
+      el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.pauseAll'), disabled: !canPause, onclick: () => this.pauseAll() }),
+      el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.resumeAll'), disabled: !canResume, onclick: () => this.resumeAll() }),
+      el('button', { type: 'button', class: 'btn btn-danger', text: t('app.endTransfer'), onclick: () => this.endSession() }),
+    ));
+    children.push(el('p', { class: 'hint', text: t('app.stayOpen') }));
+    this.screen(...children);
+    this.updateClientProgressUI();
+  }
+
+  renderTerminal() {
+    const term = this.terminal || { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', isError: false };
+    this.screen(
+      this.head(term.titleKey, term.bodyKey),
+      this.renderWorkspace(
+        el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
+          el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '✓' }),
+          el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars || {}) }),
+          el('div', { class: 'actions actions-center' },
+            el('a', { class: 'btn btn-primary', href: '/send', text: t('app.newTransfer') }),
+            el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
+          ),
+        ),
+      ),
+    );
+  }
+
+  renderLinkPanel(compact = false) {
+    const panel = el('div', { class: `xp-panel link-panel${compact ? ' link-panel-compact' : ''}` });
+    panel.append(el('div', { class: 'panel-head' },
+      el('div', {},
+        el('h2', { text: t('app.linkTitle') }),
+        el('p', { class: 'muted', text: t('app.linkHint', { max: this.maxClients }) }),
+      ),
+      el('span', { class: `link-state${this.room?.online ? ' is-online' : ''}`, text: this.room?.online ? t('app.linkActive') : t('status.linkOffline') }),
+    ));
+    if (this.room?.online) {
+      const input = el('input', { id: 'link-input', class: 'link-input', type: 'text', readonly: '', value: this.room.link, 'aria-label': t('app.linkTitle') });
+      const copyBtn = el('button', { type: 'button', class: 'btn btn-primary', text: t('app.copyLink'), onclick: () => this.copyLink(input, copyBtn) });
+      panel.append(el('div', { class: 'link-row' }, input, copyBtn));
+    } else {
+      panel.append(el('div', { class: 'actions' },
+        !this.hasAcceptedClients()
+          ? el('button', { type: 'button', class: 'btn btn-primary', text: t('app.retryLink'), onclick: () => this.retryRoom() })
+          : el('button', { type: 'button', class: 'btn btn-danger', text: t('app.endTransfer'), onclick: () => this.endSession() }),
+      ));
+    }
+    return panel;
+  }
+
+  renderFileEditor() {
     const children = [];
     const input = el('input', { type: 'file', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
     input.addEventListener('change', () => {
       this.addFiles(input.files);
       input.value = '';
     });
-    const chooseBtn = el('button', { type: 'button', class: 'btn btn-primary', text: t('app.chooseFiles') });
-    const dropzone = el('div', {
-      class: `dropzone${compact ? ' dropzone-compact' : ''}`, role: 'button', tabindex: '0',
-      'aria-label': t('app.chooseFiles'),
-    },
-      el('div', { class: 'drop-icon', 'aria-hidden': 'true' }, '⇪'),
+    const chooseBtn = el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.chooseFiles') });
+    const dropzone = el('div', { class: 'dropzone', role: 'button', tabindex: '0', 'aria-label': t('app.chooseFiles') },
+      el('div', { class: 'drop-icon', 'aria-hidden': 'true', text: '↑' }),
       el('div', { class: 'drop-copy' },
-        el('strong', { text: t(compact ? 'app.addFilesHint' : 'app.startTitle') }),
-        !compact ? el('span', { text: t('app.startBody') }) : null,
+        el('strong', { text: t('app.startTitle') }),
+        el('span', { text: t('app.startBody') }),
       ),
       chooseBtn,
       input,
@@ -919,30 +1241,20 @@ export class HostController {
       if (ev.target !== dropzone) return;
       if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); input.click(); }
     });
-    dropzone.addEventListener('dragover', (ev) => { ev.preventDefault(); dropzone.classList.add('is-drag'); });
-    dropzone.addEventListener('dragleave', () => dropzone.classList.remove('is-drag'));
-    dropzone.addEventListener('drop', (ev) => {
-      ev.preventDefault();
-      dropzone.classList.remove('is-drag');
-      this.addFiles(ev.dataTransfer?.files);
-    });
     children.push(dropzone);
-    if (!compact) children.push(el('p', { class: 'hint', text: t('app.dropHint') }));
-
-    const toolbar = el('div', { class: 'file-toolbar' },
-      el('div', { class: 'field-inline' },
-        el('label', { for: 'global-policy', text: t('app.globalPolicy') }),
-        el('select', { id: 'global-policy', class: 'select', onchange: (ev) => { this.globalMode = ev.target.value === 'keep' ? 'keep' : 'strip'; } },
-          el('option', { value: 'strip', text: t('app.policyStrip'), selected: this.globalMode === 'strip' }),
-          el('option', { value: 'keep', text: t('app.policyKeep'), selected: this.globalMode === 'keep' }),
-        ),
-      ),
-      el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.applyAll'), disabled: !this.files.length, onclick: () => this.applyGlobalMode() }),
-    );
-    if (this.allReady() && !this.autoCreate) {
-      toolbar.append(el('button', { type: 'button', class: 'btn btn-small btn-primary', text: t('app.createLink'), onclick: () => { this.autoCreate = true; this.notice = null; this.createRoom(); } }));
+    if (this.files.length) {
+      const pending = this.pendingFiles();
+      const canAcceptSome = pending.some((f) => f.status === 'unack' || f.status === 'ready');
+      if (pending.length) {
+        children.push(el('div', { class: 'file-toolbar' },
+          el('p', { class: 'confirm-hint', text: t('app.confirmShareHint') }),
+          el('button', {
+            type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptAll'),
+            disabled: !canAcceptSome, onclick: () => this.acceptAllFiles(),
+          }),
+        ));
+      }
     }
-    children.push(toolbar);
     children.push(el('h2', { class: 'section-label', text: t('app.metadataTitle') }));
     if (!this.files.length) {
       children.push(el('p', { class: 'empty muted', text: t('app.noFiles') }));
@@ -958,7 +1270,10 @@ export class HostController {
     const result = entry.result;
     const displayName = result?.name || sanitizeFilename(entry.file.name);
     const ext = displayName.includes('.') ? displayName.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
-    const row = el('li', { class: 'file-row', dataset: { fileKey: entry.key } });
+    const pendingShare = entry.status === 'ready' && !entry.shareAccepted;
+    const pendingAck = entry.status === 'unack';
+    const pending = pendingShare || pendingAck;
+    const row = el('li', { class: `file-row${pending ? ' is-pending' : ''}${entry.status === 'error' ? ' is-error' : ''}`, dataset: { fileKey: entry.key } });
     const info = el('div', { class: 'file-info' },
       el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
       el('div', { class: 'file-name-wrap' },
@@ -966,50 +1281,64 @@ export class HostController {
         el('span', { class: 'file-sub', text: formatBytes(entry.file.size, getLocale()) }),
       ),
     );
-    const actions = el('div', { class: 'file-actions' },
-      el('select', {
-        class: 'select select-small', 'aria-label': t('app.metadataTitle'),
-        onchange: (ev) => this.setFileMode(entry, ev.target.value),
-      },
-        el('option', { value: 'strip', text: t('app.policyStrip'), selected: entry.mode === 'strip' }),
-        el('option', { value: 'keep', text: t('app.policyKeep'), selected: entry.mode === 'keep' }),
-        el('option', { value: 'custom', text: t('app.policyCustom'), selected: entry.mode === 'custom' }),
-      ),
-      el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeFile(entry.key) }),
+    const policySelect = (disabled = false) => el('select', {
+      class: 'select select-small', 'aria-label': t('app.metadataTitle'), disabled,
+      onchange: (ev) => this.setFileMode(entry, ev.target.value),
+    },
+      el('option', { value: 'strip', text: t('app.policyStrip'), selected: entry.mode === 'strip' }),
+      el('option', { value: 'keep', text: t('app.policyKeep'), selected: entry.mode === 'keep' }),
+      el('option', { value: 'custom', text: t('app.policyCustom'), selected: entry.mode === 'custom' }),
     );
-    const top = el('div', { class: 'file-top' }, info, actions);
-    row.append(top);
+    let actions;
+    if (entry.status === 'analyzing') {
+      actions = el('div', { class: 'file-actions' },
+        el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.denyFile(entry) }),
+      );
+    } else if (entry.status === 'error') {
+      actions = el('div', { class: 'file-actions' },
+        el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.keepAll'), onclick: () => this.acceptFile(entry) }),
+        el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
+      );
+    } else if (pendingAck) {
+      actions = el('div', { class: 'file-actions' },
+        el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.sendUnchanged'), onclick: () => this.acceptFile(entry) }),
+        el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
+      );
+    } else if (pendingShare) {
+      actions = el('div', { class: 'file-actions' },
+        policySelect(false),
+        el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.accept'), onclick: () => this.acceptFile(entry) }),
+        el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
+      );
+    } else {
+      actions = el('div', { class: 'file-actions' },
+        policySelect(false),
+        el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeFile(entry.key) }),
+      );
+    }
+    row.append(el('div', { class: 'file-top' }, info, actions));
     if (entry.mode === 'custom') {
-      const cats = el('div', { class: 'cat-grid' },
+      row.append(el('div', { class: 'cat-grid' },
         el('span', { class: 'cat-hint', text: t('app.policyCustomHint') }),
         ...CATEGORIES.map((cat) => el('label', { class: 'check' },
           el('input', { type: 'checkbox', checked: Boolean(entry.strip[cat]), onchange: (ev) => this.toggleCategory(entry, cat, ev.target.checked) }),
           el('span', { text: t(`app.cat.${cat}`) }),
         )),
-      );
-      row.append(cats);
+      ));
     }
     if (entry.status === 'analyzing') {
       row.append(el('p', { class: 'file-status muted' }, el('span', { class: 'spinner spinner-small', 'aria-hidden': 'true' }), ` ${t('app.fileAnalyzing')}`));
     } else if (entry.status === 'error') {
-      row.append(el('div', { class: 'callout callout-danger' },
-        el('strong', { text: t('app.fileErrorTitle') }),
-        el('p', { text: errorText(entry.error) }),
-        el('p', { class: 'muted', text: t('app.fileErrorHint') }),
-      ));
-    } else if (entry.status === 'unack') {
-      const why = result?.notes?.includes('tooLarge') ? 'app.fileTooLarge' : 'app.fileUnsupported';
-      const cb = el('input', { type: 'checkbox', checked: Boolean(entry.ack), onchange: (ev) => this.acknowledge(entry, ev.target.checked) });
-      row.append(el('div', { class: 'callout callout-warn' },
-        el('p', { text: t(why) }),
-        el('label', { class: 'check' }, cb, el('span', { text: t('app.fileAckUnsupported') })),
-      ));
+      row.append(el('p', { class: 'file-status error', text: `${t('app.fileErrorTitle')} - ${errorText(entry.error)}` }));
+    } else if (pendingAck) {
+      row.append(el('p', { class: 'file-status pending', text: t('app.fileNotInspected') }));
     } else if (entry.status === 'ready' && result) {
       const unchanged = entry.mode === 'keep' || !result.inspected;
-      row.append(el('p', { class: 'file-status ok', text: unchanged ? t('app.fileKept') : t('app.fileSanitized') }));
-      if (result.entries?.length || !result.inspected || result.notes?.some((n) => ['malformedKept', 'extensionMismatch', 'readFailedKept'].includes(n))) {
+      if (pendingShare) row.append(el('p', { class: 'file-status pending', text: t('app.fileSharePrompt') }));
+      else row.append(el('p', { class: 'file-status ok', text: unchanged ? t('app.fileKept') : t('app.fileSanitized') }));
+      if (result.entries?.length || result.notes?.some((n) => ['malformedKept', 'extensionMismatch', 'readFailedKept'].includes(n))) {
         row.append(this.renderReport(entry, result));
-      } else if (result.inspected) {
+      } else if (result.inspected && !pendingShare) {
         row.append(el('p', { class: 'file-status muted', text: t('app.noFindings') }));
       }
     }
@@ -1038,194 +1367,114 @@ export class HostController {
     return details;
   }
 
-  renderPending() {
-    const children = [this.head('app.titleHost', 'app.subtitleHost')];
-    if (this.notice) children.push(this.calloutBox(t(this.notice.key), 'warn'));
-    const sas = this.sas;
-    const card = el('div', { class: 'verify-card' });
-    if (this.pendingAccepted) {
-      card.append(el('h2', { text: t('app.verifyingTitle') }), el('p', { class: 'muted', text: t('app.verifyingHostBody') }));
-    } else {
-      card.append(el('h2', { text: t('app.requestTitle') }), el('p', { class: 'muted', text: t('app.requestBody') }));
-    }
-    if (sas) card.append(this.sasBlock(sas));
-    if (!this.pendingAccepted) {
-      card.append(el('div', { class: 'actions actions-center' },
-        el('button', { type: 'button', class: 'btn btn-primary', text: t('app.acceptGuest'), onclick: () => this.acceptPending() }),
-        el('button', { type: 'button', class: 'btn btn-danger', text: t('app.reject'), onclick: () => this.rejectPending() }),
-      ));
-    } else {
-      card.append(el('div', { class: 'spinner', 'aria-hidden': 'true' }));
-    }
-    children.push(card);
-    const summary = el('div', { class: 'summary-card' },
-      el('h3', { text: t('app.waitingFiles', { count: this.files.length }) }),
-      el('ul', { class: 'plain-list' }, ...this.files.map((f) => el('li', {},
-        el('span', { class: 'plain-name', text: f.result?.name || sanitizeFilename(f.file.name) }),
-        el('span', { class: 'muted', text: formatBytes(f.result?.size ?? f.file.size, getLocale()) }),
-      ))),
-    );
-    children.push(summary);
-    this.screen(...children);
+  metaLabel(id) {
+    const key = `app.meta.${id}`;
+    const text = t(key);
+    if (text !== key) return text;
+    const rawKey = `meta.${id}`;
+    const raw = t(rawKey);
+    if (raw !== rawKey) return raw;
+    return t('meta.generic');
   }
 
-  sasBlock(sas) {
-    return el('div', { class: 'sas-panel' },
-      el('span', { class: 'sas-label', text: t('app.sasLabel') }),
-      el('div', { class: 'sas-symbols', role: 'img', 'aria-label': t('app.sasLabel'), text: sas.symbols.join(' ') }),
-      el('div', { class: 'sas-digits', text: `${sas.digits.slice(0, 3)} ${sas.digits.slice(3)}` }),
-      el('p', { class: 'sas-hint', text: t('app.sasHint') }),
-    );
-  }
-
-  sasCompact(sas) {
-    if (!sas) return null;
-    return el('div', { class: 'sas-compact' },
-      el('span', { class: 'sas-label', text: t('app.sasShort') }),
-      el('span', { class: 'sas-mini-symbols', 'aria-hidden': 'true', text: sas.symbols.join(' ') }),
-      el('span', { class: 'sas-mini-digits', text: `${sas.digits.slice(0, 3)} ${sas.digits.slice(3)}` }),
-    );
-  }
-
-  renderSession() {
-    const children = [this.head('app.transferTitle', 'app.transferHostSubtitle')];
-    if (this.notice) children.push(this.calloutBox(t(this.notice.key), 'warn'));
-    if (!this.transportOnline) {
-      children.push(this.calloutBox(this.phase === 'paused' ? t('app.directOffline') : t('app.connectionInterrupted'), 'warn'));
-    } else if (this.session && !this.wsOnline) {
-      children.push(this.calloutBox(t('app.signalingInterrupted'), 'info'));
+  renderClientPanel() {
+    const count = this.clients.size;
+    const panel = el('aside', { class: 'client-panel xp-panel', 'aria-label': t('app.clientsTitle') });
+    panel.append(el('div', { class: 'panel-head' },
+      el('h2', { text: t('app.clientsTitle') }),
+      el('span', { class: `count-badge${count >= this.maxClients ? ' is-full' : ''}`, text: t('app.clientsCount', { count, max: this.maxClients }) }),
+    ));
+    if (count >= this.maxClients) panel.append(el('p', { class: 'hint', text: t('app.clientLimit', { max: this.maxClients }) }));
+    if (!count) {
+      panel.append(el('p', { class: 'empty muted', text: t('app.noClients') }));
+      return panel;
     }
-    if (this.phase === 'complete') {
-      children.push(el('div', { class: 'complete-card' },
-        el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: '✓' }),
-        el('h2', { text: t('app.completeHostTitle') }),
-        el('p', { class: 'muted', text: t('app.completeHostBody') }),
-        el('div', { class: 'actions actions-center' },
-          el('a', { class: 'btn btn-primary', href: '/send', text: t('app.newTransfer') }),
-          el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
+    const list = el('ul', { class: 'client-list' });
+    for (const c of this.clients.values()) list.append(this.renderClientRow(c));
+    panel.append(list);
+    return panel;
+  }
+
+  clientStatus(c) {
+    if (!c.accepted) {
+      if (c.status === 'accepting') return t('app.clientConnecting');
+      return t('app.clientWaiting');
+    }
+    if (c.status === 'declined') return t('app.clientDeclined');
+    if (c.status === 'ended') return t('app.clientEnded');
+    if (c.status === 'error') return t('app.clientError');
+    if (c.status === 'complete' && c.peerOnline) return t('app.clientComplete');
+    if (!c.peerOnline) return t('app.clientDisconnected');
+    if (c.status === 'paused') return t('app.clientPaused');
+    if (c.status === 'transfer') return t('app.clientTransferring');
+    if (c.status === 'connecting') return t('app.clientConnecting');
+    if (c.status === 'complete') return t('app.clientComplete');
+    return t('app.clientWaiting');
+  }
+
+  renderClientRow(c) {
+    const offline = c.accepted && (!c.peerOnline || c.status === 'ended' || c.status === 'declined' || c.status === 'error');
+    const pending = !c.accepted;
+    const cls = `client-row${pending ? ' is-pending' : ' is-accepted'}${offline ? ' is-offline' : ''}${c.status === 'complete' && !offline ? ' is-complete' : ''}`;
+    const row = el('li', { class: cls, dataset: { clientRow: c.id } },
+      el('div', { class: 'client-main' },
+        el('span', { class: 'client-avatar', 'aria-hidden': 'true' }),
+        el('div', { class: 'client-copy' },
+          el('div', { class: 'client-title' },
+            el('strong', { text: t('app.clientName', { n: c.n }) }),
+            el('span', { class: `client-status${offline ? ' is-offline' : ''}`, text: this.clientStatus(c) }),
+          ),
+          this.clientSas(c.sas),
+          c.accepted
+            ? el('div', { class: 'client-progress-wrap' },
+              el('span', { class: 'client-progress-text', 'data-client-progress': c.id, text: t('app.clientSynced', this.clientSynced(c)) }),
+              el('progress', { class: 'progress client-progress', 'data-client-bar': c.id, max: '1', step: 'any', value: String(this.clientRatio(c)), 'aria-label': t('app.clientProgressLabel', { n: c.n }) }),
+            )
+            : el('p', { class: 'client-hint', text: t('app.sasHint') }),
         ),
-      ));
-    } else if (this.phase === 'paused') {
-      children.push(el('div', { class: 'callout callout-warn' },
-        el('strong', { text: t('app.pausedTitle') }),
-        el('p', { text: t('app.pausedHost') }),
-      ));
-    } else if (this.phase === 'connecting') {
-      children.push(el('div', { class: 'callout callout-info', text: this.transportOnline ? t('app.waitingManifest') : t('app.connecting') }));
-    }
-    children.push(el('div', { class: 'transfer-toolbar' },
-      this.sasCompact(this.sas),
-      el('div', { class: 'field-inline' },
-        el('label', { for: 'padding-mode', text: t('app.padModeLabel') }),
-        el('select', {
-          id: 'padding-mode', class: 'select select-small', disabled: this.phase !== 'connecting',
-          onchange: (ev) => { if (this.session && this.phase === 'connecting') this.session.paddingMode = ev.target.value; },
-        },
-          el('option', { value: 'balanced', text: t('app.pad.balanced'), selected: this.paddingMode === 'balanced' }),
-          el('option', { value: 'strong', text: t('app.pad.strong'), selected: this.paddingMode === 'strong' }),
-          el('option', { value: 'off', text: t('app.pad.off'), selected: this.paddingMode === 'off' }),
+        el('div', { class: 'client-actions' },
+          pending
+            ? [
+              el('button', {
+                type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptGuest'),
+                disabled: c.status === 'accepting' || !this.room?.online || !this.allReady(),
+                onclick: () => this.acceptClient(c.id),
+              }),
+              el('button', {
+                type: 'button', class: 'btn btn-deny btn-small', text: t('app.reject'),
+                disabled: c.status === 'accepting', onclick: () => this.denyClient(c.id),
+              }),
+            ]
+            : el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeClient(c.id) }),
         ),
       ),
-    ));
-    children.push(el('div', { class: 'progress-panel' },
-      el('div', { class: 'progress-head' },
-        el('span', { id: 'host-progress-file', class: 'progress-file' }),
-        el('span', { id: 'host-progress-text', class: 'progress-text' }),
-      ),
-      el('progress', { id: 'host-progress', class: 'progress', max: '1', step: 'any', value: '0', 'aria-label': t('app.progressLabel') }),
-    ));
+    );
+    return row;
+  }
+
+  clientSas(sas) {
+    return el('div', { class: 'client-code', 'aria-label': t('app.sasShort') },
+      el('span', { class: 'client-symbols', 'aria-hidden': 'true', text: sas.symbols.join(' ') }),
+      el('span', { class: 'client-digits', text: `${sas.digits.slice(0, 3)} ${sas.digits.slice(3)}` }),
+    );
+  }
+
+  renderTransferFiles() {
     const list = el('ul', { class: 'file-list transfer-list' });
     for (const f of this.transferFiles) {
       const ext = f.name.includes('.') ? f.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
-      const fs = this.fileStates.get(f.id);
-      list.append(el('li', { class: `file-row transfer-row${fs?.status === 'complete' ? ' is-complete' : ''}`, dataset: { transferId: f.id } },
+      list.append(el('li', { class: 'file-row transfer-row', dataset: { transferId: f.id } },
         el('div', { class: 'file-info' },
           el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
           el('div', { class: 'file-name-wrap' },
-            el('strong', { class: 'file-name', text: f.name }),
+            el('strong', { class: 'file-name', title: f.name, text: f.name }),
             el('span', { class: 'file-sub', text: formatBytes(f.size, getLocale()) }),
           ),
         ),
-        el('span', { class: `file-state state-${fs?.status || 'queued'}`, 'data-file-state': f.id }),
+        el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
       ));
     }
-    children.push(list);
-    if (this.phase !== 'complete') {
-      const canPause = this.phase === 'transfer' && this.transportOnline;
-      children.push(el('div', { class: 'actions controls-row' },
-        el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.pause'), disabled: !canPause, onclick: () => { if (this.session && this.session.pause()) this.updateStatus(); } }),
-        el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.resume'), disabled: !(this.phase === 'paused' && this.transportOnline), onclick: () => { if (this.session && !this.session.resume()) this.render(); } }),
-        el('button', { type: 'button', class: 'btn btn-danger', text: t('app.endTransfer'), onclick: () => { void this.endTransfer(); } }),
-      ));
-      children.push(el('p', { class: 'hint', text: t('app.stayOpen') }));
-    }
-    this.screen(...children);
-    this.updateProgressUI();
-  }
-
-  fileStateLabel(status) {
-    switch (status) {
-      case 'complete': return t('app.fileVerified');
-      case 'transferring': return t('app.fileTransferring');
-      default: return t('app.fileQueued');
-    }
-  }
-
-  updateProgressUI() {
-    if (!this.session && this.phase !== 'complete') return;
-    const totalSize = this.totalSize();
-    let totalBytes = this.progress.totalBytes || 0;
-    if (this.phase === 'complete') totalBytes = totalSize;
-    // During structural renders before the first progress event, derive from states.
-    if (!totalBytes && this.phase === 'transfer') {
-      totalBytes = 0;
-      for (const f of this.transferFiles) {
-        const fs = this.fileStates.get(f.id);
-        totalBytes += fs?.status === 'complete' ? f.size : fs?.bytes || 0;
-      }
-    }
-    const ratio = totalSize > 0 ? percent(totalBytes, totalSize) : (this.phase === 'complete' ? 1 : 0);
-    const bar = this.root.querySelector('#host-progress');
-    if (bar) bar.value = ratio;
-    const text = this.root.querySelector('#host-progress-text');
-    if (text) text.textContent = t('app.progressTotal', { done: formatBytes(totalBytes, getLocale()), total: formatBytes(totalSize, getLocale()) });
-    const fileLabel = this.root.querySelector('#host-progress-file');
-    if (fileLabel) {
-      const cur = this.transferFiles.find((f) => f.id === this.progress.fileId) || this.transferFiles.find((f) => this.fileStates.get(f.id)?.status !== 'complete');
-      if (this.phase === 'complete') fileLabel.textContent = t('app.completeHostTitle');
-      else if (cur) fileLabel.textContent = this.progress.fileId === cur.id && this.progress.size
-        ? t('app.progressFile', { file: cur.name, done: formatBytes(this.progress.bytes, getLocale()), total: formatBytes(cur.size, getLocale()) })
-        : cur.name;
-      else fileLabel.textContent = '';
-    }
-    for (const f of this.transferFiles) {
-      const fs = this.fileStates.get(f.id);
-      const node = this.root.querySelector(`[data-file-state="${f.id}"]`);
-      if (node) {
-        node.textContent = this.fileStateLabel(fs?.status || 'queued');
-        node.className = `file-state state-${fs?.status || (this.phase === 'complete' ? 'complete' : 'queued')}`;
-      }
-      const row = this.root.querySelector(`[data-transfer-id="${f.id}"]`);
-      if (row) row.classList.toggle('is-complete', fs?.status === 'complete');
-    }
-    if (this.phase === 'transfer' || this.phase === 'complete' || this.phase === 'paused') {
-      this.bg.set({ mode: this.phase === 'paused' ? 'paused' : this.phase === 'complete' ? 'complete' : 'transferring', progress: this.phase === 'complete' ? 1 : ratio, peers: 2 });
-    }
-  }
-
-  renderTerminal() {
-    const term = this.terminal || { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', vars: {}, isError: false };
-    const children = [this.head(term.titleKey, 'app.endedBody')];
-    const card = el('div', { class: `complete-card${term.isError ? ' is-error' : ''}` },
-      el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '■' }),
-      el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars) }),
-      el('div', { class: 'actions actions-center' },
-        el('a', { class: 'btn btn-primary', href: '/send', text: t('app.newTransfer') }),
-        el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
-      ),
-    );
-    children.push(card);
-    this.screen(...children);
+    return list;
   }
 
   copyLink(input, button) {
@@ -1248,4 +1497,8 @@ export class HostController {
       done(ok);
     }
   }
+}
+
+function nowMs() {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
 }

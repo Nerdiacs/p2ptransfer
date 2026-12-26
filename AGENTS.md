@@ -1,12 +1,12 @@
-# AGENTS.md — read first
+# AGENTS.md - read first
 
-P2PFT is a zero-knowledge browser P2P file transfer. The Go relay only routes signaling; files never leave the two browsers except over an E2EE WebRTC DataChannel.
+P2PTransfer (internally P2PFT) is a zero-knowledge browser P2P file transfer. The Go relay only routes signaling; files never leave the two browsers except over an E2EE WebRTC DataChannel.
 
 ## Mandatory reading
-- `SECURITY.md` — non-negotiable controls (SEC-01…SEC-18). Follow it for every change.
-- `docs/threat-model.md` — trust boundaries, residual risks, honest limits.
-- `docs/protocol.md` — normative wire/crypto protocol; update on any protocol change.
-- `docs/metadata-stripping.md` — metadata allowlists/categories/failure modes.
+- `SECURITY.md` - non-negotiable controls (SEC-01…SEC-18). Follow it for every change.
+- `docs/threat-model.md` - trust boundaries, residual risks, honest limits.
+- `docs/protocol.md` - normative wire/crypto protocol; update on any protocol change.
+- `docs/metadata-stripping.md` - metadata allowlists/categories/failure modes.
 - Folder-level `AGENTS.md` for every source area you touch.
 
 ## Hard rules
@@ -17,7 +17,8 @@ P2PFT is a zero-knowledge browser P2P file transfer. The Go relay only routes si
 5. Use single sources of truth: `config.Config`/env loader, `docs/protocol.md` + constants in `web/src/core/*`, `web/src/strip/report.js` categories, `web/src/i18n/{en,de}.js`, `web/src/app.css` tokens, `web/tests/fixtures.mjs`, `web/tests/vectors/*`.
 6. Update the touched feature folder's `AGENTS.md` (and add one for any new source folder) in the same change. `make check-docs` checks presence.
 7. `web/dist/` is generated but checked in so Go builds without Node. Rebuild via Docker (`make build`) or `cd tools/minify && go run . -web ../../web -out ../../web/dist`; never hand-edit `web/dist/`.
-8. No test hooks in production bundles. Browser tests inject helpers via Playwright `addInitScript`/`routeWebSocket`.
+8. Use only the normal ASCII hyphen-minus `-` in copy, docs, comments, tests and commit messages. Never use em dashes, en dashes or other long dash variants; see `docs/copy-style.md`. The product name is `P2PTransfer` (keep `P2PFT_*` env vars and `p2pft.lang` unchanged).
+9. No test hooks in production bundles. Browser tests inject helpers via Playwright `addInitScript`/`routeWebSocket`.
 
 ## Commands
 - `make` = help + Docker production build; `make help`; `make run`; `make test`; `make e2e`; `make check`; `make check-docs`.

@@ -1,4 +1,4 @@
-Dies ist eine selbst betriebene Demo-Instanz von P2PFT.
+Dies ist eine selbst betriebene Demo-Instanz von P2PTransfer.
 
 Die Vermittlung verarbeitet Verbindungsmetadaten (IP-Adresse, Raumkennung, öffentliches Schlüsselmaterial, WebRTC-Signalisierung) nur im Arbeitsspeicher für die Dauer einer Sitzung. Dateien, Dateinamen und Verschlüsselungsschlüssel werden nicht gespeichert.
 

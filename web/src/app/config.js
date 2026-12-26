@@ -9,9 +9,10 @@ export async function loadConfig() {
   if (!raw || typeof raw !== 'object') throw new Error('config_invalid');
   const iceServers = Array.isArray(raw.iceServers) ? raw.iceServers.filter((s) => s && (typeof s.urls === 'string' || Array.isArray(s.urls))) : [];
   const legal = { privacy: Boolean(raw.legal?.privacy), imprint: Boolean(raw.legal?.imprint) };
+  const maxClients = Number.isInteger(raw.maxClients) && raw.maxClients > 0 && raw.maxClients <= 20 ? raw.maxClients : 20;
   cached = Object.freeze({
     iceServers,
-    roomTtl: Number.isFinite(raw.roomTtl) ? raw.roomTtl : 600,
+    maxClients,
     pendingTtl: Number.isFinite(raw.pendingTtl) ? raw.pendingTtl : 120,
     sessionTtl: Number.isFinite(raw.sessionTtl) ? raw.sessionTtl : 43200,
     legal,

@@ -13,19 +13,19 @@ This document is normative for security reviews. `SECURITY.md` lists the concret
 
 | Component | Trust | Can observe | Cannot observe (if honest) |
 |---|---|---|---|
-| Host browser | Trusted endpoint | Files, keys, guest IP (P2P), all local state | — |
-| Guest browser | Trusted endpoint | Received files after auth, keys, host IP (P2P) | — |
+| Host browser | Trusted endpoint | Files, keys, guest IP (P2P), all local state | - |
+| Guest browser | Trusted endpoint | Received files after auth, keys, host IP (P2P) | - |
 | Go relay | **Untrusted for content** | IPs, room ID, guest public key, SDP/ICE, timing, sizes of control frames, ticket, connection presence | Host public key (URL fragment), shared secret, verification code, manifest, filenames, file bytes, hashes, decryption keys |
 | STUN server | Untrusted | Requester public IP/port and timing | File content/keys |
 | TURN server (optional) | Untrusted, sees traffic volume | IPs, timing, encrypted DTLS/app-layer frames (all data records are fixed size; padding/noise encrypted) | Plaintext, manifest, keys |
 | Network observer | Untrusted | Encrypted WebSocket and WebRTC traffic, traffic volumes/timing | Payload content; exact size is obscured within padding bounds |
-| Malicious link holder / pending guest | Untrusted until verified | The link (room ID + host public key) and their own keys; must be accepted by host | Files until accepted and authenticated |
-| Malicious accepted peer (guest) | Trusted to receive the manifest/files the host chose to send | Data host sends | Other sessions; cannot send data frames to host |
+| Malicious link holder / pending client | Untrusted until verified | The link (room ID + host public key) and their own keys; must be accepted by host | Files until accepted and authenticated; other clients' identities or sessions |
+| Malicious accepted client | Trusted to receive the manifest/files the host chose to send | Data host sends to that client | Other clients' sessions/keys; cannot send data frames to host |
 | Malicious signaling peer/server | Untrusted | Signaling channel; can drop, delay, replace, or replay signaling frames | E2EE content; substitution changes SAS and fails auth |
 
 ### Critical caveat: the server serves the JavaScript
 
-End-to-end encryption runs in code delivered by the web origin. An attacker who can persistently modify the served HTML/JS (compromised server, CDN, DNS/TLS compromise, malicious operator) can steal files or keys before encryption. The architecture limits this with a small embedded codebase, no third-party scripts/fonts/CDNs, strict CSP/Trusted Types, reproducible builds, and no upload endpoint—but a browser application cannot cryptographically protect users from a malicious code publisher. High-assurance users should build from source and serve the audited static bundle themselves, or use a separately distributed native client. This is out of scope for the code-level controls and MUST be stated in operator documentation.
+End-to-end encryption runs in code delivered by the web origin. An attacker who can persistently modify the served HTML/JS (compromised server, CDN, DNS/TLS compromise, malicious operator) can steal files or keys before encryption. The architecture limits this with a small embedded codebase, no third-party scripts/fonts/CDNs, strict CSP/Trusted Types, reproducible builds, and no upload endpoint-but a browser application cannot cryptographically protect users from a malicious code publisher. High-assurance users should build from source and serve the audited static bundle themselves, or use a separately distributed native client. This is out of scope for the code-level controls and MUST be stated in operator documentation.
 
 ## Threats and mitigations
 
@@ -47,11 +47,12 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 - Padding mode adds a random percentage per attempt so repeated sends of the same file differ in wire size. Exact size is not revealed; however total volume is bounded by the extra cap and timing/throughput can still leak coarse information. Constant-rate shaping and cover traffic are out of scope.
 - Filename lengths and file counts are hidden within encrypted control-frame buckets only up to bucket granularity (256/1024/4096/16384/65536 bytes). The bucket is visible to a network observer. Number of data records over time reveals approximate total volume and duration.
 
-### T4. Unauthorized guest / link leakage
+### T4. Unauthorized client / link leakage
 - 128-bit room IDs limit guessing; uniform `unavailable` avoids room enumeration.
-- One pending guest per room; host acceptance is required; room is sealed on accept.
-- Reject / pending timeout / guest leaving / link expiry destroys the room and host key; host generates a fresh key and link. A rejected key is never reused.
-- A bearer link can be used by whoever obtains it first. The host's out-of-band SAS comparison detects a wrong guest; the host MUST reject on mismatch. If the link itself is replaced in transit by an attacker who also controls the host-equivalent endpoint, no protocol can distinguish that without an authenticated out-of-band identity; SAS comparison with the intended human is the mitigation.
+- Each join creates one pending client slot; the host approves every client separately. A room allows at most 20 pending+accepted slots, and a full room rejects joins with `room_full`.
+- Reject, pending timeout, or pending client disconnect frees only that pending slot; the link remains usable while the host socket stays attached. Accepted slots can be removed individually and a removed ticket is invalid immediately.
+- Each accepted client has its own ephemeral key and transcript, so its SAS, authentication tokens, transport keys and data keys are independent from every other client. Reusing the host room identity across clients does not share symmetric keys.
+- A bearer link can be used by whoever obtains it. The host compares a distinct SAS for each client and MUST deny on mismatch. If the link itself is replaced in transit by an attacker who also controls the host-equivalent endpoint, no protocol can distinguish that without an authenticated out-of-band identity; out-of-band SAS comparison with the intended human is the mitigation.
 
 ### T5. Malicious or buggy peer sends arbitrary data
 - **Guest→host:** guest may send only encrypted control frames after auth; binary data frames from guest are a protocol error. Control messages have strict schemas, state checks, and numeric bounds; host validates manifests it created, ACK ranges, file/epoch IDs, and resume state (bytes ≤ size, verified ⇒ full size).
@@ -68,8 +69,10 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 - JavaScript cannot guarantee memory wiping after GC or protect against a compromised browser/OS; keys are dropped by reference and are non-extractable.
 
 ### T7. Signaling abuse and resource exhaustion
-- Origin allowlist (exact configured origins or same Host); WebSocket read limit 70 KiB; strict JSON with no unknown fields; per-IP token buckets for room creation and join; global room/connection caps; one room/role binding per connection; bounded outbound queues (slow clients disconnected); 25 s pings; bounded room/pending/session TTLs; unbound connections expire after 20 s; signals only relayed within a sealed session and ≤64 KiB.
-- Tickets are HMAC-SHA256 signed, role-bound, expire with the session, and only authorize signaling routing. Malformed/expired/tampered tickets close the socket with `invalid_ticket`.
+- Origin allowlist (exact configured origins or same Host); WebSocket read limit 70 KiB; strict JSON with no unknown fields; per-IP token buckets for room creation and join; global room/connection caps; one room/role binding per connection; bounded outbound queues (slow clients disconnected); 25 s pings; pending-client TTL; unbound connections expire after 20 s; signals only relayed within an accepted client session and ≤64 KiB.
+- A room accepts at most 20 pending+accepted slots so a shared link cannot allocate unbounded clients; pending requests time out and host-removed slots free capacity.
+- Guest tickets are HMAC-SHA256 signed, guest-bound, lifetime-bounded by `SESSION_TTL`, and only authorize signaling resume for an accepted slot while the host room is live. Malformed/expired/tampered/removed tickets close the socket with `invalid_ticket`.
+- Host room state has no time expiry: it is deleted on explicit host close, host WebSocket disconnect, or process shutdown. Room/session/slot maps are bounded by `MaxRooms`, `MaxConnections` and the per-room slot cap.
 - No message is logged with identifiers or payload. Rate limits per IP require trusting `X-Forwarded-For` only when explicitly configured (`P2PFT_TRUST_PROXY=true`); misconfiguration can let clients spoof IPs, so the default ignores that header.
 - The relay does not queue signals. A peer that is offline causes `peer_offline`; clients regenerate offers when presence returns.
 
@@ -87,10 +90,11 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 ## Non-goals / residual risks
 
 - **No network anonymity.** P2P reveals IPs to the peer, relay, STUN, and optional TURN. **Tor is not supported:** Tor Browser cannot tunnel WebRTC UDP through Tor; enabling WebRTC can leak the real IP. A future Tor-safe mode would need an E2E-encrypted relay over WebSocket through an onion service (not P2P), with relay-visible traffic analysis.
-- **No post-quantum confidentiality.** X25519/ML-KEM hybrids are not available in interoperable Web Crypto without extra JS libraries; P-256 ephemeral keys protect current sessions only. One-time links and forward secrecy limit long-term exposure, but harvest-now/decrypt-later is not addressed.
-- **Page reload loses the session and resume capability.** Both tabs must stay open; resume is in-memory only.
+- **No post-quantum confidentiality.** X25519/ML-KEM hybrids are not available in interoperable Web Crypto without extra JS libraries; P-256 ephemeral keys protect current sessions only. Persistent host-session links and forward secrecy limit exposure, but harvest-now/decrypt-later is not addressed.
+- **Page reload loses the session and resume capability.** Both tabs must stay open; resume is in-memory only. Reloading the host closes the room and every client session.
 - **Large files depend on browser memory and Blob storage.** The receiver assembles verified files as Blob parts; very large files may exhaust browser storage/memory. Tabs can be throttled/suspended in background; keep them visible.
 - **No multi-file archive or folder support;** files are sequential top-level downloads. Multiple downloads may prompt the browser.
+- **Multiple clients share one link while the host is active.** Up to 20 clients can receive files concurrently; the host must approve each one and sees each client's IP through its P2P connection. Clients do not learn other clients' identities from the relay, but each client downloads a full independent encrypted copy. Closing the host page ends the link and all sessions.
 - **Compromised endpoints, browser 0-days, malicious extensions, and a malicious code publisher** are out of scope cryptographically.
 - **The relay can deny service, correlate connections, and observe signaling metadata.** It cannot read content if endpoints and served code are honest.
 - **ICE/TURN availability:** without a configured STUN/TURN service, only LAN/localhost candidates may connect. Operators choosing third-party STUN/TURN reveal user IPs to those parties.

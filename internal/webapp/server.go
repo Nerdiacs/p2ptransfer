@@ -26,13 +26,13 @@ const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 's
 
 // Server is the HTTP application. All static content is immutable and embedded.
 type Server struct {
-	cfg       config.Config
-	hub       *signaling.Hub
-	landing   []byte
-	app       []byte
-	cssPath   string
-	assets    map[string]asset
-	legal     map[string]map[string]string // page -> lang -> text
+	cfg     config.Config
+	hub     *signaling.Hub
+	landing []byte
+	app     []byte
+	cssPath string
+	assets  map[string]asset
+	legal   map[string]map[string]string // page -> lang -> text
 }
 
 type asset struct {
@@ -174,13 +174,13 @@ func (s *Server) apiConfigBytes() ([]byte, error) {
 	}
 	api := struct {
 		ICEServers []config.ICEServer `json:"iceServers"`
-		RoomTTL    int64              `json:"roomTtl"`
+		MaxClients int                `json:"maxClients"`
 		PendingTTL int64              `json:"pendingTtl"`
 		SessionTTL int64              `json:"sessionTtl"`
 		Legal      apiLegalFlags      `json:"legal"`
 	}{
 		ICEServers: ice,
-		RoomTTL:    int64(s.cfg.RoomTTL.Seconds()),
+		MaxClients: config.MaxClientsPerRoom,
 		PendingTTL: int64(s.cfg.PendingTTL.Seconds()),
 		SessionTTL: int64(s.cfg.SessionTTL.Seconds()),
 		Legal: apiLegalFlags{
@@ -316,12 +316,12 @@ var legalTemplate = template.Must(template.New("legal-page").Parse(`<!doctype ht
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>{{.Title}} · P2PFT</title>
+<title>{{.Title}} · P2PTransfer</title>
 <link rel="stylesheet" href="{{.CSS}}">
 </head>
 <body class="page-legal">
 <canvas id="bg" aria-hidden="true"></canvas>
-<main class="legal glass">
+<main class="legal xp-window">
 <p><a class="back-link" href="/?lang={{.Lang}}">← {{.Back}}</a></p>
 <h1>{{.Title}}</h1>
 <div class="legal-text">{{.Body}}</div>

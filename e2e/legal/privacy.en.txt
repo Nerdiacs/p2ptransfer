@@ -1,4 +1,4 @@
-This is a self-hosted demo instance of P2PFT.
+This is a self-hosted demo instance of P2PTransfer.
 
 The relay processes connection metadata (IP address, room identifier, public signing material, WebRTC signaling) in memory for the duration of a session. It does not store files, file names, or encryption keys.
 

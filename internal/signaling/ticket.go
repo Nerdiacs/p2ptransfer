@@ -10,8 +10,9 @@ import (
 	"time"
 )
 
-// ticketPayload is signed by the server and only authorizes signaling for an
-// already-sealed session. It never authorizes access to file data.
+// ticketPayload is signed by the server and only authorizes guest signaling
+// resume for an accepted client slot while its host room stays live. It never
+// authorizes access to file data and cannot recreate deleted room state.
 type ticketPayload struct {
 	SID  string `json:"sid"`
 	Role string `json:"role"`
@@ -56,7 +57,7 @@ func verifyTicket(secret []byte, raw string, now time.Time) (ticketPayload, erro
 	if err := dec.Decode(&p); err != nil || dec.More() {
 		return ticketPayload{}, errors.New("invalid ticket")
 	}
-	if (p.Role != "h" && p.Role != "g") || !validID(p.SID) || p.Exp <= now.Unix() {
+	if p.Role != "g" || !validID(p.SID) || p.Exp <= now.Unix() {
 		return ticketPayload{}, errors.New("invalid ticket")
 	}
 	p.SID = strings.Clone(p.SID)

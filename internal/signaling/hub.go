@@ -1,5 +1,5 @@
 // Package signaling implements the blind rendezvous relay. It routes small
-// signaling messages between two browsers and never sees file data.
+// signaling messages between one host and up to 20 guests and never sees file data.
 package signaling
 
 import (
@@ -26,29 +26,31 @@ const (
 	maxSignalBytes  = 64 * 1024
 	unboundLifetime = 20 * time.Second
 	cleanupInterval = 200 * time.Millisecond
-)
-
-type roomState uint8
-
-const (
-	roomWaiting roomState = iota
-	roomPending
+	protocolVersion = 2
 )
 
 type room struct {
+	id      string
+	host    *client
+	clients map[string]*roomClient
+}
+
+// roomClient is one pending or accepted guest slot in a host room. Accepted
+// slots survive guest signaling disconnects so the guest can resume and the
+// host can keep showing it as disconnected.
+type roomClient struct {
 	id           string
-	host         *client
+	room         *room
 	guest        *client
-	state        roomState
-	expiresAt    time.Time
+	accepted     bool
 	pendingSince time.Time
+	sess         *session
 }
 
 type session struct {
-	id        string
-	host      *client
-	guest     *client
-	expiresAt time.Time
+	id   string
+	room *room
+	rc   *roomClient
 }
 
 // Hub owns all in-memory rooms, sessions, and connections. No data is persisted.
@@ -124,34 +126,20 @@ func (h *Hub) cleanup(now time.Time) {
 	defer h.mu.Unlock()
 
 	for c := range h.clients {
-		if c.role == "" && c.room == nil && c.sess == nil && now.Sub(c.createdAt) > unboundLifetime {
+		if c.role == "" && c.room == nil && now.Sub(c.createdAt) > unboundLifetime {
 			c.closeImmediate(websocket.StatusPolicyViolation, "unbound")
 		}
 	}
 	for _, r := range h.rooms {
-		if r.state == roomWaiting {
-			if !now.Before(r.expiresAt) {
-				h.closeWaitingRoomLocked(r, "expired")
+		for _, rc := range r.clients {
+			if rc.accepted || now.Before(rc.pendingSince.Add(h.cfg.PendingTTL)) {
+				continue
 			}
-			continue
-		}
-		pendingDeadline := r.pendingSince.Add(h.cfg.PendingTTL)
-		if r.expiresAt.Before(pendingDeadline) {
-			pendingDeadline = r.expiresAt
-		}
-		if !now.Before(pendingDeadline) {
-			reason := "pending_timeout"
-			if !now.Before(r.expiresAt) {
-				reason = "expired"
+			id := rc.id
+			h.removeClientLocked(rc, "pending_timeout")
+			if r.host != nil {
+				r.host.send(serverMsg{Type: "request_closed", Client: id, Reason: "pending_timeout"})
 			}
-			h.endRoomLocked(r, reason, reason, true, true)
-		}
-	}
-	for _, s := range h.sessions {
-		if !now.Before(s.expiresAt) {
-			host, guest := s.host, s.guest
-			delete(h.sessions, s.id)
-			h.closeSessionClientsLocked(s, host, guest, "expired")
 		}
 	}
 	h.createLimiter.cleanup(now)
@@ -236,55 +224,38 @@ func (h *Hub) disconnect(c *client) {
 	defer h.mu.Unlock()
 	delete(h.clients, c)
 
-	if r := c.room; r != nil {
+	if c.role == "h" && c.room != nil {
+		r := c.room
 		c.room = nil
-		if r.host == c {
-			if h.rooms[r.id] == r {
-				delete(h.rooms, r.id)
+		h.closeRoomLocked(r, "host_left")
+	} else if c.rc != nil {
+		rc := c.rc
+		r := rc.room
+		c.rc = nil
+		c.room = nil
+		if rc.guest == c {
+			rc.guest = nil
+		}
+		if !rc.accepted {
+			if r != nil && r.clients[rc.id] == rc {
+				delete(r.clients, rc.id)
+				if r.host != nil {
+					r.host.send(serverMsg{Type: "request_closed", Client: rc.id, Reason: "guest_left"})
+				}
 			}
-			if g := r.guest; g != nil {
-				r.guest = nil
-				g.room = nil
-				h.finishLocked(g, "closed", "host_left")
-			}
-			r.host = nil
-		} else if r.guest == c {
-			if h.rooms[r.id] == r {
-				delete(h.rooms, r.id)
-			}
-			if host := r.host; host != nil {
-				r.host = nil
-				host.room = nil
-				h.finishLocked(host, "closed", "guest_left")
-			}
-			r.guest = nil
+		} else if r != nil && r.host != nil {
+			r.host.send(serverMsg{Type: "peer_offline", Client: rc.id})
 		}
 	}
-
-	if s := c.sess; s != nil {
-		c.sess = nil
-		if s.host == c {
-			s.host = nil
-		} else if s.guest == c {
-			s.guest = nil
-		}
-		peer := s.host
-		if peer == nil {
-			peer = s.guest
-		}
-		if peer != nil {
-			peer.send(serverMsg{Type: "peer_offline"})
-		}
-		if s.host == nil && s.guest == nil && h.sessions[s.id] == s {
-			delete(h.sessions, s.id)
-		}
-	}
+	c.room = nil
+	c.rc = nil
 }
 
 type inboundMsg struct {
 	Type   string `json:"type"`
 	V      int    `json:"v,omitempty"`
 	Room   string `json:"room,omitempty"`
+	Client string `json:"client,omitempty"`
 	Pub    string `json:"pub,omitempty"`
 	Data   string `json:"data,omitempty"`
 	Ticket string `json:"ticket,omitempty"`
@@ -294,6 +265,7 @@ type inboundMsg struct {
 type serverMsg struct {
 	Type       string `json:"type"`
 	Room       string `json:"room,omitempty"`
+	Client     string `json:"client,omitempty"`
 	Pub        string `json:"pub,omitempty"`
 	Session    string `json:"session,omitempty"`
 	Ticket     string `json:"ticket,omitempty"`
@@ -336,7 +308,7 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 	if c.role == "" {
 		switch m.Type {
 		case "create":
-			if m.V != 1 {
+			if m.V != protocolVersion {
 				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
 			}
 			if !h.createLimiter.allow(c.ip, now) {
@@ -354,15 +326,15 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 					return h.reject(c, "internal", websocket.StatusInternalError)
 				}
 			}
-			r := &room{id: id, host: c, state: roomWaiting, expiresAt: now.Add(h.cfg.RoomTTL)}
+			r := &room{id: id, host: c, clients: make(map[string]*roomClient)}
 			h.rooms[id] = r
 			c.role = "h"
 			c.room = r
-			c.send(serverMsg{Type: "created", Room: id, ExpiresIn: secondsUntil(r.expiresAt, now)})
+			c.send(serverMsg{Type: "created", Room: id})
 			return true
 
 		case "join":
-			if m.V != 1 {
+			if m.V != protocolVersion {
 				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
 			}
 			if !h.joinLimiter.allow(c.ip, now) {
@@ -372,17 +344,29 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 				return h.reject(c, "unavailable", websocket.StatusNormalClosure)
 			}
 			r := h.rooms[m.Room]
-			if r == nil || r.state != roomWaiting || r.host == nil || r.guest != nil || !now.Before(r.expiresAt) {
+			if r == nil || r.host == nil {
 				// Uniform response avoids room-state enumeration.
 				return h.reject(c, "unavailable", websocket.StatusNormalClosure)
 			}
+			if len(r.clients) >= config.MaxClientsPerRoom {
+				return h.reject(c, "room_full", websocket.StatusTryAgainLater)
+			}
+			id, err := randomID()
+			if err != nil {
+				return h.reject(c, "internal", websocket.StatusInternalError)
+			}
+			for r.clients[id] != nil {
+				if id, err = randomID(); err != nil {
+					return h.reject(c, "internal", websocket.StatusInternalError)
+				}
+			}
+			rc := &roomClient{id: id, room: r, guest: c, pendingSince: now}
+			r.clients[id] = rc
 			c.role = "g"
 			c.room = r
-			r.guest = c
-			r.state = roomPending
-			r.pendingSince = now
+			c.rc = rc
 			c.send(serverMsg{Type: "waiting"})
-			r.host.send(serverMsg{Type: "request", Pub: m.Pub})
+			r.host.send(serverMsg{Type: "request", Client: id, Pub: m.Pub})
 			return true
 
 		case "resume":
@@ -392,88 +376,119 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 		}
 	}
 
-	switch m.Type {
-	case "decision":
-		if c.role != "h" || c.room == nil || c.room.host != c || c.room.state != roomPending || m.Accept == nil {
-			return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
-		}
+	if c.role == "h" {
 		r := c.room
-		if *m.Accept {
-			return h.acceptRoomLocked(r, now)
-		}
-		h.endRoomLocked(r, "rejected", "rejected", true, true)
-		return true
-
-	case "signal":
-		if c.sess == nil || m.Data == "" || len(m.Data) > maxSignalBytes {
+		if r == nil || r.host != c {
 			return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
 		}
-		s := c.sess
-		var peer *client
-		if s.host == c {
-			peer = s.guest
-		} else if s.guest == c {
-			peer = s.host
-		} else {
-			return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
-		}
-		if peer == nil {
-			c.send(serverMsg{Type: "error", Code: "peer_offline"})
+		switch m.Type {
+		case "decision":
+			if !validID(m.Client) || m.Accept == nil {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			rc := r.clients[m.Client]
+			if rc == nil || rc.accepted || rc.guest == nil {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			if *m.Accept {
+				return h.acceptClientLocked(r, rc, now)
+			}
+			id := rc.id
+			h.removeClientLocked(rc, "rejected")
+			c.send(serverMsg{Type: "request_closed", Client: id, Reason: "rejected"})
 			return true
-		}
-		peer.send(serverMsg{Type: "signal", Data: m.Data})
-		return true
 
-	default:
-		return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+		case "remove":
+			if !validID(m.Client) {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			rc := r.clients[m.Client]
+			if rc == nil {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			h.removeClientLocked(rc, "removed")
+			return true
+
+		case "close":
+			if m.Client != "" || m.Data != "" || m.Ticket != "" || m.Pub != "" {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			h.closeRoomLocked(r, "host_left")
+			h.finishLocked(c, "closed", "closed")
+			return false
+
+		case "signal":
+			if !validID(m.Client) || m.Data == "" || len(m.Data) > maxSignalBytes {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			rc := r.clients[m.Client]
+			if rc == nil || !rc.accepted || rc.sess == nil {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			if rc.guest == nil {
+				c.send(serverMsg{Type: "error", Code: "peer_offline", Client: rc.id})
+				return true
+			}
+			rc.guest.send(serverMsg{Type: "signal", Data: m.Data})
+			return true
+		default:
+			return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+		}
 	}
+
+	if c.role == "g" {
+		rc := c.rc
+		if rc == nil || rc.room == nil || rc.guest != c {
+			return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+		}
+		switch m.Type {
+		case "signal":
+			if m.Data == "" || len(m.Data) > maxSignalBytes {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			host := rc.room.host
+			if host == nil || !rc.accepted || rc.sess == nil {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			host.send(serverMsg{Type: "signal", Client: rc.id, Data: m.Data})
+			return true
+		default:
+			return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+		}
+	}
+
+	return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
 }
 
 func (h *Hub) handleResumeLocked(c *client, raw string, now time.Time) bool {
 	p, err := verifyTicket(h.secret, raw, now)
-	if err != nil {
+	if err != nil || p.Role != "g" {
 		return h.reject(c, "invalid_ticket", websocket.StatusPolicyViolation)
 	}
 	s := h.sessions[p.SID]
-	if s == nil {
-		// Tickets are stateless: recreate routing state after a relay restart.
-		s = &session{id: p.SID, expiresAt: time.Unix(p.Exp, 0)}
-		h.sessions[p.SID] = s
-	}
-	if !now.Before(s.expiresAt) {
-		delete(h.sessions, p.SID)
+	if s == nil || s.rc == nil || s.room == nil || !s.rc.accepted || h.rooms[s.room.id] != s.room || s.room.host == nil {
+		// Tickets never recreate state. The host's live room is authoritative.
 		return h.reject(c, "invalid_ticket", websocket.StatusPolicyViolation)
 	}
-
-	var old *client
-	if p.Role == "h" {
-		old = s.host
-		s.host = c
-	} else {
-		old = s.guest
-		s.guest = c
-	}
+	rc := s.rc
+	old := rc.guest
 	if old != nil && old != c {
-		old.sess = nil
+		old.rc = nil
+		old.room = nil
 		old.role = ""
 		old.closeImmediate(websocket.StatusPolicyViolation, "replaced")
 	}
-	c.role = p.Role
-	c.sess = s
-
-	peer := s.guest
-	if p.Role == "g" {
-		peer = s.host
-	}
-	c.send(serverMsg{Type: "resumed", Session: s.id, PeerOnline: peer != nil, ExpiresIn: secondsUntil(s.expiresAt, now)})
-	if peer != nil && peer != c {
-		peer.send(serverMsg{Type: "peer_online"})
-	}
+	c.role = "g"
+	c.room = s.room
+	c.rc = rc
+	rc.guest = c
+	c.send(serverMsg{Type: "resumed", Session: s.id, PeerOnline: true, ExpiresIn: secondsUntil(time.Unix(p.Exp, 0), now)})
+	s.room.host.send(serverMsg{Type: "peer_online", Client: rc.id})
 	return true
 }
 
-func (h *Hub) acceptRoomLocked(r *room, now time.Time) bool {
-	host, guest := r.host, r.guest
+func (h *Hub) acceptClientLocked(r *room, rc *roomClient, now time.Time) bool {
+	host, guest := r.host, rc.guest
 	if host == nil || guest == nil {
 		return h.reject(host, "bad_message", websocket.StatusPolicyViolation)
 	}
@@ -486,83 +501,88 @@ func (h *Hub) acceptRoomLocked(r *room, now time.Time) bool {
 			return h.reject(host, "internal", websocket.StatusInternalError)
 		}
 	}
-	// Session and ticket expiries use whole Unix seconds. Round up so a short
-	// TTL never creates an already-expired ticket at issuance.
+	// Ticket expiries use whole Unix seconds. Round up so a short TTL never
+	// creates an already-expired ticket at issuance.
 	expUnix := now.Add(h.cfg.SessionTTL).Unix()
 	if now.Add(h.cfg.SessionTTL).UnixNano()%int64(time.Second) != 0 {
 		expUnix++
 	}
 	exp := time.Unix(expUnix, 0)
-	hostTicket, err := issueTicket(h.secret, sid, "h", exp)
-	if err != nil {
-		return h.reject(host, "internal", websocket.StatusInternalError)
-	}
 	guestTicket, err := issueTicket(h.secret, sid, "g", exp)
 	if err != nil {
 		return h.reject(host, "internal", websocket.StatusInternalError)
 	}
-
-	delete(h.rooms, r.id)
-	r.host, r.guest = nil, nil
-	host.room, guest.room = nil, nil
-	s := &session{id: sid, host: host, guest: guest, expiresAt: exp}
+	s := &session{id: sid, room: r, rc: rc}
 	h.sessions[sid] = s
-	host.sess, guest.sess = s, s
-	host.role, guest.role = "h", "g"
-
-	ttl := secondsUntil(exp, now)
-	host.send(serverMsg{Type: "accepted", Session: sid, Ticket: hostTicket, ExpiresIn: ttl})
-	guest.send(serverMsg{Type: "accepted", Session: sid, Ticket: guestTicket, ExpiresIn: ttl})
+	rc.sess = s
+	rc.accepted = true
+	rc.pendingSince = time.Time{}
+	host.send(serverMsg{Type: "accepted", Client: rc.id})
+	guest.send(serverMsg{Type: "accepted", Session: sid, Ticket: guestTicket, ExpiresIn: secondsUntil(exp, now)})
 	return true
 }
 
-func (h *Hub) closeWaitingRoomLocked(r *room, reason string) {
-	delete(h.rooms, r.id)
-	if host := r.host; host != nil {
-		r.host = nil
-		host.room = nil
-		h.finishLocked(host, "closed", reason)
+// removeClientLocked deletes one pending or accepted slot and closes its guest socket.
+func (h *Hub) removeClientLocked(rc *roomClient, reason string) {
+	if rc == nil {
+		return
 	}
+	r := rc.room
+	if r != nil && r.clients[rc.id] == rc {
+		delete(r.clients, rc.id)
+	}
+	if rc.sess != nil {
+		if h.sessions[rc.sess.id] == rc.sess {
+			delete(h.sessions, rc.sess.id)
+		}
+		rc.sess = nil
+	}
+	if guest := rc.guest; guest != nil {
+		rc.guest = nil
+		guest.rc = nil
+		guest.room = nil
+		h.finishLocked(guest, "closed", reason)
+	}
+	rc.room = nil
 }
 
-// endRoomLocked closes a waiting/pending room and optionally notifies both parties.
-func (h *Hub) endRoomLocked(r *room, hostReason, guestReason string, notifyHost, notifyGuest bool) {
+// closeRoomLocked deletes all room/session state and disconnects every guest.
+// It is called on host disconnect, explicit close, and shutdown cleanup.
+func (h *Hub) closeRoomLocked(r *room, reason string) {
+	if r == nil {
+		return
+	}
 	if h.rooms[r.id] == r {
 		delete(h.rooms, r.id)
 	}
 	if host := r.host; host != nil {
 		r.host = nil
 		host.room = nil
-		if notifyHost {
-			h.finishLocked(host, "closed", hostReason)
-		}
+		host.role = ""
 	}
-	if guest := r.guest; guest != nil {
-		r.guest = nil
-		guest.room = nil
-		if notifyGuest {
-			h.finishLocked(guest, "closed", guestReason)
+	for _, rc := range r.clients {
+		if rc.sess != nil {
+			if h.sessions[rc.sess.id] == rc.sess {
+				delete(h.sessions, rc.sess.id)
+			}
+			rc.sess = nil
 		}
+		if guest := rc.guest; guest != nil {
+			rc.guest = nil
+			guest.rc = nil
+			guest.room = nil
+			h.finishLocked(guest, "closed", reason)
+		}
+		rc.room = nil
 	}
+	r.clients = make(map[string]*roomClient)
 }
 
 func (h *Hub) finishLocked(c *client, typ, reason string) {
+	// Drop the connection from the hub's active set immediately; the writer
+	// still flushes the final JSON frame and completes the close handshake.
+	delete(h.clients, c)
 	c.sendAndClose(serverMsg{Type: typ, Reason: reason}, websocket.StatusNormalClosure, reason)
-}
-
-func (h *Hub) closeSessionClientsLocked(s *session, host, guest *client, reason string) {
-	if host != nil {
-		host.sess = nil
-		host.role = ""
-		s.host = nil
-		h.finishLocked(host, "closed", reason)
-	}
-	if guest != nil {
-		guest.sess = nil
-		guest.role = ""
-		s.guest = nil
-		h.finishLocked(guest, "closed", reason)
-	}
 }
 
 func secondsUntil(t, now time.Time) int64 {

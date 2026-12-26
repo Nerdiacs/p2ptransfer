@@ -24,7 +24,6 @@ func newTestServer(t *testing.T, legalDir string) *httptest.Server {
 	t.Helper()
 	cfg := config.Config{
 		SessionSecret: bytes.Repeat([]byte{1}, 32),
-		RoomTTL:       10 * time.Minute,
 		PendingTTL:    2 * time.Minute,
 		SessionTTL:    12 * time.Hour,
 		LegalDir:      legalDir,
@@ -114,8 +113,13 @@ func TestHTMLUsesHashedAssetsAndNoInlineScripts(t *testing.T) {
 		if !strings.Contains(body, `<link rel="stylesheet" href="/assets/`) {
 			t.Errorf("%s missing stylesheet link", path)
 		}
-		if strings.Contains(body, "http://") || strings.Contains(body, "https://") {
-			t.Errorf("%s references an external URL", path)
+		const sourceURL = `href="https://github.com/Nerdiacs/p2ptransfer"`
+		if !strings.Contains(body, sourceURL) {
+			t.Errorf("%s missing Source Code link", path)
+		}
+		cleaned := strings.ReplaceAll(body, sourceURL, "")
+		if strings.Contains(cleaned, "http://") || strings.Contains(cleaned, "https://") {
+			t.Errorf("%s references an unexpected external URL", path)
 		}
 	}
 }
@@ -157,7 +161,7 @@ func TestConfigEndpoint(t *testing.T) {
 			Username   string `json:"username"`
 			Credential string `json:"credential"`
 		} `json:"iceServers"`
-		RoomTTL    int64 `json:"roomTtl"`
+		MaxClients int   `json:"maxClients"`
 		PendingTTL int64 `json:"pendingTtl"`
 		SessionTTL int64 `json:"sessionTtl"`
 		Legal      struct {
@@ -168,7 +172,7 @@ func TestConfigEndpoint(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.ICEServers) != 2 || cfg.RoomTTL != 600 || cfg.PendingTTL != 120 || cfg.SessionTTL != 43200 {
+	if len(cfg.ICEServers) != 2 || cfg.MaxClients != config.MaxClientsPerRoom || cfg.PendingTTL != 120 || cfg.SessionTTL != 43200 {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
 	if cfg.Legal.Privacy || cfg.Legal.Imprint {
@@ -279,7 +283,7 @@ func TestMethodsAndHealth(t *testing.T) {
 func TestTurnRESTCredentialsAreShortLived(t *testing.T) {
 	cfg := config.Config{
 		SessionSecret: bytes.Repeat([]byte{2}, 32),
-		RoomTTL:       10 * time.Minute, PendingTTL: 2 * time.Minute, SessionTTL: 12 * time.Hour,
+		PendingTTL:    2 * time.Minute, SessionTTL: 12 * time.Hour,
 		ICEServers: []config.ICEServer{{URLs: "stun:stun.example.test:3478"}},
 		TurnURLs:   []string{"turn:turn.example.test:3478", "turns:turn.example.test:5349"},
 		TurnSecret: "turn-shared-secret-value",

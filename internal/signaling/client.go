@@ -31,7 +31,7 @@ type client struct {
 	// The following fields are guarded by hub.mu.
 	role string // "", "h", "g"
 	room *room
-	sess *session
+	rc   *roomClient
 
 	outMu     sync.Mutex
 	closing   bool

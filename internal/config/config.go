@@ -15,6 +15,10 @@ import (
 	"time"
 )
 
+// MaxClientsPerRoom is the hard upper bound on pending and accepted clients
+// sharing one host room. It is also exposed through /api/config.
+const MaxClientsPerRoom = 20
+
 // Config is the single source of truth for runtime settings.
 type Config struct {
 	Listen         string
@@ -22,7 +26,6 @@ type Config struct {
 	LegalDir       string
 	ICEServers     []ICEServer
 	SessionSecret  []byte
-	RoomTTL        time.Duration
 	PendingTTL     time.Duration
 	SessionTTL     time.Duration
 	TrustProxy     bool
@@ -47,7 +50,6 @@ type ICEServer struct {
 func LoadFromEnv() (Config, error) {
 	c := Config{
 		Listen:         env("P2PFT_LISTEN", ":8080"),
-		RoomTTL:        10 * time.Minute,
 		PendingTTL:     2 * time.Minute,
 		SessionTTL:     12 * time.Hour,
 		TurnTTL:        1 * time.Hour,
@@ -58,9 +60,6 @@ func LoadFromEnv() (Config, error) {
 		MaxConnections: 10000,
 	}
 	var err error
-	if c.RoomTTL, err = envDuration("P2PFT_ROOM_TTL", c.RoomTTL); err != nil {
-		return c, err
-	}
 	if c.PendingTTL, err = envDuration("P2PFT_PENDING_TTL", c.PendingTTL); err != nil {
 		return c, err
 	}

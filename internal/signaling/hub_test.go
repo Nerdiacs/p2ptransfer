@@ -19,11 +19,10 @@ import (
 func testConfig() config.Config {
 	return config.Config{
 		SessionSecret:  bytes.Repeat([]byte{0x42}, 32),
-		RoomTTL:        3 * time.Second,
 		PendingTTL:     2 * time.Second,
 		SessionTTL:     5 * time.Second,
 		MaxRooms:       100,
-		MaxConnections: 100,
+		MaxConnections: 200,
 	}
 }
 
@@ -116,7 +115,7 @@ func testPub(fill byte) string {
 
 func createRoom(t *testing.T, c *websocket.Conn) string {
 	t.Helper()
-	writeJSON(t, c, map[string]any{"type": "create", "v": 1})
+	writeJSON(t, c, map[string]any{"type": "create", "v": 2})
 	m := expectType(t, c, "created")
 	room, _ := m["room"].(string)
 	if !validID(room) {
@@ -128,132 +127,285 @@ func createRoom(t *testing.T, c *websocket.Conn) string {
 func joinRoom(t *testing.T, base, room, pub string) (*websocket.Conn, map[string]any) {
 	t.Helper()
 	c := dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "join", "v": 1, "room": room, "pub": pub})
+	writeJSON(t, c, map[string]any{"type": "join", "v": 2, "room": room, "pub": pub})
 	return c, expectType(t, c, "waiting")
 }
 
-func TestPendingRules(t *testing.T) {
-	_, _, base := newTestServer(t, nil)
-	host := dial(t, base)
-	room := createRoom(t, host)
-
-	guest, _ := joinRoom(t, base, room, testPub(1))
+// joinRequest joins and returns the connection plus the host-side request id.
+func joinRequest(t *testing.T, base, room, pub string, host *websocket.Conn) (*websocket.Conn, string) {
+	t.Helper()
+	c, _ := joinRoom(t, base, room, pub)
 	req := expectType(t, host, "request")
-	if req["pub"] != testPub(1) {
+	if req["pub"] != pub {
 		t.Fatalf("unexpected pub relayed: %v", req["pub"])
 	}
-
-	// The room accepts exactly one pending guest while waiting for a decision.
-	second := dial(t, base)
-	writeJSON(t, second, map[string]any{"type": "join", "v": 1, "room": room, "pub": testPub(2)})
-	expectClosed(t, second, "unavailable")
-
-	// Only the host can decide; the guest's illegal message closes its socket,
-	// which in turn tells the host that the pending guest left.
-	writeJSON(t, guest, map[string]any{"type": "decision", "accept": true})
-	expectClosed(t, guest, "bad_message")
-	expectClosed(t, host, "guest_left")
+	id, _ := req["client"].(string)
+	if !validID(id) {
+		t.Fatalf("invalid request id %v", req["client"])
+	}
+	return c, id
 }
 
-func TestAcceptAndRelayBothDirections(t *testing.T) {
-	_, _, base := newTestServer(t, nil)
-	host := dial(t, base)
-	room := createRoom(t, host)
-	guest, _ := joinRoom(t, base, room, testPub(3))
-	expectType(t, host, "request")
-	writeJSON(t, host, map[string]any{"type": "decision", "accept": true})
+func acceptClient(t *testing.T, host *websocket.Conn, id string) (string, string) {
+	t.Helper()
+	writeJSON(t, host, map[string]any{"type": "decision", "client": id, "accept": true})
 	ha := expectType(t, host, "accepted")
+	if ha["client"] != id {
+		t.Fatalf("host accepted wrong client: %v", ha)
+	}
+	return id, ""
+}
+
+func acceptClientAndGuest(t *testing.T, host *websocket.Conn, guest *websocket.Conn, id string) string {
+	t.Helper()
+	acceptClient(t, host, id)
 	ga := expectType(t, guest, "accepted")
-	if ha["ticket"] == ga["ticket"] || ha["session"] != ga["session"] || ha["peerOnline"] != nil || ga["peerOnline"] != nil {
-		t.Fatalf("unexpected accepted payloads: host=%v guest=%v", ha, ga)
+	ticket, _ := ga["ticket"].(string)
+	if ticket == "" {
+		t.Fatalf("missing guest ticket: %v", ga)
 	}
-	writeJSON(t, host, map[string]any{"type": "signal", "data": `{"t":"offer"}`})
-	if got := expectType(t, guest, "signal"); got["data"] != `{"t":"offer"}` {
-		t.Fatalf("host->guest relay mismatch: %v", got)
+	if ga["session"] == nil {
+		t.Fatalf("missing guest session: %v", ga)
 	}
-	writeJSON(t, guest, map[string]any{"type": "signal", "data": `{"t":"answer"}`})
-	if got := expectType(t, host, "signal"); got["data"] != `{"t":"answer"}` {
-		t.Fatalf("guest->host relay mismatch: %v", got)
-	}
-
-	// A sealed room ID cannot be joined again.
-	third := dial(t, base)
-	writeJSON(t, third, map[string]any{"type": "join", "v": 1, "room": room, "pub": testPub(4)})
-	expectClosed(t, third, "unavailable")
+	return ticket
 }
 
-func TestRejectNotifiesBothAndClosesRoom(t *testing.T) {
+func hubCounts(h *Hub) (rooms, sessions, clients int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.rooms), len(h.sessions), len(h.clients)
+}
+
+func waitForClients(t *testing.T, h *Hub, want int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_, _, clients := hubCounts(h)
+		if clients == want {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	_, _, clients := hubCounts(h)
+	t.Fatalf("clients = %d, want %d", clients, want)
+}
+
+func TestMultiplePendingAndPerClientDecisions(t *testing.T) {
 	_, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
-	guest, _ := joinRoom(t, base, room, testPub(5))
-	expectType(t, host, "request")
-	writeJSON(t, host, map[string]any{"type": "decision", "accept": false})
-	expectClosed(t, host, "rejected")
-	expectClosed(t, guest, "rejected")
 
-	// Host can open a fresh room on a new connection; old room is gone.
-	host2 := dial(t, base)
-	room2 := createRoom(t, host2)
-	third := dial(t, base)
-	writeJSON(t, third, map[string]any{"type": "join", "v": 1, "room": room, "pub": testPub(1)})
-	expectClosed(t, third, "unavailable")
-	if room2 == room {
-		t.Fatal("room id collision")
+	guest1, id1 := joinRequest(t, base, room, testPub(1), host)
+	guest2, id2 := joinRequest(t, base, room, testPub(2), host)
+	if id1 == id2 {
+		t.Fatal("request ids collide")
 	}
+
+	// Only the host can decide. The offending guest is closed and the host is
+	// notified for that slot only; the room remains active.
+	writeJSON(t, guest1, map[string]any{"type": "decision", "client": id1, "accept": true})
+	expectClosed(t, guest1, "bad_message")
+	closed := expectType(t, host, "request_closed")
+	if closed["client"] != id1 || closed["reason"] != "guest_left" {
+		t.Fatalf("unexpected request_closed: %v", closed)
+	}
+
+	// Denying guest2 frees its slot but leaves the URL/room alive.
+	writeJSON(t, host, map[string]any{"type": "decision", "client": id2, "accept": false})
+	expectClosed(t, guest2, "rejected")
+	closed = expectType(t, host, "request_closed")
+	if closed["client"] != id2 || closed["reason"] != "rejected" {
+		t.Fatalf("unexpected rejection notice: %v", closed)
+	}
+	guest3, id3 := joinRequest(t, base, room, testPub(3), host)
+	acceptClientAndGuest(t, host, guest3, id3)
+
+	// A fourth guest can still use the same room link while the host is active.
+	guest4, id4 := joinRequest(t, base, room, testPub(4), host)
+	acceptClientAndGuest(t, host, guest4, id4)
 }
 
-func TestPendingGuestDisconnectNotifiesHost(t *testing.T) {
+func TestAcceptedMultiClientSignalingIsolation(t *testing.T) {
 	_, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
-	guest, _ := joinRoom(t, base, room, testPub(6))
-	expectType(t, host, "request")
-	if err := guest.Close(websocket.StatusNormalClosure, "leave"); err != nil {
-		t.Fatal(err)
+	g1, id1 := joinRequest(t, base, room, testPub(3), host)
+	g2, id2 := joinRequest(t, base, room, testPub(4), host)
+	acceptClientAndGuest(t, host, g1, id1)
+	acceptClientAndGuest(t, host, g2, id2)
+
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id1, "data": `{"t":"offer","who":1}`})
+	if got := expectType(t, g1, "signal"); got["data"] != `{"t":"offer","who":1}` {
+		t.Fatalf("client 1 relay mismatch: %v", got)
 	}
-	expectClosed(t, host, "guest_left")
+	writeJSON(t, g2, map[string]any{"type": "signal", "data": `{"t":"answer","who":2}`})
+	got := expectType(t, host, "signal")
+	if got["client"] != id2 || got["data"] != `{"t":"answer","who":2}` {
+		t.Fatalf("host relay mismatch: %v", got)
+	}
 }
 
-func TestPendingTimeoutClosesBoth(t *testing.T) {
+func TestMaxClientsAndSlotRemoval(t *testing.T) {
+	_, _, base := newTestServer(t, nil)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	guests := make([]*websocket.Conn, 0, config.MaxClientsPerRoom)
+	ids := make([]string, 0, config.MaxClientsPerRoom)
+	for i := 0; i < config.MaxClientsPerRoom; i++ {
+		g, id := joinRequest(t, base, room, testPub(byte(i+1)), host)
+		guests = append(guests, g)
+		ids = append(ids, id)
+	}
+	full := dial(t, base)
+	writeJSON(t, full, map[string]any{"type": "join", "v": 2, "room": room, "pub": testPub(99)})
+	expectClosed(t, full, "room_full")
+
+	// Removing a slot keeps the room link usable for a new client.
+	writeJSON(t, host, map[string]any{"type": "remove", "client": ids[0]})
+	expectClosed(t, guests[0], "removed")
+	replacement, id := joinRequest(t, base, room, testPub(100), host)
+	acceptClientAndGuest(t, host, replacement, id)
+}
+
+func TestPendingGuestDisconnectAndTimeoutKeepRoom(t *testing.T) {
 	_, _, base := newTestServer(t, func(c *config.Config) { c.PendingTTL = 100 * time.Millisecond })
 	host := dial(t, base)
 	room := createRoom(t, host)
-	guest, _ := joinRoom(t, base, room, testPub(7))
-	expectType(t, host, "request")
-	expectClosed(t, host, "pending_timeout")
-	expectClosed(t, guest, "pending_timeout")
+
+	guest, id := joinRequest(t, base, room, testPub(6), host)
+	if err := guest.Close(websocket.StatusNormalClosure, "leave"); err != nil {
+		t.Fatal(err)
+	}
+	msg := expectType(t, host, "request_closed")
+	if msg["client"] != id || msg["reason"] != "guest_left" {
+		t.Fatalf("unexpected disconnect notice: %v", msg)
+	}
+
+	guest2, id2 := joinRequest(t, base, room, testPub(7), host)
+	msg = expectType(t, host, "request_closed")
+	if msg["client"] != id2 || msg["reason"] != "pending_timeout" {
+		t.Fatalf("unexpected timeout notice: %v", msg)
+	}
+	expectClosed(t, guest2, "pending_timeout")
+
+	// Host and link are still live after guest-side timeouts.
+	_, id3 := joinRequest(t, base, room, testPub(8), host)
+	_ = id3
 }
 
-func TestWaitingRoomExpires(t *testing.T) {
-	_, _, base := newTestServer(t, func(c *config.Config) { c.RoomTTL = 100 * time.Millisecond })
-	host := dial(t, base)
-	createRoom(t, host)
-	expectClosed(t, host, "expired")
-}
-
-func TestSessionExpiryAndOfflinePeerNotification(t *testing.T) {
-	_, _, base := newTestServer(t, func(c *config.Config) { c.SessionTTL = time.Second })
+func TestHostCloseRemovesEverything(t *testing.T) {
+	hub, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
-	guest, _ := joinRoom(t, base, room, testPub(8))
-	expectType(t, host, "request")
-	writeJSON(t, host, map[string]any{"type": "decision", "accept": true})
-	expectType(t, host, "accepted")
-	expectType(t, guest, "accepted")
+	pending, pendingID := joinRequest(t, base, room, testPub(8), host)
+	guest, id := joinRequest(t, base, room, testPub(9), host)
+	acceptClientAndGuest(t, host, guest, id)
 
-	// Closing one connection does not seal the session; the peer is told and can resume.
+	// Guest signaling disconnect keeps the accepted slot for resume.
+	if err := guest.Close(websocket.StatusNormalClosure, "reconnect"); err != nil {
+		t.Fatal(err)
+	}
+	offline := expectType(t, host, "peer_offline")
+	if offline["client"] != id {
+		t.Fatalf("unexpected peer_offline: %v", offline)
+	}
+
+	// An explicit close tears down the room, all sessions and all guests.
+	writeJSON(t, host, map[string]any{"type": "close"})
+	expectClosed(t, host, "closed")
+	expectClosed(t, pending, "host_left")
+	waitForClients(t, hub, 0)
+	if rooms, sessions, _ := hubCounts(hub); rooms != 0 || sessions != 0 {
+		t.Fatalf("state leaked after host close: rooms=%d sessions=%d pending=%s", rooms, sessions, pendingID)
+	}
+}
+
+func TestHostSocketDisconnectRemovesEverything(t *testing.T) {
+	hub, _, base := newTestServer(t, nil)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	guest, id := joinRequest(t, base, room, testPub(10), host)
+	acceptClientAndGuest(t, host, guest, id)
+
+	if err := host.Close(websocket.StatusNormalClosure, "tab closed"); err != nil {
+		t.Fatal(err)
+	}
+	expectClosed(t, guest, "host_left")
+	waitForClients(t, hub, 0)
+	if rooms, sessions, _ := hubCounts(hub); rooms != 0 || sessions != 0 {
+		t.Fatalf("state leaked after host disconnect: rooms=%d sessions=%d", rooms, sessions)
+	}
+}
+
+func TestGuestResumeAndHostAuthority(t *testing.T) {
+	hub, _, base := newTestServer(t, nil)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	guest, id := joinRequest(t, base, room, testPub(11), host)
+	ticket := acceptClientAndGuest(t, host, guest, id)
+
 	if err := guest.Close(websocket.StatusNormalClosure, "reconnect"); err != nil {
 		t.Fatal(err)
 	}
 	expectType(t, host, "peer_offline")
-	writeJSON(t, host, map[string]any{"type": "signal", "data": "x"})
-	if m := expectType(t, host, "error"); m["code"] != "peer_offline" {
-		t.Fatalf("expected peer_offline error, got %v", m)
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": "x"})
+	if m := expectType(t, host, "error"); m["code"] != "peer_offline" || m["client"] != id {
+		t.Fatalf("expected peer_offline client error, got %v", m)
 	}
 
-	// The host waits for session expiry and receives a final closed frame.
-	expectClosed(t, host, "expired")
+	guest2 := dial(t, base)
+	writeJSON(t, guest2, map[string]any{"type": "resume", "ticket": ticket})
+	resumed := expectType(t, guest2, "resumed")
+	if resumed["peerOnline"] != true {
+		t.Fatalf("host should be online for resumed guest: %v", resumed)
+	}
+	online := expectType(t, host, "peer_online")
+	if online["client"] != id {
+		t.Fatalf("unexpected peer_online: %v", online)
+	}
+	writeJSON(t, guest2, map[string]any{"type": "signal", "data": "resumed"})
+	if m := expectType(t, host, "signal"); m["client"] != id || m["data"] != "resumed" {
+		t.Fatalf("resume relay failed: %v", m)
+	}
+
+	// Replacing an existing guest connection kicks the old socket.
+	guest3 := dial(t, base)
+	writeJSON(t, guest3, map[string]any{"type": "resume", "ticket": ticket})
+	expectType(t, guest3, "resumed")
+	expectType(t, host, "peer_online")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, _, err := guest2.Read(ctx); err == nil {
+		t.Fatal("replaced connection was still readable")
+	}
+
+	// Once the host closes, the signed ticket is useless and creates no state.
+	writeJSON(t, host, map[string]any{"type": "close"})
+	expectClosed(t, guest3, "host_left")
+	late := dial(t, base)
+	writeJSON(t, late, map[string]any{"type": "resume", "ticket": ticket})
+	expectClosed(t, late, "invalid_ticket")
+	if rooms, sessions, _ := hubCounts(hub); rooms != 0 || sessions != 0 {
+		t.Fatalf("ticket recreated state: rooms=%d sessions=%d", rooms, sessions)
+	}
+}
+
+func TestResumeRejectsForgedAndRoleTickets(t *testing.T) {
+	cfg := testConfig()
+	_, _, base := newTestServer(t, nil)
+	secret := cfg.SessionSecret
+	now := time.Now()
+	hostTicket, err := issueTicket(secret, "AAAAAAAAAAAAAAAAAAAAAA", "h", now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := dial(t, base)
+	writeJSON(t, c, map[string]any{"type": "resume", "ticket": hostTicket})
+	expectClosed(t, c, "invalid_ticket")
+
+	c = dial(t, base)
+	writeJSON(t, c, map[string]any{"type": "resume", "ticket": "not.a.ticket"})
+	expectClosed(t, c, "invalid_ticket")
 }
 
 func TestVersionValidationAndMalformedMessages(t *testing.T) {
@@ -263,7 +415,7 @@ func TestVersionValidationAndMalformedMessages(t *testing.T) {
 	expectClosed(t, c, "bad_message")
 
 	c = dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "create", "v": 2})
+	writeJSON(t, c, map[string]any{"type": "create", "v": 1})
 	expectClosed(t, c, "bad_message")
 
 	c = dial(t, base)
@@ -271,20 +423,20 @@ func TestVersionValidationAndMalformedMessages(t *testing.T) {
 	expectClosed(t, c, "bad_message")
 
 	c = dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "create", "v": 1, "extra": true})
+	writeJSON(t, c, map[string]any{"type": "create", "v": 2, "extra": true})
 	expectClosed(t, c, "bad_message")
 
 	c = dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "join", "v": 1, "room": "short", "pub": testPub(1)})
+	writeJSON(t, c, map[string]any{"type": "join", "v": 2, "room": "short", "pub": testPub(1)})
 	expectClosed(t, c, "unavailable")
 
 	c = dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "join", "v": 1, "room": strings.Repeat("A", 22), "pub": testPub(1)})
+	writeJSON(t, c, map[string]any{"type": "join", "v": 2, "room": strings.Repeat("A", 22), "pub": testPub(1)})
 	expectClosed(t, c, "unavailable")
 
 	c = dial(t, base)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err := c.Write(ctx, websocket.MessageBinary, []byte(`{"type":"create","v":1}`))
+	err := c.Write(ctx, websocket.MessageBinary, []byte(`{"type":"create","v":2}`))
 	cancel()
 	if err != nil {
 		t.Fatal(err)
@@ -296,25 +448,27 @@ func TestSignalingSizeAndRoleEnforcement(t *testing.T) {
 	_, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
-	guest, _ := joinRoom(t, base, room, testPub(9))
-	expectType(t, host, "request")
+	guest, id := joinRequest(t, base, room, testPub(9), host)
+	acceptClientAndGuest(t, host, guest, id)
 
-	// Too-large signal data from an unsealed connection is simply bad.
-	writeJSON(t, host, map[string]any{"type": "signal", "data": "x"})
+	// Signaling for an unknown client id is malformed.
+	other := testPub(20)
+	writeJSON(t, host, map[string]any{"type": "signal", "client": "AAAAAAAAAAAAAAAAAAAAAA", "data": "x"})
 	expectClosed(t, host, "bad_message")
 	expectClosed(t, guest, "host_left")
+	_ = other
 }
 
 func TestTicketIssueVerifyAndTamper(t *testing.T) {
 	secret := bytes.Repeat([]byte{9}, 32)
 	now := time.Unix(1_700_000_000, 0)
 	exp := now.Add(time.Minute)
-	ticket, err := issueTicket(secret, "AAAAAAAAAAAAAAAAAAAAAA", "h", exp)
+	ticket, err := issueTicket(secret, "AAAAAAAAAAAAAAAAAAAAAA", "g", exp)
 	if err != nil {
 		t.Fatal(err)
 	}
 	p, err := verifyTicket(secret, ticket, now)
-	if err != nil || p.Role != "h" || p.SID != "AAAAAAAAAAAAAAAAAAAAAA" || p.Exp != exp.Unix() {
+	if err != nil || p.Role != "g" || p.SID != "AAAAAAAAAAAAAAAAAAAAAA" || p.Exp != exp.Unix() {
 		t.Fatalf("verify failed: %+v %v", p, err)
 	}
 	if _, err := verifyTicket(secret, ticket, exp); err == nil {
@@ -332,88 +486,6 @@ func TestTicketIssueVerifyAndTamper(t *testing.T) {
 			t.Fatalf("malformed ticket accepted: %q", raw)
 		}
 	}
-}
-
-func validTicketForTest(t *testing.T, secret []byte, sid, role string, ttl time.Duration) string {
-	t.Helper()
-	ticket, err := issueTicket(secret, sid, role, time.Now().Add(ttl))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ticket
-}
-
-func TestStatelessResumeAndRouting(t *testing.T) {
-	cfg := testConfig()
-	_, _, base := newTestServer(t, nil)
-	host := dial(t, base)
-	guest := dial(t, base)
-	sid, err := randomID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostTicket := validTicketForTest(t, cfg.SessionSecret, sid, "h", time.Minute)
-	guestTicket := validTicketForTest(t, cfg.SessionSecret, sid, "g", time.Minute)
-
-	writeJSON(t, host, map[string]any{"type": "resume", "ticket": hostTicket})
-	hr := expectType(t, host, "resumed")
-	if hr["peerOnline"] != nil {
-		t.Fatalf("peer should be offline at first resume: %v", hr)
-	}
-	writeJSON(t, guest, map[string]any{"type": "resume", "ticket": guestTicket})
-	gr := expectType(t, guest, "resumed")
-	if gr["peerOnline"] != true {
-		t.Fatalf("peer should be online for second resume: %v", gr)
-	}
-	expectType(t, host, "peer_online")
-
-	writeJSON(t, host, map[string]any{"type": "signal", "data": "ping"})
-	if m := expectType(t, guest, "signal"); m["data"] != "ping" {
-		t.Fatalf("resume relay failed: %v", m)
-	}
-}
-
-func TestResumeReplacesExistingRoleConnection(t *testing.T) {
-	cfg := testConfig()
-	_, _, base := newTestServer(t, nil)
-	host := dial(t, base)
-	guest1 := dial(t, base)
-	sid, err := randomID()
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostTicket := validTicketForTest(t, cfg.SessionSecret, sid, "h", time.Minute)
-	guestTicket := validTicketForTest(t, cfg.SessionSecret, sid, "g", time.Minute)
-	writeJSON(t, host, map[string]any{"type": "resume", "ticket": hostTicket})
-	expectType(t, host, "resumed")
-	writeJSON(t, guest1, map[string]any{"type": "resume", "ticket": guestTicket})
-	expectType(t, guest1, "resumed")
-	expectType(t, host, "peer_online")
-
-	guest2 := dial(t, base)
-	writeJSON(t, guest2, map[string]any{"type": "resume", "ticket": guestTicket})
-	g2 := expectType(t, guest2, "resumed")
-	if g2["peerOnline"] != true {
-		t.Fatalf("replacement guest should see host online: %v", g2)
-	}
-	expectType(t, host, "peer_online")
-	writeJSON(t, guest2, map[string]any{"type": "signal", "data": "from-new"})
-	if m := expectType(t, host, "signal"); m["data"] != "from-new" {
-		t.Fatalf("replacement did not route: %v", m)
-	}
-	// The replaced socket must be closed by the server.
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if _, _, err := guest1.Read(ctx); err == nil {
-		t.Fatal("replaced connection was still readable")
-	}
-}
-
-func TestResumeRejectsInvalidTicket(t *testing.T) {
-	_, _, base := newTestServer(t, nil)
-	c := dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "resume", "ticket": "not.a.ticket"})
-	expectClosed(t, c, "invalid_ticket")
 }
 
 func TestRateLimiter(t *testing.T) {
@@ -454,7 +526,6 @@ func TestOriginChecks(t *testing.T) {
 			t.Fatalf("origin %q: expected 403, got %d", origin, rec.Code)
 		}
 	}
-	// Configured origin passes the origin gate (then fails only because it is not an upgrade).
 	req := httptest.NewRequest(http.MethodGet, "http://relay.example/ws", nil)
 	req.Header.Set("Origin", "https://send.example")
 	rec := httptest.NewRecorder()
