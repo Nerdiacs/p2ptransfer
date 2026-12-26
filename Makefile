@@ -3,6 +3,7 @@ SHELL := /bin/sh
 
 IMAGE ?= p2pft:local
 E2E_IMAGE ?= p2pft-e2e:local
+DEV_IMAGE ?= p2pft-dev:local
 RUNTIME_IMAGE ?= gcr.io/distroless/static-debian12:nonroot
 VERSION ?= dev
 DOCKER ?= docker
@@ -19,9 +20,9 @@ RELEASE_WEB := $(RELEASE_DIR)/web
 DEV_BIN := $(DEV_DIR)/p2pft
 RELEASE_BIN := $(RELEASE_DIR)/p2pft
 
-FEATURE_DIRS := cmd/p2pft internal/config internal/signaling internal/webapp internal/protocoltest \
-	web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n web/src/bg web/src/net \
-	web/src/workers web/tests tools/minify e2e docs
+FEATURE_DIRS := cmd/p2pft internal/config internal/signaling internal/webapp internal/devserver \
+	internal/protocoltest web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
+	web/src/bg web/src/net web/src/workers web/tests tools/minify tools/dev e2e docs
 
 .DEFAULT_GOAL := all
 .PHONY: all help build release dev assets assets-dev assets-release run test e2e check check-docs clean check-docker
@@ -55,20 +56,25 @@ dev: check-docker assets-dev ## Build dev web assets and static binary into dist
 build: check-docker release ## Build dist/release and the production Docker image (distroless, non-root)
 	$(DOCKER) build --target runtime --build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) -t $(IMAGE) .
 
-run: check-docker dev ## Build and run the dev binary on http://localhost:8080 (read-only, no capabilities)
-	$(DOCKER) run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-		-v "$(CURDIR)/$(DEV_DIR):/app:ro" --entrypoint /app/p2pft \
+run: check-docker ## Run dev mode with automatic Go/website rebuilds on http://localhost:8080
+	@mkdir -p "$(CURDIR)/$(DIST_DIR)"
+	$(DOCKER) build --target dev -t $(DEV_IMAGE) .
+	$(DOCKER) run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileges \
+		--user "$$(id -u):$$(id -g)" --tmpfs /tmp:rw,exec,nosuid,size=1g,mode=1777 \
+		-v "$(CURDIR):/src:ro" -v "$(CURDIR)/$(DIST_DIR):/src/dist:rw" \
 		-p 8080:8080 -e P2PFT_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 \
-		$(RUNTIME_IMAGE)
+		$(DEV_IMAGE)
 
 check-docs: ## Verify SECURITY.md and every feature folder's AGENTS.md exist and are non-empty
 	@test -s SECURITY.md || { echo "missing SECURITY.md"; exit 1; }
 	@for d in $(FEATURE_DIRS); do test -s "$$d/AGENTS.md" || { echo "missing $$d/AGENTS.md"; exit 1; }; done
 	@echo "docs: SECURITY.md and $(words $(FEATURE_DIRS)) feature guides present"
 
-test: check-docker check-docs assets-release ## Run Go, minify and Node unit tests inside Docker containers
+test: check-docker check-docs assets-release ## Run Go, dev tool, minify and Node unit tests inside Docker containers
 	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race ./...
+	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race -tags dev ./internal/devserver
 	$(DOCKER) run --rm -v "$(CURDIR)/tools/minify":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test ./...
+	$(DOCKER) run --rm -v "$(CURDIR)/tools/dev":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race ./...
 	$(DOCKER) run --rm -v "$(CURDIR)/web":/web:ro -w /web $(NODE_TEST_IMAGE) node --test tests/*.test.mjs
 
 e2e: check-docker release ## Build and run browser end-to-end tests (Playwright image) in Docker

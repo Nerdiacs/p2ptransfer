@@ -22,14 +22,16 @@ Requirements on your machine: **GNU Make and Docker**. No Go, Node or browser in
 make            # prints help, then builds dist/release and the production image with Docker
 make release    # builds minified web assets + static binary into dist/release
 make dev        # builds readable dev assets + static binary into dist/dev
-make run        # builds and serves the dev binary on http://localhost:8080
+make run        # hot-reloading dev server on http://localhost:8080
 make test       # Go tests (race) + JS unit tests in containers
 make e2e        # browser end-to-end tests in the Playwright container
 make check      # docs guard + unit tests + e2e
 make clean      # removes dist/ and local test output
 ```
 
-`make help` lists all targets. Bare `make` is `all: help build`, exactly as requested. `make build` runs `make release`, writes `dist/release/web` and `dist/release/p2pft`, then packages that static binary into a distroless, non-root runtime image that works with a read-only root filesystem. `make run` builds the dev variant into `dist/dev/` and runs it in a read-only container.
+`make help` lists all targets. Bare `make` is `all: help build`, exactly as requested. `make build` runs `make release`, writes `dist/release/web` and `dist/release/p2pft`, then packages that static binary into a distroless, non-root runtime image that works with a read-only root filesystem. `make dev` builds the readable dev assets and static binary into `dist/dev/`.
+
+`make run` starts the hot-reloading development server in a read-only, non-root container. The checkout is mounted read-only and only the git-ignored `dist/` directory is writable. A small supervisor polls Go and frontend sources, rebuilds the dev assets with `tools/minify` and the server with `-tags dev`, restarts it after a successful build, and refreshes open browser tabs through a dev-only reload endpoint. Failed frontend or Go builds print the error and keep the previous server running; the next save retries. The reload endpoint and script are compiled only with `-tags dev` and are absent from release binaries. A browser refresh ends the active in-memory transfer session, just like a normal page reload. Use `make release`/`make build` to test the production asset and container path.
 
 For a local demo using plain Docker commands:
 
@@ -108,6 +110,7 @@ cmd/p2pft/                 process entrypoint
 internal/config/           env parsing/validation (single source of settings)
 internal/signaling/        in-memory multi-client rooms/sessions, WebSocket handler, guest tickets, rate limits
 internal/webapp/           embedded assets, headers/CSP, config API, optional legal pages
+internal/devserver/        dev-only live-reload wrapper (stub in release builds)
 internal/protocoltest/     independent Go stdlib verification of JS protocol vectors
 web/                       source HTML + frontend source + tests
 web/src/core/              encoding, crypto/handshake, frames, Merkle, manifests, padding
@@ -120,6 +123,7 @@ web/src/i18n/              en/de dictionaries + locale detection
 web/src/bg/                low-cost abstract flow-field background + pure scene mapping
 web/tests/                 Node tests + deterministic protocol vectors
 tools/minify/              esbuild-based bundler/minifier (separate Go module)
+tools/dev/                 standard-library source watcher/rebuilder for `make run`
 e2e/                       Playwright tests, legal fixtures, test Dockerfile
 docs/                      protocol, threat model, metadata stripping
 dist/                      generated release/ and dev/ build output (git-ignored)
@@ -138,11 +142,11 @@ Every feature folder contains an `AGENTS.md` describing purpose, files, invarian
 
 ## Testing
 
-- `make test`: `go test -race ./...` (config, multi-client relay lifecycle/cleanup/tickets/rate limits, Origin checks, headers, legal pages, protocol vectors), `go test ./...` in `tools/minify`, and `node --test web/tests/*.test.mjs` (crypto, frames, Merkle, padding, filename sanitizer, manifest validation, metadata fixtures, i18n parity, UI metrics/scene mapping, fixed vectors).
+- `make test`: `go test -race ./...` (config, multi-client relay lifecycle/cleanup/tickets/rate limits, Origin checks, headers, legal pages, protocol vectors), `-tags dev` tests for the same-origin reload wrapper, `go test ./...` in `tools/minify` and `tools/dev`, and `node --test web/tests/*.test.mjs` (crypto, frames, Merkle, padding, filename sanitizer, manifest validation, metadata fixtures, i18n parity, UI metrics/scene mapping, fixed vectors).
 - `make e2e`: Playwright browser tests cover landing/i18n/legal pages/source link, fresh-visit direct-connection disclaimer, instant invite link, file share acceptance/deny/Accept all and drop-anywhere, XP close-confirmation dialog, stable desktop slots/pagination, default stripping and relay-frame secrecy, keep-all vs custom metadata policy with a persistent link, unsupported/malformed right-side actions, pause/resume + forced transport loss with hash equality, tampered client key (SAS mismatch + auth failure), deny/decline/invalid links, concurrent multi-client delivery, grey disconnected clients + slot removal, responsive window geometry (full-HD/4K/tablet/phone), and a static low-cost landing background. Tests run real Chromium contexts with real WebRTC and Web Crypto.
 - `make check-docs`: ensures `SECURITY.md` and every tracked feature folder's `AGENTS.md` exist and are non-empty.
 
-If Docker is not available in a development sandbox, first build the release assets with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web`, then run `go test -race ./...`, `cd tools/minify && go test ./...`, `node --test web/tests/*.test.mjs` from `web/`, and `cd e2e && npx playwright install chromium && npx playwright test` (Node 26, Go 1.27.3, Chromium deps required). For a direct dev build, use `-mode dev -out ../../dist/dev/web`, then `go build -tags dev ./cmd/p2pft` or `go run -tags dev ./cmd/p2pft`.
+If Docker is not available in a development sandbox, first build the release assets with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web`, then run `go test -race ./...`, `cd tools/minify && go test ./...`, `node --test web/tests/*.test.mjs` from `web/`, and `cd e2e && npx playwright install chromium && npx playwright test` (Node 26, Go 1.27.3, Chromium deps required). For a direct dev build, use `-mode dev -out ../../dist/dev/web`, then `go build -tags dev ./cmd/p2pft` or `go run -tags dev ./cmd/p2pft`; run `cd tools/dev && go test ./...` for the watcher tests. `make run` is the supported automatic-reload workflow.
 
 ## Known limitations
 
