@@ -106,13 +106,13 @@ func main() {
 		}
 	}
 
-	manifest := map[string]string{
+	buildManifest := map[string]string{
 		"worker":  workerURL,
 		"app":     "/assets/" + app.name,
 		"landing": "/assets/" + landing.name,
 		"css":     "/assets/" + css.name,
 	}
-	manifestJSON, err := json.Marshal(manifest)
+	manifestJSON, err := json.Marshal(buildManifest)
 	if err != nil {
 		die("encode manifest: %v", err)
 	}
@@ -128,26 +128,21 @@ func main() {
 	if err != nil {
 		die("static assets: %v", err)
 	}
-	htmlAssets := map[string]string{
-		"{{CSS}}":              manifest["css"],
-		"{{JS}}":               "",
-		"{{MANIFEST}}":         "/assets/" + webmanifest.name,
-		"{{FAVICON}}":          favicon,
-		"{{APPLE_TOUCH_ICON}}": appleTouchIcon,
-	}
 	for _, page := range []struct{ src, dst, js string }{
-		{"index.html", "index.html", manifest["landing"]},
-		{"app.html", "app.html", manifest["app"]},
+		{"index.html", "index.html", buildManifest["landing"]},
+		{"app.html", "app.html", buildManifest["app"]},
 	} {
 		raw, err := os.ReadFile(filepath.Join(*webDir, page.src))
 		if err != nil {
 			die("read %s: %v", page.src, err)
 		}
-		html := string(raw)
-		htmlAssets["{{JS}}"] = page.js
-		for placeholder, url := range htmlAssets {
-			html = strings.ReplaceAll(html, placeholder, url)
-		}
+		html := strings.NewReplacer(
+			"{{CSS}}", buildManifest["css"],
+			"{{JS}}", page.js,
+			"{{MANIFEST}}", "/assets/"+webmanifest.name,
+			"{{FAVICON}}", favicon,
+			"{{APPLE_TOUCH_ICON}}", appleTouchIcon,
+		).Replace(string(raw))
 		if missing := placeholderRE.FindString(html); missing != "" {
 			die("%s: unresolved placeholder %s", page.src, missing)
 		}

@@ -88,10 +88,9 @@ func TestAxisSamplesStayInBounds(t *testing.T) {
 }
 
 func TestResizePreservesPremultipliedEdges(t *testing.T) {
-	src := image.NewNRGBA(image.Rect(0, 0, 2, 1))
-	src.SetNRGBA(0, 0, color.NRGBA{R: 255, A: 255})
-	src.SetNRGBA(1, 0, color.NRGBA{})
-	dst := resizeNRGBA(src, 4, 1)
+	src := image.NewRGBA(image.Rect(0, 0, 2, 1))
+	src.SetRGBA(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	dst := resizeRGBA(src, 4, 1)
 	left := dst.NRGBAAt(1, 0)
 	right := dst.NRGBAAt(2, 0)
 	if left.A == 0 || left.R != 255 {

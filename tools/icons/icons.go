@@ -55,7 +55,7 @@ func generate(sourcePath, outDir string) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", sourcePath, err)
 	}
-	content := image.NewNRGBA(image.Rect(0, 0, crop.Dx(), crop.Dy()))
+	content := image.NewRGBA(image.Rect(0, 0, crop.Dx(), crop.Dy()))
 	draw.Draw(content, content.Bounds(), source, crop.Min, draw.Src)
 
 	if err := os.MkdirAll(outDir, 0o755); err != nil {
@@ -127,7 +127,7 @@ func contentBounds(img image.Image) (image.Rectangle, error) {
 	return image.Rect(minX, minY, maxX+1, maxY+1), nil
 }
 
-func renderIcon(content *image.NRGBA, size int, fill float64, fillBackground bool) *image.NRGBA {
+func renderIcon(content *image.RGBA, size int, fill float64, fillBackground bool) *image.NRGBA {
 	dst := image.NewNRGBA(image.Rect(0, 0, size, size))
 	if fillBackground {
 		draw.Draw(dst, dst.Bounds(), &image.Uniform{C: backgroundColor}, image.Point{}, draw.Src)
@@ -139,7 +139,7 @@ func renderIcon(content *image.NRGBA, size int, fill float64, fillBackground boo
 	)
 	width := max(1, int(math.Round(float64(content.Bounds().Dx())*scale)))
 	height := max(1, int(math.Round(float64(content.Bounds().Dy())*scale)))
-	scaled := resizeNRGBA(content, width, height)
+	scaled := resizeRGBA(content, width, height)
 	x := (size - width) / 2
 	y := (size - height) / 2
 	draw.Draw(dst, image.Rect(x, y, x+width, y+height), scaled, image.Point{}, draw.Over)
@@ -201,35 +201,22 @@ func clampIndex(i, limit int) int {
 	return i
 }
 
-// resizeNRGBA resamples in premultiplied alpha so transparent edges do not
-// pick up dark fringes. All arithmetic stays in floating point until the final
-// unpremultiplied 8-bit output.
-func resizeNRGBA(src *image.NRGBA, width, height int) *image.NRGBA {
+// resizeRGBA resamples in premultiplied alpha so transparent edges do not
+// pick up dark fringes. The source is already premultiplied; all arithmetic
+// stays in floating point until the final unpremultiplied 8-bit output.
+func resizeRGBA(src *image.RGBA, width, height int) *image.NRGBA {
 	srcW, srcH := src.Bounds().Dx(), src.Bounds().Dy()
-	premul := make([]float64, srcW*srcH*4)
-	for y := 0; y < srcH; y++ {
-		for x := 0; x < srcW; x++ {
-			c := src.NRGBAAt(x, y)
-			a := float64(c.A) / 255
-			offset := (y*srcW + x) * 4
-			premul[offset] = float64(c.R) * a
-			premul[offset+1] = float64(c.G) * a
-			premul[offset+2] = float64(c.B) * a
-			premul[offset+3] = float64(c.A)
-		}
-	}
-
 	xWeights := axisSamples(srcW, width)
 	horizontal := make([]float64, width*srcH*4)
 	for y := 0; y < srcH; y++ {
 		for x := 0; x < width; x++ {
 			var r, g, b, a float64
 			for _, weight := range xWeights[x] {
-				offset := (y*srcW + weight.index) * 4
-				r += premul[offset] * weight.weight
-				g += premul[offset+1] * weight.weight
-				b += premul[offset+2] * weight.weight
-				a += premul[offset+3] * weight.weight
+				pixel := src.RGBAAt(weight.index, y)
+				r += float64(pixel.R) * weight.weight
+				g += float64(pixel.G) * weight.weight
+				b += float64(pixel.B) * weight.weight
+				a += float64(pixel.A) * weight.weight
 			}
 			offset := (y*width + x) * 4
 			horizontal[offset] = r
