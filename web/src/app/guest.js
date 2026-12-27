@@ -989,7 +989,7 @@ export class GuestController {
     if (this.destroyed) return;
     switch (this.phase) {
       case 'boot':
-        this.screen(this.renderWorkspace([el('div', { class: 'guest-center' }, el('p', { class: 'muted', text: t('app.loading') }))]));
+        this.screen(this.renderWorkspace([el('div', { class: 'center-stage' }, el('p', { class: 'muted', text: t('app.loading') }))]));
         break;
       case 'intro': this.renderIntro(); break;
       case 'setup': this.renderSetup(); break;
@@ -1002,7 +1002,7 @@ export class GuestController {
       case 'closed': this.renderClosed(); break;
       case 'ended': this.renderTerminal(); break;
       default:
-        this.screen(this.renderWorkspace([el('div', { class: 'guest-center' }, el('p', { class: 'muted', text: t('app.loading') }))]));
+        this.screen(this.renderWorkspace([el('div', { class: 'center-stage' }, el('p', { class: 'muted', text: t('app.loading') }))]));
     }
     this.schedulePagination();
   }
@@ -1031,7 +1031,7 @@ export class GuestController {
   renderJoining() {
     this.screen(this.renderWorkspace([
       this.guestHeader(),
-      el('div', { class: 'guest-center' },
+      el('div', { class: 'center-stage' },
         el('div', { class: 'xp-panel state-card' },
           el('div', { class: 'spinner', 'aria-hidden': 'true' }),
           el('h2', { text: t('app.joiningTitle') }),
@@ -1044,7 +1044,7 @@ export class GuestController {
   renderWaiting() {
     this.screen(this.renderWorkspace([
       this.guestHeader(),
-      el('div', { class: 'guest-center' },
+      el('div', { class: 'center-stage' },
         el('div', { class: 'xp-panel verify-card' },
           el('h2', { text: t('app.waitingGuestTitle') }),
           el('p', { class: 'muted', text: t('app.waitingGuestBody') }),
@@ -1171,7 +1171,7 @@ export class GuestController {
   renderTerminal() {
     const term = this.terminal || { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', vars: {}, isError: false };
     this.screen(this.renderWorkspace([
-      el('div', { class: 'guest-center' },
+      el('div', { class: 'center-stage' },
         el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
           el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '■' }),
           el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars) }),

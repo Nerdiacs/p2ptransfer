@@ -1569,7 +1569,7 @@ export class HostController {
   renderTerminal() {
     const term = this.terminal || { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', isError: false };
     this.screen(
-      el('div', { class: 'host-center' },
+      el('div', { class: 'center-stage' },
         el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
           el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '✓' }),
           el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars || {}) }),
