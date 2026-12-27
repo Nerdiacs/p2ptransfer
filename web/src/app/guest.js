@@ -4,6 +4,7 @@ import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
 import { setWindowTitle, downloadBlob } from './chrome.js';
+import { FileSaver } from './file-saver.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
@@ -11,6 +12,10 @@ import { RelaySocket } from '../net/signaling.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { SecureSession } from '../protocol/session.js';
+import { openStagingStore, StorageError } from '../staging/store.js';
+import { createMemoryFileSink } from '../staging/memory.js';
+import { PreviewPlayer } from '../preview/player.js';
+import { previewAction, saveAction } from '../preview/entry-actions.js';
 
 const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;
 const CLOSED_BODY = {
@@ -56,6 +61,19 @@ export class GuestController {
     this.session = null;
     this.manifest = null;
     this.fileStates = new Map();
+    this.saver = new FileSaver({
+      root: this.root,
+      lookup: (fileId) => {
+        const f = this.manifest?.files.find((x) => x.id === fileId);
+        const fs = this.fileStates.get(fileId);
+        if (!f || fs?.status !== 'ready' || !(fs.blob instanceof Blob)) return null;
+        return { name: f.name, blob: fs.blob };
+      },
+    });
+    this.player = new PreviewPlayer();
+    this.staging = null;
+    this.stagingPromise = null;
+    this.stagingUnavailable = false;
     this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: 0 };
     this.transportOnline = false;
     this.speed = new SpeedMeter();
@@ -87,18 +105,22 @@ export class GuestController {
   dispose() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.player.close(false);
+    this.saver.clear();
     this.clearReconnectTimer();
     window.removeEventListener('resize', this.onWindowResize);
     this.layoutMq?.removeEventListener?.('change', this.onLayoutChange);
     if (this.paginationFrame) cancelAnimationFrame(this.paginationFrame);
     if (this.session) { this.session.dispose(); this.session = null; }
     this.dropRelay();
+    this.closeStaging();
   }
 
   onLocaleChange() {
     this.render();
     this.updateBg();
     this.updateProgressUI();
+    this.player.onLocaleChange();
   }
 
   dropRelay() {
@@ -111,6 +133,54 @@ export class GuestController {
 
   clearReconnectTimer() {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+  }
+
+  // -------------------------------------------------------- staging/save/preview
+
+  async createFileSink(fileId, size) {
+    if (!this.stagingUnavailable) {
+      try {
+        if (!this.stagingPromise) this.stagingPromise = openStagingStore();
+        const store = await this.stagingPromise;
+        if (this.destroyed) throw new StorageError('unavailable');
+        this.staging = store;
+        return await store.createSink(fileId, size);
+      } catch (err) {
+        if (err instanceof StorageError && err.code !== 'unavailable') throw err;
+        this.stagingUnavailable = true;
+        this.stagingPromise = null;
+        const store = this.staging;
+        this.staging = null;
+        if (store) void store.close().catch(() => {});
+      }
+    }
+    return createMemoryFileSink(size);
+  }
+
+  closeStaging() {
+    const store = this.staging;
+    const pending = this.stagingPromise;
+    this.staging = null;
+    this.stagingPromise = null;
+    if (store) void store.close().catch(() => {});
+    else if (pending) void pending.then((s) => s.close()).catch(() => {});
+  }
+
+  closeStaging() {
+    const out = [];
+    for (const f of this.manifest?.files || []) {
+      const fs = this.fileStates.get(f.id);
+      if (fs?.status === 'ready' && fs.blob instanceof Blob) out.push({ id: f.id, name: f.name, blob: fs.blob });
+    }
+    return out;
+  }
+
+  openPreview(fileId, trigger) {
+    if (this.destroyed || !this.previewItems().some((item) => item.id === fileId)) return;
+    this.player.open(this.previewItems(), fileId, {
+      trigger,
+      restoreFocus: () => this.root.querySelector(`[data-preview-id="${Number(fileId)}"]`),
+    });
   }
 
   // --------------------------------------------------------------------- boot
@@ -332,6 +402,7 @@ export class GuestController {
         role: 'g', connection: this.connection, iceServers: this.config.iceServers,
         sendSignal: (data) => this.sendSignal(data),
         onEvent: (type, detail) => this.onSessionEvent(type, detail),
+        createFileSink: (fileId, size) => this.createFileSink(fileId, size),
       });
     } catch {
       this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: 'app.invalidLink.crypto', vars: {}, isError: true });
@@ -366,6 +437,8 @@ export class GuestController {
         }
         return;
       case 'manifest':
+        this.player.close(false);
+        this.saver.clear();
         this.manifest = detail.manifest;
         this.fileStates = new Map();
         for (const f of this.manifest.files) this.fileStates.set(f.id, { status: 'queued', bytes: 0, blob: null });
@@ -391,6 +464,7 @@ export class GuestController {
         this.fileStates.set(detail.fileId, { status: 'ready', bytes: f ? f.size : 0, blob: detail.blob, name: detail.name });
         this.render();
         this.updateProgressUI();
+        this.player.refresh(this.previewItems());
         return;
       }
       case 'paused':
@@ -417,6 +491,9 @@ export class GuestController {
       case 'fatal':
         this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: 'app.fatalBody', vars: { code: detail.code || 'unknown' }, isError: true });
         return;
+      case 'storage-error':
+        this.handleStorageError(detail.code || 'storage_error');
+        return;
       default:
         return;
     }
@@ -433,9 +510,12 @@ export class GuestController {
   async declineFiles() {
     if (!this.session || this.phase !== 'manifest') return;
     const session = this.session;
+    this.player.close(false);
+    this.saver.clear();
     this.session = null;
     this.sessionTicket = null;
     await session.declineManifest();
+    this.closeStaging();
     this.phase = 'ended';
     this.terminal = { titleKey: 'app.endedTitle', bodyKey: 'app.declinedLocal', vars: {}, isError: false };
     this.dropRelay();
@@ -456,6 +536,8 @@ export class GuestController {
 
   finishTerminal({ titleKey, bodyKey, vars = {}, isError = false, notify = false }) {
     const session = this.session;
+    this.player.close(false);
+    this.saver.clear();
     this.session = null;
     this.sessionTicket = null;
     this.clearReconnectTimer();
@@ -464,6 +546,7 @@ export class GuestController {
       else session.dispose();
     }
     this.dropRelay();
+    this.closeStaging();
     this.transportOnline = false;
     this.peerOnline = false;
     this.phase = 'ended';
@@ -473,11 +556,21 @@ export class GuestController {
     this.updateProgressUI();
   }
 
-  saveFile(fileId) {
-    const f = this.manifest?.files.find((x) => x.id === fileId);
-    const fs = this.fileStates.get(fileId);
-    if (!f || !fs?.blob) return;
-    downloadBlob(fs.blob, f.name);
+  handleStorageError(code) {
+    if (this.terminal || this.phase === 'ended') return;
+    const session = this.session;
+    this.session = null;
+    this.sessionTicket = null;
+    this.clearReconnectTimer();
+    if (session) session.dispose();
+    this.dropRelay();
+    this.transportOnline = false;
+    this.peerOnline = false;
+    this.storageError = code;
+    this.phase = 'storage';
+    this.render();
+    this.updateBg();
+    this.updateProgressUI();
   }
 
   saveAll() {
@@ -504,6 +597,7 @@ export class GuestController {
       case 'transfer': mode = 'transferring'; clients = 1; progress = this.progressRatio(); break;
       case 'paused': mode = 'paused'; clients = 1; progress = this.progressRatio(); break;
       case 'complete': mode = 'complete'; clients = 1; progress = 1; break;
+      case 'storage': mode = 'error'; clients = 0; break;
       case 'ended': mode = this.terminal?.isError ? 'error' : 'idle'; clients = 0; break;
       default: mode = 'idle';
     }
@@ -539,7 +633,7 @@ export class GuestController {
     if (label) {
       const files = this.manifest?.files || [];
       const cur = files.find((f) => f.id === this.progress.fileId) || files.find((f) => this.fileStates.get(f.id)?.status !== 'ready');
-      if (this.phase === 'complete' || this.phase === 'connecting' || this.phase === 'manifest') label.textContent = '';
+      if (this.phase === 'complete' || this.phase === 'storage' || this.phase === 'connecting' || this.phase === 'manifest') label.textContent = '';
       else if (cur) {
         const fs = this.fileStates.get(cur.id);
         const bytes = this.progress.fileId === cur.id ? this.progress.bytes : fs?.bytes || 0;
@@ -563,6 +657,7 @@ export class GuestController {
 
   fileLabel(status) {
     if (status === 'ready') return t('app.fileVerified');
+    if (this.phase === 'storage') return t('app.fileIncomplete');
     if (status === 'receiving') return t('app.fileTransferring');
     return t('app.fileWaiting');
   }
@@ -574,7 +669,7 @@ export class GuestController {
   windowTitleKey() {
     if (this.phase === 'ended') return this.terminal?.titleKey || 'app.endedTitle';
     if (this.phase === 'complete') return 'app.completeGuestTitle';
-    if (this.phase === 'connecting' || this.phase === 'transfer' || this.phase === 'paused') return 'app.transferTitle';
+    if (this.phase === 'connecting' || this.phase === 'transfer' || this.phase === 'paused' || this.phase === 'storage') return 'app.transferTitle';
     return 'app.titleGuest';
   }
 
@@ -659,6 +754,7 @@ export class GuestController {
       case 'connecting':
       case 'transfer':
       case 'paused':
+      case 'storage':
       case 'complete': this.renderSession(); break;
       case 'manifest': this.renderManifest(); break;
       case 'ended': this.renderTerminal(); break;
@@ -700,8 +796,10 @@ export class GuestController {
     const fs = this.fileStates.get(file.id);
     const ext = file.name.includes('.') ? file.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
     const status = fs?.status || 'queued';
-    const row = el('li', { class: `file-row transfer-row${status === 'ready' ? ' is-complete' : ''}`, dataset: { guestId: file.id } },
+    const ready = status === 'ready' && fs?.blob instanceof Blob;
+    const row = el('li', { class: `file-row transfer-row${ready ? ' is-complete' : ''}`, dataset: { guestId: file.id } },
       el('div', { class: 'file-top' },
+        previewAction({ id: file.id, name: file.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
         el('div', { class: 'file-info' },
           el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
           el('div', { class: 'file-name-wrap' },
@@ -711,7 +809,11 @@ export class GuestController {
         ),
         el('div', { class: 'file-row-end' },
           el('span', { class: `file-state state-${status}`, 'data-guest-state': file.id, text: this.fileLabel(status) }),
-          fs?.blob ? el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.download'), onclick: () => this.saveFile(file.id) }) : null,
+          saveAction({
+            id: file.id, name: file.name, ready,
+            state: this.saver.get(file.id),
+            onSave: (id) => { void this.saver.save(id); },
+          }),
         ),
       ),
       withProgress
@@ -768,20 +870,27 @@ export class GuestController {
         ),
       ),
     );
-    this.screen(this.renderWorkspace([panel, this.renderGuestFilesPanel(files, false)], overlays));
+    this.screen(this.renderWorkspace([panel, this.renderGuestFilesPanel(files, true)], overlays));
     this.updateProgressUI();
   }
 
   renderSession() {
     const complete = this.phase === 'complete';
+    const storageBlocked = this.phase === 'storage';
     const files = this.manifest?.files || [];
     const overlays = [];
+    if (storageBlocked) {
+      overlays.push(el('div', { class: 'callout callout-danger', role: 'alert' },
+        el('strong', { text: t('app.storageBlockedTitle') }),
+        el('p', { text: t('app.storageBlockedBody') }),
+      ));
+    }
     if (this.hostGone) {
       overlays.push(this.calloutBox(t(complete ? 'app.hostEndedComplete' : 'app.hostEnded'), 'warn'));
     }
-    if (!this.transportOnline && this.phase !== 'connecting' && !complete) {
+    if (!this.transportOnline && this.phase !== 'connecting' && !complete && !storageBlocked) {
       overlays.push(this.calloutBox(this.phase === 'paused' ? t('app.directOffline') : t('app.connectionInterrupted'), 'warn'));
-    } else if (this.session && !this.wsOnline && !this.hostGone) {
+    } else if (this.session && !this.wsOnline && !this.hostGone && !storageBlocked) {
       overlays.push(this.calloutBox(t('app.signalingInterrupted'), 'info'));
     }
     if (this.phase === 'paused') {
@@ -817,10 +926,11 @@ export class GuestController {
         el('span', { id: 'guest-progress-file', class: 'progress-file' }),
         el('div', { class: 'guest-session-actions' }, ...actions),
       ),
-      complete ? null : el('p', { class: 'guest-session-note', text: t('app.stayOpen') }),
+      complete ? null : el('p', { class: 'guest-session-note', text: t(storageBlocked ? 'app.storageBlockedNote' : 'app.stayOpen') }),
     );
     this.screen(this.renderWorkspace([panel, this.renderGuestFilesPanel(files, true)], overlays));
     this.updateProgressUI();
+    this.player.refresh(this.previewItems());
   }
 
   sasBlock(sas) {

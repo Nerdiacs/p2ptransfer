@@ -38,7 +38,9 @@ export function downloadBlob(blob, filename) {
   document.body.append(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  // Native downloads can outlive a quick click; keep the object URL until the
+  // browser has had time to finish reading a large staged file.
+  setTimeout(() => URL.revokeObjectURL(url), 10 * 60 * 1000);
 }
 
 export function errorText(code) {

@@ -23,7 +23,57 @@ import (
 	"p2pft/internal/signaling"
 )
 
-const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2pft-worker"
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; worker-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2pft-worker"
+
+// The isolated preview runner is framed only by this same origin. Its sandbox
+// attribute gives it an opaque origin, so 'self' is not sufficient for its own
+// script/style. The response adds the validated request origin explicitly;
+// the runner may additionally decode blob image/media only.
+func previewCSP(host string, publicOrigins []string) string {
+	sources := []string{"'self'"}
+	seen := map[string]bool{"'self'": true}
+	add := func(source string) {
+		if !seen[source] {
+			seen[source] = true
+			sources = append(sources, source)
+		}
+	}
+	if validCSPHost(host) {
+		add("http://" + host)
+		add("https://" + host)
+	}
+	for _, origin := range publicOrigins {
+		if validCSPOrigin(origin) {
+			add(origin)
+		}
+	}
+	list := strings.Join(sources, " ")
+	return "default-src 'none'; script-src " + list + "; style-src " + list +
+		"; img-src blob:; media-src blob:; connect-src 'none'; frame-src 'none'; font-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors " + list +
+		"; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2pft-worker"
+}
+
+func validCSPOrigin(origin string) bool {
+	for _, scheme := range []string{"http://", "https://"} {
+		if rest, ok := strings.CutPrefix(origin, scheme); ok {
+			return validCSPHost(rest)
+		}
+	}
+	return false
+}
+
+func validCSPHost(host string) bool {
+	if host == "" || len(host) > 255 {
+		return false
+	}
+	for _, r := range host {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == ':' || r == '[' || r == ']' {
+			continue
+		}
+		return false
+	}
+	return true
+}
 
 // Server is the HTTP application. All static content is immutable and embedded.
 type Server struct {
@@ -31,6 +81,7 @@ type Server struct {
 	hub     *signaling.Hub
 	landing []byte
 	app     []byte
+	preview []byte
 	cssPath string
 	assets  map[string]asset
 	legal   map[string]map[string]string // page -> lang -> text
@@ -69,6 +120,9 @@ func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 		return nil, err
 	}
 	if s.app, err = fs.ReadFile(p2pft.Web, "app.html"); err != nil {
+		return nil, err
+	}
+	if s.preview, err = fs.ReadFile(p2pft.Web, "preview.html"); err != nil {
 		return nil, err
 	}
 
@@ -280,6 +334,10 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		s.writeHTML(w, r, s.landing)
 	case r.URL.Path == "/send":
 		s.writeHTML(w, r, s.app)
+	case r.URL.Path == "/preview":
+		w.Header().Set("Content-Security-Policy", previewCSP(r.Host, s.cfg.PublicOrigins))
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		s.writeHTML(w, r, s.preview)
 	case strings.HasPrefix(r.URL.Path, "/t/"):
 		rest := strings.TrimPrefix(r.URL.Path, "/t/")
 		if rest == "" || len(rest) > 64 || strings.Contains(rest, "/") {

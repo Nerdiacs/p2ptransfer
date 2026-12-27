@@ -37,6 +37,11 @@ async function openHost(browser, baseURL, { hooks = false } = {}) {
 
 async function openGuest(browser, baseURL) {
   const context = await browser.newContext({ acceptDownloads: true, baseURL });
+  // Existing download assertions exercise the native <a download> fallback.
+  // File System Access streaming is covered separately with a test picker.
+  await context.addInitScript(() => {
+    try { Object.defineProperty(window, 'showSaveFilePicker', { value: undefined, configurable: true }); } catch { /* ignore */ }
+  });
   const page = await context.newPage();
   const errors = trackErrors(page);
   return { context, page, errors };

@@ -76,7 +76,7 @@ func TestSecurityHeadersAndRoutes(t *testing.T) {
 			t.Fatalf("%s: empty body", path)
 		}
 		csp := res.Header.Get("Content-Security-Policy")
-		for _, want := range []string{"default-src 'none'", "script-src 'self'", "manifest-src 'self'", "connect-src 'self'", "worker-src 'self'", "frame-ancestors 'none'", "trusted-types p2pft-worker", "require-trusted-types-for 'script'"} {
+		for _, want := range []string{"default-src 'none'", "script-src 'self'", "manifest-src 'self'", "connect-src 'self'", "worker-src 'self'", "frame-src 'self'", "frame-ancestors 'none'", "trusted-types p2pft-worker", "require-trusted-types-for 'script'"} {
 			if !strings.Contains(csp, want) {
 				t.Errorf("%s: CSP missing %q: %s", path, want, csp)
 			}
@@ -100,6 +100,68 @@ func TestSecurityHeadersAndRoutes(t *testing.T) {
 	res, _ := get(t, ts.URL+"/")
 	if !strings.Contains(res.Header.Get("Content-Type"), "text/html") {
 		t.Fatalf("landing content type: %q", res.Header.Get("Content-Type"))
+	}
+}
+
+func TestPreviewRunnerIsFramedWithNarrowCSP(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t, "")
+	res, body := get(t, ts.URL+"/preview")
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("preview status %d", res.StatusCode)
+	}
+	if !strings.Contains(body, `<script defer src="/assets/`) || !strings.Contains(body, `<link rel="stylesheet" href="/assets/`) {
+		t.Fatalf("preview missing hashed assets: %s", body)
+	}
+	if strings.Contains(body, "{{") || strings.Contains(body, "<script>") {
+		t.Fatalf("preview contains placeholder or inline script")
+	}
+	csp := res.Header.Get("Content-Security-Policy")
+	origin := strings.TrimPrefix(ts.URL, "http://")
+	for _, want := range []string{
+		"default-src 'none'", "script-src 'self' http://" + origin + " https://" + origin,
+		"style-src 'self' http://" + origin + " https://" + origin,
+		"img-src blob:", "media-src blob:", "connect-src 'none'", "frame-src 'none'",
+		"object-src 'none'", "frame-ancestors 'self' http://" + origin + " https://" + origin,
+		"require-trusted-types-for 'script'",
+	} {
+		if !strings.Contains(csp, want) {
+			t.Errorf("preview CSP missing %q: %s", want, csp)
+		}
+	}
+	for _, bad := range []string{"unsafe-inline", "unsafe-eval", "*", "data:", "http:;", "https:;"} {
+		if strings.Contains(csp, bad) {
+			t.Errorf("preview CSP too permissive (%q): %s", bad, csp)
+		}
+	}
+	if res.Header.Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Errorf("preview X-Frame-Options = %q", res.Header.Get("X-Frame-Options"))
+	}
+	if res.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("preview cache-control = %q", res.Header.Get("Cache-Control"))
+	}
+	// The main app remains non-frameable and keeps its stricter framing policy.
+	mainRes, _ := get(t, ts.URL+"/send")
+	if mainRes.Header.Get("X-Frame-Options") != "DENY" {
+		t.Errorf("app X-Frame-Options = %q", mainRes.Header.Get("X-Frame-Options"))
+	}
+}
+
+func TestPreviewCSPRejectsHostInjection(t *testing.T) {
+	t.Parallel()
+	for _, host := range []string{"", "bad host", "evil.test; script-src *", "evil.test/path", "user@evil.test", "evil.test\"", "evil.test\\x"} {
+		if validCSPHost(host) {
+			t.Errorf("host %q accepted", host)
+		}
+	}
+	for _, host := range []string{"localhost", "127.0.0.1:8080", "[::1]:8443", "example.test"} {
+		if !validCSPHost(host) {
+			t.Errorf("host %q rejected", host)
+		}
+	}
+	csp := previewCSP("localhost:8080", []string{"https://app.example", "https://bad.example; script-src *"})
+	if !strings.Contains(csp, "https://app.example") || strings.Contains(csp, "bad.example") {
+		t.Errorf("public origin filtering failed: %s", csp)
 	}
 }
 

@@ -5,6 +5,7 @@ import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
 import { setWindowTitle, errorText } from './chrome.js';
+import { FileSaver } from './file-saver.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
@@ -14,6 +15,8 @@ import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { sanitizeFilename } from '../core/manifest.js';
 import { SecureSession } from '../protocol/session.js';
+import { PreviewPlayer } from '../preview/player.js';
+import { previewAction, saveAction } from '../preview/entry-actions.js';
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EDITABLE = new Set(['idle', 'waiting']);
 
@@ -88,6 +91,15 @@ export class HostController {
     this.clientSeq = 0;
     this.transferFiles = [];
     this.transferLocked = false;
+    this.saver = new FileSaver({
+      root: this.root,
+      lookup: (fileId) => {
+        const f = this.transferFiles.find((x) => x.id === fileId);
+        if (!f || !(f.blob instanceof Blob)) return null;
+        return { name: f.name, blob: f.blob };
+      },
+    });
+    this.player = new PreviewPlayer();
     this.speed = new SpeedMeter();
     this.destroyed = false;
     this.dropOverlay = null;
@@ -190,6 +202,8 @@ export class HostController {
   dispose() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.player.close(false);
+    this.saver.clear();
     this.roomAttempt += 1;
     for (const c of this.clients.values()) {
       try { c.session?.dispose(); } catch { /* ignore */ }
@@ -216,11 +230,28 @@ export class HostController {
   }
 
   onLocaleChange() {
+    const out = [];
+    for (const f of this.transferFiles) {
+      if (f.blob instanceof Blob) out.push({ id: f.id, name: f.name, blob: f.blob });
+    }
+    return out;
+  }
+
+  openPreview(fileId, trigger) {
+    if (this.destroyed || !this.previewItems().some((item) => item.id === fileId)) return;
+    this.player.open(this.previewItems(), fileId, {
+      trigger,
+      restoreFocus: () => this.root.querySelector(`[data-preview-id="${Number(fileId)}"]`),
+    });
+  }
+
+  onLocaleChange() {
     this.render();
     this.updateBg();
     this.updateClientProgressUI();
     if (this.dropOverlay && !this.dropOverlay.hidden) this.updateDropOverlayText();
     this.refreshMetadataWindow();
+    this.player.onLocaleChange();
   }
 
   isFileDrag(ev) {
@@ -779,6 +810,8 @@ export class HostController {
       this.transferLocked = false;
       this.transferFiles = [];
       this.speed.reset();
+      this.player.refresh([]);
+      this.saver.clear();
     }
     this.render();
     this.updateBg();
@@ -818,7 +851,8 @@ export class HostController {
     }
     if (!this.transferLocked) {
       this.transferLocked = true;
-      this.transferFiles = items.map(({ id, name, size }) => ({ id, name, size }));
+      this.saver.clear();
+      this.transferFiles = items.map(({ id, name, size, blob }) => ({ id, name, size, blob }));
     }
     c.session = session;
     c.accepted = true;
@@ -959,6 +993,8 @@ export class HostController {
     this.transferLocked = false;
     this.transferFiles = [];
     this.speed.reset();
+    this.player.close(false);
+    this.saver.clear();
     this.phase = 'ended';
     this.terminal = { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', isError: false };
     this.notice = null;
@@ -1226,6 +1262,7 @@ export class HostController {
     }
     this.screen(this.renderWorkspace(this.renderHostStream(), overlays));
     this.updateClientProgressUI();
+    this.player.refresh(this.previewItems());
   }
 
   renderTerminal() {
@@ -1393,8 +1430,10 @@ export class HostController {
     const list = el('ul', { class: 'file-list transfer-list' });
     for (const f of items) {
       const ext = f.name.includes('.') ? f.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
+      const ready = f.blob instanceof Blob;
       list.append(el('li', { class: 'file-row transfer-row', dataset: { transferId: f.id } },
         el('div', { class: 'file-top' },
+          previewAction({ id: f.id, name: f.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
           el('div', { class: 'file-info' },
             el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
             el('div', { class: 'file-name-wrap' },
@@ -1402,7 +1441,14 @@ export class HostController {
               el('span', { class: 'file-sub', text: formatBytes(f.size, getLocale()) }),
             ),
           ),
-          el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
+          el('div', { class: 'file-row-end' },
+            el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
+            saveAction({
+              id: f.id, name: f.name, ready,
+              state: this.saver.get(f.id),
+              onSave: (id) => { void this.saver.save(id); },
+            }),
+          ),
         ),
       ));
     }

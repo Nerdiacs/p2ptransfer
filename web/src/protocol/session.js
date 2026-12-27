@@ -14,6 +14,7 @@ import { MerkleAccumulator } from '../core/merkle.js';
 import { validateManifest } from '../core/manifest.js';
 import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } from '../core/padding.js';
 import { ProtocolError } from '../core/errors.js';
+import { createMemoryFileSink } from '../staging/memory.js';
 
 const HELLO_PREFIX = 'p2pft1:hello:';
 const HELLO_RE = /^p2pft1:hello:([A-Za-z0-9_-]{22})$/;
@@ -66,6 +67,7 @@ export class SecureSession {
    * @param {(type:string, detail:object)=>void} opts.onEvent
    * @param {Array<{id:number,name:string,size:number,root:string,blob:Blob}>} [opts.files] host only
    * @param {'balanced'|'strong'|'off'} [opts.paddingMode]
+   * @param {(fileId:number,size:number)=>Promise<{append(chunk:Uint8Array):Promise<void>,commit():Promise<Blob>,discard():Promise<void>}>} [opts.createFileSink] guest receiver sink factory
    */
   constructor(opts) {
     if (!opts || (opts.role !== 'h' && opts.role !== 'g')) throw new Error('invalid role');
@@ -79,6 +81,10 @@ export class SecureSession {
     this.emitFn = opts.onEvent ?? (() => {});
     this.paddingMode = PADDING_MODES.includes(opts.paddingMode) ? opts.paddingMode : 'balanced';
     this.pad = new PadPool();
+    this.createFileSink = typeof opts.createFileSink === 'function'
+      ? opts.createFileSink
+      : (fileId, size) => Promise.resolve(createMemoryFileSink(size));
+    this.pendingData = new Set();
 
     this.t = null;
     this.ended = false;
@@ -447,8 +453,8 @@ export class SecureSession {
 
   async _sendResumeState(t) {
     try {
-      const state = this._buildResumeState();
-      if (t.closed || t !== this.t) return;
+      const state = await this._buildResumeState();
+      if (this.ended || !state || t.closed || t !== this.t) return;
       await this._queueControl(t, state);
     } catch (err) {
       if (t === this.t && !t.closed) this._protocolFailure(err);
@@ -486,7 +492,13 @@ export class SecureSession {
     if (!t.cryptoReady) fail('frame_before_hello');
     const frame = new Uint8Array(data);
     if (this.role === 'g' && frame.length === DATA_RECORD_BYTES) {
-      await this._onDataFrame(t, frame);
+      const work = this._onDataFrame(t, frame);
+      this.pendingData.add(work);
+      try {
+        await work;
+      } finally {
+        this.pendingData.delete(work);
+      }
       return;
     }
     const object = await decodeControl(t.ctrlRecvKey, this.transcriptHash, frame, t.recvCounter);
@@ -834,7 +846,7 @@ export class SecureSession {
 
   _newGuestFileState(file) {
     return {
-      bytes: 0, parts: [], verified: false, blob: null, epoch: 0, recordCount: 0,
+      bytes: 0, sink: null, verified: false, blob: null, epoch: 0, recordCount: 0,
       epochStartBytes: 0, key: null, keyEpoch: -1, merkle: new MerkleAccumulator(file.size),
     };
   }
@@ -881,8 +893,16 @@ export class SecureSession {
     this.emit('declined-local', {});
   }
 
-  _buildResumeState() {
-    if (!this.manifest || this.manifestState !== 'accepted') return { t: 'resume_state', accepted: false, files: [] };
+  async _settlePendingData() {
+    while (this.pendingData.size) await Promise.allSettled(Array.from(this.pendingData));
+  }
+
+  async _buildResumeState() {
+    // An old transport may still be writing its last authenticated chunk when
+    // the replacement transport authenticates. Resume only after that write
+    // settles so the reported offset matches the staged bytes.
+    await this._settlePendingData();
+    if (this.ended || !this.manifest || this.manifestState !== 'accepted') return { t: 'resume_state', accepted: false, files: [] };
     const files = [];
     for (const f of this.manifest.files) {
       const st = this.guestFiles.get(f.id);
@@ -949,7 +969,23 @@ export class SecureSession {
 
     if (rec.kind === RECORD_DATA) {
       if (st.bytes + rec.data.length > file.size) fail('data_overflow');
-      st.parts.push(rec.data);
+      if (!st.sink) {
+        try {
+          st.sink = await this.createFileSink(file.id, file.size);
+          if (!st.sink || typeof st.sink.append !== 'function' || typeof st.sink.commit !== 'function' || typeof st.sink.discard !== 'function') {
+            throw new Error('invalid_sink');
+          }
+        } catch (err) {
+          this._storageFailure(err);
+          return;
+        }
+      }
+      try {
+        await st.sink.append(rec.data);
+      } catch (err) {
+        this._storageFailure(err);
+        return;
+      }
       st.bytes += rec.data.length;
       await st.merkle.update(rec.data);
       if (t.closed || t !== this.t || this.ended) return;
@@ -960,23 +996,39 @@ export class SecureSession {
       const actual = await st.merkle.finalize();
       const expected = b64uDecode(file.root);
       if (!expected || !timingSafeEqual(actual, expected)) fail('file_integrity');
-      const blob = new Blob(st.parts, { type: 'application/octet-stream' });
-      if (blob.size !== file.size) fail('file_incomplete');
-      st.parts = [];
+      if (!st.sink) {
+        try {
+          st.sink = await this.createFileSink(file.id, file.size);
+        } catch (err) {
+          this._storageFailure(err);
+          return;
+        }
+      }
+      let blob;
+      try {
+        blob = await st.sink.commit();
+      } catch (err) {
+        this._storageFailure(err);
+        return;
+      }
+      if (!(blob instanceof Blob) || blob.size !== file.size) {
+        this._storageFailure(new Error('invalid_staged_file'));
+        return;
+      }
+      st.sink = null;
       st.merkle = null;
       st.blob = blob;
       st.verified = true;
       st.key = null;
       st.keyEpoch = -1;
+      if (t.closed || t !== this.t || this.ended) {
+        if (!this.ended) this._announceGuestFile(file, st);
+        return;
+      }
       await this._queueControl(t, { t: 'ack', fileId: file.id, epoch, next: st.recordCount, bytes: st.bytes });
       await this._queueControl(t, { t: 'file_done', fileId: file.id, epoch });
-      if (t.closed || t !== this.t || this.ended) return;
-      this.emit('file-ready', { fileId: file.id, name: file.name, blob });
-      this._guestProgress(file, st);
-      if (!this.completed && this.manifest.files.every((f) => this.guestFiles.get(f.id).verified)) {
-        this.completed = true;
-        this.emit('complete', {});
-      }
+      if (this.ended) return;
+      this._announceGuestFile(file, st);
       return;
     } else {
       fail('data_kind');
@@ -990,6 +1042,36 @@ export class SecureSession {
       if (t.closed || t !== this.t || this.ended) return;
       this._guestProgress(file, st);
     }
+  }
+
+  _announceGuestFile(file, st) {
+    this.emit('file-ready', { fileId: file.id, name: file.name, blob: st.blob });
+    this._guestProgress(file, st);
+    if (!this.completed && this.manifest.files.every((f) => this.guestFiles.get(f.id)?.verified)) {
+      this.completed = true;
+      this.emit('complete', {});
+    }
+  }
+
+  _discardUnverifiedSinks() {
+    for (const st of this.guestFiles?.values?.() || []) {
+      if (!st || st.verified || !st.sink) continue;
+      const sink = st.sink;
+      st.sink = null;
+      void Promise.resolve(sink.discard()).catch(() => {});
+    }
+  }
+
+  _storageFailure(err) {
+    if (this.ended) return;
+    this.ended = true;
+    this._cancelRetry();
+    const t = this.t;
+    if (t) this._cancelRunner(t);
+    this._discardUnverifiedSinks();
+    this._teardownTransport(t);
+    const code = err && typeof err.code === 'string' && /^storage_[a-z_]{1,24}$/.test(err.code) ? err.code : 'storage_error';
+    this.emit('storage-error', { code });
   }
 
   // ------------------------------------------------------- control / lifecycle
@@ -1019,6 +1101,7 @@ export class SecureSession {
     if (this.ended) return;
     this.ended = true;
     this._cancelRetry();
+    this._discardUnverifiedSinks();
     const t = this.t;
     if (t) this._cancelRunner(t);
     if (t && t.authenticated) await this._queueControl(t, { t: 'bye' });
@@ -1029,11 +1112,13 @@ export class SecureSession {
   /** Close immediately without signaling; used on page unload or UI reset. */
   dispose() {
     if (this.ended) {
+      this._discardUnverifiedSinks();
       this._teardownTransport(this.t);
       return;
     }
     this.ended = true;
     this._cancelRetry();
+    this._discardUnverifiedSinks();
     this._teardownTransport(this.t);
   }
 
@@ -1041,6 +1126,7 @@ export class SecureSession {
     if (this.ended) return;
     this.ended = true;
     this._cancelRetry();
+    this._discardUnverifiedSinks();
     this._teardownTransport(this.t);
     this.emit(event, detail);
   }
@@ -1054,6 +1140,7 @@ export class SecureSession {
     if (this.ended) return;
     this.ended = true;
     this._cancelRetry();
+    this._discardUnverifiedSinks();
     const t = this.t;
     if (t) this._cancelRunner(t);
     const finish = () => {

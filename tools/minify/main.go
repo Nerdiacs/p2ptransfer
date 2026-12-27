@@ -82,9 +82,19 @@ func main() {
 	if err != nil {
 		die("landing bundle: %v", err)
 	}
-	css, err := bundleCSS(*webDir, minify)
+	css, err := bundleCSS(*webDir, "src/app.css", "app", minify)
 	if err != nil {
 		die("css bundle: %v", err)
+	}
+	// Classic (IIFE) script: a sandboxed opaque-origin document cannot use a
+	// CORS-mode module fetch for its own same-origin bundle.
+	preview, err := bundle(*webDir, "preview", "src/preview/frame.js", api.FormatIIFE, nil, minify)
+	if err != nil {
+		die("preview bundle: %v", err)
+	}
+	previewCSS, err := bundleCSS(*webDir, "src/preview/frame.css", "preview", minify)
+	if err != nil {
+		die("preview css bundle: %v", err)
 	}
 
 	staticURLs, staticAssets, err := buildStaticAssets(*webDir)
@@ -97,7 +107,7 @@ func main() {
 	}
 	webmanifest := hashedAsset("site", ".webmanifest", webmanifestData)
 
-	allAssets := []asset{worker, app, landing, css}
+	allAssets := []asset{worker, app, landing, css, preview, previewCSS}
 	allAssets = append(allAssets, staticAssets...)
 	allAssets = append(allAssets, webmanifest)
 	for _, a := range allAssets {
@@ -107,10 +117,12 @@ func main() {
 	}
 
 	buildManifest := map[string]string{
-		"worker":  workerURL,
-		"app":     "/assets/" + app.name,
-		"landing": "/assets/" + landing.name,
-		"css":     "/assets/" + css.name,
+		"worker":     workerURL,
+		"app":        "/assets/" + app.name,
+		"landing":    "/assets/" + landing.name,
+		"css":        "/assets/" + css.name,
+		"preview":    "/assets/" + preview.name,
+		"previewCss": "/assets/" + previewCSS.name,
 	}
 	manifestJSON, err := json.Marshal(buildManifest)
 	if err != nil {
@@ -128,16 +140,17 @@ func main() {
 	if err != nil {
 		die("static assets: %v", err)
 	}
-	for _, page := range []struct{ src, dst, js string }{
-		{"index.html", "index.html", buildManifest["landing"]},
-		{"app.html", "app.html", buildManifest["app"]},
+	for _, page := range []struct{ src, dst, js, css string }{
+		{"index.html", "index.html", buildManifest["landing"], buildManifest["css"]},
+		{"app.html", "app.html", buildManifest["app"], buildManifest["css"]},
+		{"preview.html", "preview.html", buildManifest["preview"], buildManifest["previewCss"]},
 	} {
 		raw, err := os.ReadFile(filepath.Join(*webDir, page.src))
 		if err != nil {
 			die("read %s: %v", page.src, err)
 		}
 		html := strings.NewReplacer(
-			"{{CSS}}", buildManifest["css"],
+			"{{CSS}}", page.css,
 			"{{JS}}", page.js,
 			"{{MANIFEST}}", "/assets/"+webmanifest.name,
 			"{{FAVICON}}", favicon,
@@ -154,8 +167,8 @@ func main() {
 		}
 	}
 
-	fmt.Printf("%s: built %s (%d B), %s (%d B), %s (%d B), %s (%d B)\n",
-		*mode, app.name, len(app.data), landing.name, len(landing.data), worker.name, len(worker.data), css.name, len(css.data))
+	fmt.Printf("%s: built %s (%d B), %s (%d B), %s (%d B), %s (%d B), preview %s (%d B)\n",
+		*mode, app.name, len(app.data), landing.name, len(landing.data), worker.name, len(worker.data), css.name, len(css.data), preview.name, len(preview.data))
 }
 
 func buildStaticAssets(webDir string) (map[string]string, []asset, error) {
@@ -328,9 +341,9 @@ func bundle(webDir, name, entry string, format api.Format, defines map[string]st
 	return asset{name: base, hash: strings.ToLower(hash), data: out.Contents}, nil
 }
 
-func bundleCSS(webDir string, minify bool) (asset, error) {
+func bundleCSS(webDir, entry, name string, minify bool) (asset, error) {
 	res := api.Build(api.BuildOptions{
-		EntryPoints:       []string{filepath.Join(webDir, "src/app.css")},
+		EntryPoints:       []string{filepath.Join(webDir, entry)},
 		Bundle:            true,
 		Write:             false,
 		Outdir:            filepath.Join(webDir, ".asset-tmp"),
@@ -350,7 +363,7 @@ func bundleCSS(webDir string, minify bool) (asset, error) {
 	}
 	out := res.OutputFiles[0]
 	base := strings.ToLower(stripExt(out.Path)) + ".css"
-	hash := strings.TrimPrefix(stripExt(out.Path), "app.")
+	hash := strings.TrimPrefix(stripExt(out.Path), name+".")
 	return asset{name: base, hash: strings.ToLower(hash), data: out.Contents}, nil
 }
 

@@ -28,7 +28,7 @@ RELEASE_BIN := $(RELEASE_DIR)/p2pft
 
 FEATURE_DIRS := assets cmd/p2pft internal/config internal/signaling internal/stats internal/webapp internal/devserver \
 	internal/protocoltest web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
-	web/src/bg web/src/net web/src/workers web/src/pwa web/tests web/static tools/minify tools/dev tools/icons e2e docs
+	web/src/bg web/src/net web/src/workers web/src/pwa web/src/preview web/src/staging web/tests web/static tools/minify tools/dev tools/icons e2e docs
 
 .DEFAULT_GOAL := all
 .PHONY: all help build release dev assets assets-dev assets-release icons run test test-all test-go test-go-devserver \
