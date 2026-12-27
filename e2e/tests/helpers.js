@@ -127,8 +127,8 @@ export function randomBytes(size) {
   return out;
 }
 
-export async function expectNoConsoleErrors(errors) {
-  // Ignore browser-generated network noise for favicon if a browser requests it on its own.
-  const relevant = errors.filter((e) => !/favicon\.ico/.test(e));
+export async function expectNoConsoleErrors(errors, allowed = []) {
+  // Ignore favicon noise and failures explicitly exercised by a test.
+  const relevant = errors.filter((e) => !/favicon\.ico/.test(e) && !allowed.some((pattern) => pattern.test(e)));
   expect(relevant, relevant.join('\n')).toEqual([]);
 }

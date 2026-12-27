@@ -1421,7 +1421,7 @@ test('landing background animates without stats and avoids backdrop blur', async
     return style.backdropFilter || style.webkitBackdropFilter || 'none';
   }));
   expect(filters.every((value) => value === 'none')).toBe(true);
-  await expectNoConsoleErrors(errors);
+  await expectNoConsoleErrors(errors, [/status of 503/]);
 });
 
 test('landing background stays static when reduced motion is requested', async ({ page }) => {

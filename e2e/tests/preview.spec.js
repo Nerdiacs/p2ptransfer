@@ -447,7 +447,6 @@ test('mp3 preview fills the stage and animates when runner animation frames are 
     window.cancelAnimationFrame = () => {};
   });
   await acceptClient(host, guest, link);
-  await guest.page.getByRole('button', { name: 'Accept & receive' }).click();
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
   await guest.page.locator('.preview-open:not(:disabled)').click();
   const dialog = guest.page.locator('.preview-player');
