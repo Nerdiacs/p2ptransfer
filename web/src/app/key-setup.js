@@ -155,7 +155,7 @@ export function renderKeySetupPanel(state = {}) {
       el('span', { class: 'key-setup-check' }),
     ),
     el('h2', { 'data-setup-title': '', text: t(view.titleKey) }),
-    el('p', { class: 'muted', 'data-setup-body': '', text: t('app.setupBody') }),
+    el('p', { class: 'muted', text: t('app.setupBody') }),
     el('div', { class: 'key-setup-progress-row' },
       el('span', { class: 'key-setup-percent', 'aria-hidden': 'true', 'data-setup-percent': '', text: formatKeySetupPercent(view.progress) }),
       el('progress', {

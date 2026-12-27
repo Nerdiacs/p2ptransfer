@@ -1777,10 +1777,10 @@ export class HostController {
       ),
     );
     const showSwitch = entry.eligible === true;
-    const switchLocked = Boolean(entry.shareAccepted) || !this.isEditable();
     const stripSwitch = () => toggleSwitch({
-      checked: Boolean(entry.stripMetadata), disabled: switchLocked,
-      className: `file-strip${entry.shareAccepted ? ' is-readonly' : ''}`,
+      checked: Boolean(entry.stripMetadata),
+      disabled: Boolean(entry.shareAccepted) || !this.isEditable(),
+      className: 'file-strip',
       label: t('app.stripMetadata'), ariaLabel: t('app.stripMetadata'),
       onchange: (checked) => this.setFileStrip(entry, checked),
     });
