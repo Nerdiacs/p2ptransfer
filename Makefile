@@ -27,7 +27,7 @@ DEV_BIN := $(DEV_DIR)/p2ptransfer
 RELEASE_BIN := $(RELEASE_DIR)/p2ptransfer
 
 FEATURE_DIRS := assets cmd/p2ptransfer internal/config internal/signaling internal/stats internal/webapp internal/devserver \
-	internal/protocoltest web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
+	internal/protocoltest internal/stun web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
 	web/src/bg web/src/net web/src/workers web/src/pwa web/src/preview web/src/staging web/tests web/static tools/minify tools/dev tools/icons e2e docs
 
 .DEFAULT_GOAL := all
