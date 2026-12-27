@@ -508,6 +508,7 @@ export class SecureSession {
     } catch {
       if (t) this._teardownTransport(t);
       this.emit('transport', { state: 'offline' });
+      if (this.role === 'h') this._scheduleRetry();
       return;
     }
     (async () => {

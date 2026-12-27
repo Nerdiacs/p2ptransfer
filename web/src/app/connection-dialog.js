@@ -25,7 +25,6 @@ export function connectionDialogCopy(view = {}) {
 export class ConnectionDialog {
   constructor({ onRequestLeave } = {}) {
     this.onRequestLeave = onRequestLeave;
-    this.previousFocus = document.activeElement;
     this.titleId = 'connection-dialog-title';
     this.heading = el('h2', { 'data-connection-dialog-heading': '' });
     this.body = el('p', { class: 'muted connection-dialog-body', 'data-connection-dialog-body': '' });
