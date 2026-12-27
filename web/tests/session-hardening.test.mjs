@@ -245,6 +245,51 @@ test('host bounds ignored sync controls and guest control traffic', async () => 
   assert.equal(s._allowGuestControl(budget, 300), false);
 });
 
+test('each manifest resync gets its own bounded stale-control allowance', async () => {
+  const s = await hostSession();
+  const t = fakeTransport('h');
+  const events = [];
+  s.emitFn = (type) => events.push(type);
+  s.t = t;
+  s.manifestAccepted = true;
+  s.guestRev = s.manifest.rev;
+  s.guestFiles = new Map([[1, { bytes: 0, epoch: 0, verified: false }]]);
+  s._queueControl = async () => true;
+  let fileDone = null;
+  const runner = {
+    file: s.manifest.files[0], cancelled: false, waiters: new Set(),
+    resolveFileDone: (ok) => { fileDone = ok; },
+  };
+  t.runner = runner;
+
+  const ack = { t: 'ack', fileId: 1, epoch: 0, next: 8, bytes: 8 };
+  assert.equal(s.updateFiles({ t: 'manifest', rev: 2, files: [] }, []), true);
+  assert.equal(t.runner, null);
+  assert.equal(runner.cancelled, true);
+  assert.equal(fileDone, false);
+  assert.equal(events.some((type) => ['fatal', 'ended-local', 'peer-ended'].includes(type)), false);
+  for (let i = 0; i < MAX_IGNORED_SYNC_CONTROLS; i += 1) {
+    assert.doesNotThrow(() => s._handleAck(t, ack));
+  }
+  s._handleManifestUpdateOk(t, { t: 'manifest_update_ok', rev: 2, files: [] });
+
+  const data = new Uint8Array([1, 2, 3, 4]);
+  const root = rootToB64(await computeMerkleRoot(new Blob([data])));
+  const entry = { id: 2, name: 'b.bin', size: data.length, root, blob: new Blob([data]) };
+  assert.equal(s.updateFiles({
+    t: 'manifest', rev: 3, files: [{ id: 2, name: 'b.bin', size: data.length, root }],
+  }, [entry]), true);
+  assert.equal(t.ignoredSyncControls, 0);
+  for (let i = 0; i < MAX_IGNORED_SYNC_CONTROLS; i += 1) {
+    assert.doesNotThrow(() => s._handleAck(t, ack));
+  }
+  s._handleManifestUpdateOk(t, {
+    t: 'manifest_update_ok', rev: 3, files: [{ id: 2, verified: false, bytes: 0, epoch: 0 }],
+  });
+  assert.equal(events.includes('fatal'), false);
+  assert.equal(s.ended, false);
+});
+
 test('untrusted signaling is rate-limited per type and cannot churn unauth transports', async () => {
   const { hostConn, guestConn } = await pair('h');
   const host = new SecureSession({ role: 'h', connection: hostConn, iceServers: [], sendSignal: () => true, onEvent: () => {} });

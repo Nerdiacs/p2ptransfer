@@ -192,6 +192,10 @@ export class SecureSession {
     }
     if (t.runner) this._cancelRunner(t);
     const target = this.manifest;
+    // Stale controls belong to this update crossing the channel. Keeping one
+    // bounded allowance per resync prevents ordinary edits accumulating into
+    // a false control-flood failure over a long-lived transport.
+    t.ignoredSyncControls = 0;
     this.pendingUpdate = target;
     void this._queueControl(t, { t: 'manifest_update', rev: target.rev, files: target.files });
   }
