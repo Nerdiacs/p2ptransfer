@@ -5,6 +5,7 @@ import {
 } from '../src/app/metrics.js';
 import { MODES, buildScene, sceneLaneCount, scenePulseCount } from '../src/bg/scene.js';
 import { clientNameFromPublicKey } from '../src/app/client-name.js';
+import { pageSlice, fitPageSize } from '../src/app/pagination.js';
 import { formatCount, parseCount } from '../src/app/format.js';
 import { loadStats } from '../src/app/config.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../src/net/retry.js';
@@ -84,6 +85,15 @@ test('client names derive deterministically from the public key', () => {
     names.add(clientNameFromPublicKey(sample));
   }
   assert.ok(names.size > 100, `expected a useful spread, got ${names.size}`);
+});
+
+test('desktop pagination clamps pages and measures row fit', () => {
+  const last = pageSlice([1, 2, 3, 4, 5], 2, 99, false);
+  assert.deepEqual(last, { items: [5], page: 3, pages: 3 });
+  assert.deepEqual(pageSlice([1, 2, 3], 2, 2, true), { items: [1, 2, 3], page: 1, pages: 1 });
+  const viewport = { clientHeight: 100, querySelectorAll: () => [{ offsetHeight: 30 }, { offsetHeight: 40 }] };
+  assert.deepEqual(fitPageSize(viewport, '.file-row', 0, 1), { unit: 40, size: 2 });
+  assert.deepEqual(fitPageSize(null, '.file-row', 40, 2), { unit: 40, size: 2 });
 });
 
 test('scene drivers change with files, clients, type mix and speed', () => {

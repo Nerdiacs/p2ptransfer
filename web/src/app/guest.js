@@ -6,6 +6,7 @@ import { formatBytes, percent } from './format.js';
 import { setWindowTitle, downloadBlob } from './chrome.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
+import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
 import { RelaySocket } from '../net/signaling.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
@@ -610,27 +611,14 @@ export class GuestController {
   }
 
   slicePage(items) {
-    if (this.isCompactLayout()) return { items: Array.from(items), page: 1, pages: 1 };
-    const pages = Math.max(1, Math.ceil(items.length / this.filePageSize));
-    const raw = this.filePage;
-    const page = Math.min(pages, Math.max(1, Number.isFinite(raw) ? Math.trunc(raw) : 1));
-    this.filePage = page;
-    return { items: items.slice((page - 1) * this.filePageSize, page * this.filePageSize), page, pages };
+    const result = pageSlice(items, this.filePageSize, this.filePage, this.isCompactLayout());
+    this.filePage = result.page;
+    return result;
   }
 
   renderPager(page, pages) {
     if (this.isCompactLayout()) return null;
-    return el('div', { class: 'pager', dataset: { guestPager: '' } },
-      el('button', {
-        type: 'button', class: 'btn btn-ghost btn-small pager-btn', text: t('app.prevPage'),
-        disabled: page <= 1, onclick: () => this.setPage(page - 1),
-      }),
-      el('span', { class: 'pager-label', text: t('app.pageStatus', { page, pages }) }),
-      el('button', {
-        type: 'button', class: 'btn btn-ghost btn-small pager-btn', text: t('app.nextPage'),
-        disabled: page >= pages, onclick: () => this.setPage(page + 1),
-      }),
-    );
+    return buildPager(page, pages, 'guestPager', (next) => this.setPage(next));
   }
 
   setPage(page) {
@@ -650,18 +638,10 @@ export class GuestController {
     if (this.destroyed || this.isCompactLayout()) return;
     const viewport = this.root.querySelector('[data-guest-viewport]');
     if (!viewport) return;
-    const gap = 8;
-    const rows = Array.from(viewport.querySelectorAll('.file-row'));
-    let nextUnit = this.fileRowUnit;
-    if (rows.length) {
-      const tallest = Math.max(...rows.map((row) => row.offsetHeight));
-      if (tallest > nextUnit) nextUnit = tallest;
-    }
-    if (!nextUnit || viewport.clientHeight <= 0) return;
-    const size = Math.max(1, Math.floor((viewport.clientHeight + gap) / (nextUnit + gap)));
-    if (nextUnit !== this.fileRowUnit || size !== this.filePageSize) {
-      this.fileRowUnit = nextUnit;
-      this.filePageSize = size;
+    const fit = fitPageSize(viewport, '.file-row', this.fileRowUnit, this.filePageSize);
+    if (fit.unit !== this.fileRowUnit || fit.size !== this.filePageSize) {
+      this.fileRowUnit = fit.unit;
+      this.filePageSize = fit.size;
       this.render();
     }
   }
