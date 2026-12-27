@@ -1,8 +1,8 @@
 services:
   p2ptransfer:
-    # Replace the owner if this is a fork. Pin a version tag or digest in
-    # production; :latest is the convenient example requested for upgrades.
-    image: ghcr.io/nerdiacs/p2ptransfer:latest
+    # Defaults to :latest for convenience; override with a version tag or digest
+    # in docker/.env. Replace the owner if this is a fork.
+    image: ${P2PTRANSFER_IMAGE:-ghcr.io/nerdiacs/p2ptransfer:latest}
     restart: unless-stopped
     ports:
       # HTTP is loopback-only for docker/nginx.example.conf or another local TLS proxy.

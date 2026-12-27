@@ -43,10 +43,12 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   -e P2PTRANSFER_STUN_URL=stun:localhost:3478 p2ptransfer:local
 ```
 
-Release deployments can use [docker/compose.yaml](docker/compose.yaml) (GHCR `:latest` image):
+Release deployments can use [docker/compose.yaml](docker/compose.yaml) (GHCR `:latest` image by default):
 
 ```sh
-docker compose -f docker/compose.yaml up -d
+cp docker/.env.example docker/.env
+# Edit docker/.env for the deployment and set a persistent session secret.
+docker compose --env-file docker/.env -f docker/compose.yaml up -d
 ```
 
 The example binds HTTP to `127.0.0.1:8080` for a local TLS proxy. [docker/nginx.example.conf](docker/nginx.example.conf) terminates TLS, redirects HTTP, forwards WebSocket upgrades and overwrites `X-Forwarded-For`; replace its example hostname and certificate paths before installing it. Published releases and images are described in [docs/releasing.md](docs/releasing.md).
