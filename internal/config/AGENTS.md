@@ -4,4 +4,5 @@ Single source of runtime configuration (`Config`, `ICEServer`, `LoadFromEnv`, `V
 - `P2PTRANSFER_SESSION_SECRET` is 32 bytes unpadded base64url; if absent a random secret is generated per start (`SecretFromEnv=false`).
 - ICE server URLs are limited to `stun:`, `stuns:`, `turn:`, `turns:` and ≤8 entries per server; usernames/credentials ≤512 chars. Empty ICE is valid. Optional coturn REST auth: `P2PTRANSFER_TURN_URLS` (comma-separated `turn:`/`turns:`, ≤512 chars each) and `P2PTRANSFER_TURN_SECRET` (16-512 chars) must be set together; `P2PTRANSFER_TURN_TTL` positive and ≤24h (default 1h). `webapp` uses these to mint short-lived credentials; never expose the secret.
 - Never log or expose `SessionSecret`; `webapp` exposes only non-secret config via `/api/config`.
+- `P2PTRANSFER_PADDING_MODE` accepts `disabled`, `balanced` (default), or `strong`; any other value fails startup. The validated value is exposed to browsers through `/api/config` and is not user-selectable in the UI.
 - Tests are in `config_test.go` (defaults, normalization, every invalid input class, ICE bounds). Update this file for new env vars/validation. Run `go test ./internal/config`.

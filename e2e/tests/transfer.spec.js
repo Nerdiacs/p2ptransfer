@@ -199,6 +199,8 @@ test('disclaimer is shown on every fresh send visit before any key or link exist
   await expect(page.locator('#overall-progress')).toHaveCount(0);
   await expect(page.locator('.link-state')).toHaveCount(0);
   await expect(page.getByText('IP addresses are visible')).toBeVisible();
+  const disclaimerText = await page.locator('.disclaimer-panel').innerText();
+  expect(disclaimerText).not.toMatch(/STUN|TURN|hole[- ]punch/i);
   await expect(page.locator('input[type=file]')).toHaveCount(0);
   await expect(page.locator('#link-input')).toHaveCount(0);
   await page.reload();
@@ -283,9 +285,12 @@ test('guest setup stays key-only and connection state is shown per client after 
   await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
   await expect(guest.page.locator('.guest-requirement')).toBeVisible({ timeout: 25000 });
   await expect(guest.page.locator('.guest-requirement')).toContainText('Connection setup needs the server');
+  expect(await guest.page.locator('.guest-requirement').innerText()).not.toMatch(/STUN|TURN|hole[- ]punch/i);
   await expect(guest.page.getByRole('button', { name: 'Accept & receive' })).toBeVisible({ timeout: 25000 });
-  await expect(host.page.locator('.client-row.is-accepted .connection-path')).toContainText('Direct, no hole punching needed', { timeout: 25000 });
-  await expect(guest.page.locator('[data-guest-path]').first()).toContainText('Direct, no hole punching needed', { timeout: 25000 });
+  const acceptedRow = host.page.locator('.client-row.is-accepted');
+  await expect(acceptedRow.locator('.connection-path')).toContainText('Direct connection', { timeout: 25000 });
+  await expect(acceptedRow.locator('.client-status')).toHaveText('Connected', { timeout: 25000 });
+  await expect(guest.page.locator('[data-guest-path]').first()).toContainText('Direct connection', { timeout: 25000 });
   await expectNoConsoleErrors([...host.errors, ...guest.errors]);
   await host.context.close();
   await guest.context.close();
@@ -339,8 +344,18 @@ test('added files require share acceptance, support accept all/deny, and accept 
   await host.page.locator('li.file-row', { hasText: 'first.png' }).getByRole('button', { name: 'Deny' }).click();
   await expect(rows).toHaveCount(1);
   expect(await waitForLink(host.page)).toBe(link);
-  await host.page.locator('li.file-row', { hasText: 'second.png' }).getByRole('button', { name: 'Accept', exact: true }).click();
+  const secondRow = host.page.locator('li.file-row', { hasText: 'second.png' });
+  await expect(secondRow.locator('.file-strip')).toBeVisible();
+  await expect(secondRow.getByRole('button', { name: 'Metadata' })).toBeVisible();
+  await expect(secondRow.getByRole('button', { name: 'Accept', exact: true })).toBeVisible();
+  await expect(secondRow.getByRole('button', { name: 'Deny' })).toBeVisible();
+  await secondRow.getByRole('button', { name: 'Accept', exact: true }).click();
   await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(0);
+  await expect(secondRow.locator('.file-strip')).toHaveCount(0);
+  await expect(secondRow.locator('.preview-open')).toBeVisible();
+  await expect(secondRow.getByRole('button', { name: 'Metadata' })).toBeEnabled();
+  await expect(secondRow.getByRole('button', { name: 'Remove' })).toBeVisible();
+  await expect(host.page.locator('.file-state')).toHaveCount(0);
   await expect(host.page.locator('#net-status')).toHaveCount(0);
   expect(await waitForLink(host.page)).toBe(link);
 
@@ -408,7 +423,9 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   await guest.page.getByRole('button', { name: 'Accept & receive' }).waitFor({ state: 'visible', timeout: 25000 });
   await expect(guest.page.locator('.files-panel')).toBeVisible();
   await expect(guest.page.locator('.file-row.transfer-row')).toHaveCount(1);
+  await expect(guest.page.locator('.file-state')).toHaveCount(0);
   await expect(guest.page.locator('.guest-client-name')).toHaveText(hostClientName);
+  await expect(host.page.locator('.file-state')).toHaveCount(0);
   await guest.page.getByRole('button', { name: 'Accept & receive' }).click();
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
   await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 30000 });
@@ -494,11 +511,12 @@ test('per-file strip is locked on accept and the global toggle replicates state'
     await expect(row.locator('.file-strip input[type=checkbox]')).not.toBeChecked();
     await expect(host.page.getByText('Share this file?')).toHaveCount(0);
     await row.getByRole('button', { name: 'Accept', exact: true }).click();
-    await expect(row.locator('.file-strip')).toHaveCount(1);
-    await expect(row.locator('.file-strip input[type=checkbox]')).toBeDisabled();
-    await expect(row.locator('.file-strip input[type=checkbox]')).not.toBeChecked();
+    await expect(row.locator('.file-strip')).toHaveCount(0);
     await expect(row.locator('select')).toHaveCount(0);
+    await expect(row.locator('.preview-open')).toBeVisible();
     await expect(row.getByRole('button', { name: 'Metadata' })).toBeEnabled();
+    await expect(row.getByRole('button', { name: 'Remove' })).toBeVisible();
+    await expect(host.page.locator('.file-state')).toHaveCount(0);
     const link = await waitForLink(host.page);
 
     const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
@@ -552,8 +570,16 @@ test('per-file strip is locked on accept and the global toggle replicates state'
 
     await host.page.getByRole('button', { name: 'Accept all' }).click();
     await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(0);
-    await expect(host.page.locator('.file-strip')).toHaveCount(3);
-    for (const input of await host.page.locator('.file-strip input[type=checkbox]').all()) await expect(input).toBeDisabled();
+    await expect(host.page.locator('.file-strip')).toHaveCount(0);
+    await expect(host.page.locator('.file-row.transfer-row')).toHaveCount(3);
+    let acceptedRows = 0;
+    for (const acceptedRow of await host.page.locator('.file-row.transfer-row').all()) {
+      await expect(acceptedRow.locator('.entry-preview-slot')).toBeVisible();
+      await expect(acceptedRow.getByRole('button', { name: 'Metadata' })).toBeEnabled();
+      await expect(acceptedRow.getByRole('button', { name: 'Remove' })).toBeVisible();
+      acceptedRows += 1;
+    }
+    expect(acceptedRows).toBe(3);
     expect(await waitForLink(host.page)).toBe(link);
     await expectNoConsoleErrors(host.errors);
     await host.context.close();
@@ -620,7 +646,7 @@ test('pause, resume, and interrupted transport recover from committed bytes', as
   const link = await waitForLink(host.page);
   const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
   expect(hostSas).toEqual(guestSas);
-  await acceptGuestAndManifest(host.page, guest.page, { padding: 'off' });
+  await acceptGuestAndManifest(host.page, guest.page);
 
   await host.page.waitForFunction(() => {
     const p = document.querySelector('[data-client-bar]');
@@ -637,6 +663,9 @@ test('pause, resume, and interrupted transport recover from committed bytes', as
   expect(pausedClicked).toBe(true);
   await expect(host.page.getByText('Transfer paused', { exact: true })).toBeVisible({ timeout: 30000 });
   await expect(guest.page.locator('.callout-warn strong')).toHaveText('Transfer paused', { timeout: 30000 });
+  await expect(host.page.getByRole('button', { name: 'Pause all', exact: true })).toHaveCount(0);
+  await expect(host.page.getByRole('button', { name: 'Resume all', exact: true })).toHaveCount(1);
+  await expect(host.page.locator('.client-row.is-accepted .client-actions')).toContainText('Resume');
 
   const pausedAt = await host.page.locator('[data-client-bar]').first().evaluate((el) => Number(el.value));
   await host.page.waitForTimeout(350);
@@ -667,6 +696,62 @@ test('pause, resume, and interrupted transport recover from committed bytes', as
   await expectNoConsoleErrors([...host.errors, ...guest.errors]);
   await host.context.close();
   await guest.context.close();
+});
+
+test('a specific client can be paused and resumed without pausing the others', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const bytes = randomBytes(16 * 1024 * 1024 + 7);
+  const filePath = writeFixture(dir, 'specific.bin', bytes);
+  const host = await openHost(browser, relay.baseURL);
+  const guest1 = await openGuest(browser, relay.baseURL);
+  const guest2 = await openGuest(browser, relay.baseURL);
+  await host.page.locator('input[type=file]').setInputFiles(filePath);
+  await host.page.locator('li.file-row', { hasText: 'specific.bin' }).getByRole('button', { name: 'Send unchanged' }).click();
+  const link = await waitForLink(host.page);
+  await joinAndAccept(host.page, guest1.page, link);
+  await joinAndAccept(host.page, guest2.page, link);
+
+  await host.page.waitForFunction(() => {
+    const bars = Array.from(document.querySelectorAll('[data-client-bar]'));
+    return bars.length === 2 && bars.every((bar) => Number(bar.value) > 0);
+  }, null, { timeout: 30000 });
+  const pausedIndex = await host.page.evaluate(() => new Promise((resolve) => {
+    const deadline = performance.now() + 30000;
+    const attempt = () => {
+      const rows = Array.from(document.querySelectorAll('.client-row.is-accepted'));
+      for (let i = 0; i < rows.length; i += 1) {
+        const button = Array.from(rows[i].querySelectorAll('button')).find((b) => b.textContent === 'Pause' && !b.disabled);
+        if (button) {
+          button.click();
+          resolve(i);
+          return;
+        }
+      }
+      if (performance.now() > deadline) {
+        resolve(-1);
+        return;
+      }
+      requestAnimationFrame(attempt);
+    };
+    attempt();
+  }));
+  expect(pausedIndex).toBeGreaterThanOrEqual(0);
+  const firstRow = host.page.locator('.client-row.is-accepted').nth(pausedIndex);
+  const otherRow = host.page.locator('.client-row.is-accepted').nth(pausedIndex === 0 ? 1 : 0);
+  const pausedGuest = pausedIndex === 0 ? guest1 : guest2;
+  await expect(firstRow.locator('.client-status')).toHaveText('Paused', { timeout: 30000 });
+  await expect(firstRow.getByRole('button', { name: 'Resume', exact: true })).toBeEnabled();
+  await expect(otherRow.locator('.client-status')).not.toHaveText('Paused');
+  await expect(pausedGuest.page.locator('.callout-warn strong')).toHaveText('Transfer paused', { timeout: 30000 });
+
+  await firstRow.getByRole('button', { name: 'Resume', exact: true }).click();
+  await expect(guest1.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 90000 });
+  await expect(guest2.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 90000 });
+  await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 90000 });
+  await expectNoConsoleErrors([...host.errors, ...guest1.errors, ...guest2.errors]);
+  await host.context.close();
+  await guest1.context.close();
+  await guest2.context.close();
 });
 
 test('a tampered client key changes the code and authentication blocks the transfer', async ({ browser, relay }, testInfo) => {
@@ -734,12 +819,16 @@ test('host relay loss replaces the invite link and registers a new room automati
   const oldLink = await waitForLink(page);
   expect(sockets.length).toBe(1);
 
-  await sockets[0].server.close({ code: 1011, reason: 'test outage' });
+  const closing = Promise.allSettled([
+    sockets[0].server.close({ code: 1011, reason: 'test outage' }),
+    sockets[0].ws.close({ code: 1011, reason: 'test outage' }),
+  ]);
   const notice = page.locator('.link-slot .link-offline');
   await expect(notice).toBeVisible();
   await expect(notice).toContainText('Server connection lost');
   await expect(page.locator('#link-input')).toHaveCount(0);
   await expect(page.locator('.link-slot').getByRole('button', { name: 'Copy link' })).toHaveCount(0);
+  await closing;
 
   await expect(page.locator('#link-input')).toBeVisible({ timeout: 15000 });
   const newLink = await waitForLink(page);
@@ -888,6 +977,9 @@ test('the app window keeps margins on big screens and fills phones and tablets',
   const fullHdMain = await page.locator('.host-main').boundingBox();
   expect(fullHdClient.width).toBeGreaterThan(420);
   expect(fullHdMain.width).toBeGreaterThan(900);
+  expect(Number(await page.locator('.app-window').evaluate((el) => getComputedStyle(el).opacity))).toBeGreaterThan(0.7);
+  expect(Number(await page.locator('.app-window').evaluate((el) => getComputedStyle(el).opacity))).toBeLessThan(1);
+  await expect(page.locator('#bg')).toHaveCSS('display', 'block');
 
   await page.setViewportSize({ width: 3840, height: 2160 });
   await page.waitForTimeout(80);
@@ -907,6 +999,11 @@ test('the app window keeps margins on big screens and fills phones and tablets',
     expect(Math.abs(box.y)).toBeLessThan(1);
     expect(Math.abs(box.width - size.width)).toBeLessThan(1);
     expect(Math.abs(box.height - size.height)).toBeLessThan(2);
+    expect(Number(await page.locator('.app-window').evaluate((el) => getComputedStyle(el).opacity))).toBe(1);
+    await expect(page.locator('#bg')).toHaveCSS('display', 'none');
+    await expect(page.locator('.files-panel')).not.toContainText('null');
+    await expect(page.locator('.client-panel')).not.toContainText('null');
+    await expect(page.locator('.pager')).toHaveCount(0);
   }
   await expect(page.locator('#net-status')).toHaveCount(0);
   await expect(page.locator('#overall-progress')).toHaveCount(0);
@@ -1059,9 +1156,9 @@ test('host adds and removes files while clients stay connected and downloaded fi
   await expect(largeGuest).toBeVisible({ timeout: 15000 });
   await expect(guest.page.getByRole('button', { name: 'Accept & receive' })).toHaveCount(0);
   const largeHost = host.page.locator('li.transfer-row', { hasText: 'large.bin' });
-  await expect(largeHost.locator('[data-transfer-state]')).toHaveText('Downloading', { timeout: 15000 });
-  await expect.poll(() => largeHost.locator('[data-transfer-bar]').evaluate((bar) => Number(bar.value))).toBeGreaterThan(0.005);
-  await expect.poll(() => largeGuest.locator('.file-state').innerText()).not.toBe('Waiting');
+  await expect(host.page.locator('.file-state')).toHaveCount(0);
+  await expect.poll(() => largeHost.locator('[data-transfer-bar]').evaluate((bar) => Number(bar.value))).toBeGreaterThan(0.005, { timeout: 15000 });
+  await expect.poll(() => largeGuest.locator('[data-guest-bar]').evaluate((bar) => Number(bar.value))).toBeGreaterThan(0, { timeout: 15000 });
 
   // Remove the large file while it is being sent: both sides drop it and partial bytes are discarded.
   await largeHost.getByRole('button', { name: 'Remove' }).evaluate((button) => button.click());
@@ -1079,6 +1176,9 @@ test('host adds and removes files while clients stay connected and downloaded fi
   await expect(smallGuest.locator('.btn-save')).toBeEnabled({ timeout: 15000 });
   const downloaded = await saveGuestFile(guest.page, 'small.bin');
   expect(downloaded.data.equals(smallBytes)).toBe(true);
+  await expect(smallGuest.locator('.btn-save')).toHaveText('Saved');
+  await expect(smallGuest.locator('.btn-save')).toBeEnabled();
+  await expect(smallGuest.locator('.btn-save')).toHaveClass(/is-saved/);
 
   const smallHost = host.page.locator('li.transfer-row', { hasText: 'small.bin' });
   await smallHost.getByRole('button', { name: 'Remove' }).click();
@@ -1086,6 +1186,7 @@ test('host adds and removes files while clients stay connected and downloaded fi
   await expect(smallGuest).toHaveClass(/is-retained/, { timeout: 15000 });
   await expect(smallGuest.locator('.btn-save')).toBeDisabled();
   await expect(smallGuest.locator('.btn-save')).toHaveText('Saved');
+  await expect(smallGuest.locator('.btn-save')).toHaveClass(/is-saved/);
   await expect(host.page.locator('li.transfer-row', { hasText: 'first.png' })).toHaveCount(1);
   await expect(guest.page.locator('li.transfer-row', { hasText: 'first.png' })).toHaveCount(1);
   const hostFrames = await host.page.evaluate(() => window.__p2ptransferWsFrames || []);
@@ -1123,6 +1224,8 @@ test('host file progress averages client progress and resumes synchronized edits
   });
   expect(pausedClicked).toBe(true);
   await expect(host.page.getByText('Transfer paused', { exact: true })).toBeVisible({ timeout: 30000 });
+  await expect(host.page.getByRole('button', { name: 'Pause all', exact: true })).toHaveCount(0);
+  await expect(host.page.getByRole('button', { name: 'Resume all', exact: true })).toHaveCount(1);
   const clientBars = await host.page.locator('[data-client-bar]').evaluateAll((bars) => bars.map((bar) => Number(bar.value)));
   const combined = await host.page.locator('[data-transfer-bar]').first().evaluate((bar) => Number(bar.value));
   const average = clientBars.reduce((sum, value) => sum + value, 0) / clientBars.length;
@@ -1177,9 +1280,10 @@ test('host file progress excludes clients that have not started that download', 
   await guest1.page.getByRole('button', { name: 'Accept & receive' }).click();
   await expect(guest1.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
   const hostBar = host.page.locator('[data-transfer-bar]').first();
-  const hostState = host.page.locator('[data-transfer-state]').first();
+  const hostRow = host.page.locator('li.transfer-row').first();
   await expect(hostBar).toHaveJSProperty('value', 1);
-  await expect(hostState).toHaveText('Verified');
+  await expect(hostRow).toHaveClass(/is-complete/);
+  await expect(host.page.locator('[data-transfer-state]')).toHaveCount(0);
 
   // Once the second client accepts, its download joins the same file's progress.
   await guest2.page.getByRole('button', { name: 'Accept & receive' }).click();

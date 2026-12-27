@@ -285,6 +285,9 @@ test('completed files offer stable preview and Save actions with isolated media 
   await expect(saveFile).toBeEnabled();
   await saveFile.click();
   await expect(saveFile).toHaveText('Saved', { timeout: 10000 });
+  await expect(saveFile).toHaveClass(/is-saved/);
+  await expect(saveFile).toBeEnabled();
+  await expect(guest.page.locator('.file-state')).toHaveCount(0);
   const saved = await guest.page.evaluate(() => ({
     name: window.__savedFile.name,
     closed: window.__savedFile.closed,
@@ -296,6 +299,22 @@ test('completed files offer stable preview and Save actions with isolated media 
   expect(saved.aborted).toBe(false);
   expect(saved.data.length).toBeGreaterThan(8);
   expect(Buffer.from(saved.data.slice(0, 4)).toString('latin1')).toBe('II*\0');
+
+  // Saved persists while the verified file stays cached and allows another download.
+  await guest.page.waitForTimeout(1900);
+  await expect(saveFile).toHaveText('Saved');
+  await expect(saveFile).toHaveClass(/is-saved/);
+  await expect(saveFile).toBeEnabled();
+  await guest.page.evaluate(() => {
+    window.__savedFile = { name: '', chunks: [], closed: false, aborted: false };
+  });
+  await saveFile.click();
+  await expect.poll(() => guest.page.evaluate(() => window.__savedFile.closed)).toBe(true);
+  expect(await guest.page.evaluate(() => window.__savedFile.name)).toBe('scan.tiff');
+  expect(await guest.page.evaluate(() => window.__savedFile.chunks.flat().length)).toBeGreaterThan(8);
+  await expect(saveFile).toHaveText('Saved');
+  await expect(saveFile).toHaveClass(/is-saved/);
+  await expect(saveFile).toBeEnabled();
 
   const staged = await guest.page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();

@@ -95,10 +95,9 @@ export async function joinAsGuest(host, guest, link) {
   return { hostSas, guestSas };
 }
 
-export async function acceptGuestAndManifest(host, guest, { padding } = {}) {
+export async function acceptGuestAndManifest(host, guest) {
   await host.locator('.client-row.is-pending').last().getByRole('button', { name: 'Accept', exact: true }).click();
   await guest.getByRole('button', { name: 'Accept & receive' }).waitFor({ state: 'visible', timeout: 25000 });
-  if (padding) await host.locator('#padding-mode').selectOption(padding);
   await guest.getByRole('button', { name: 'Accept & receive' }).click();
 }
 

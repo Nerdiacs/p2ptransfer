@@ -1,6 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { saveBlobFile } from '../src/app/save.js';
+import { FileSaver } from '../src/app/file-saver.js';
+
+function fakeSaveButton() {
+  const classes = new Set();
+  return {
+    disabled: false,
+    textContent: '',
+    title: '',
+    classList: {
+      toggle(name, on) { if (on) classes.add(name); else classes.delete(name); },
+      contains(name) { return classes.has(name); },
+    },
+    setAttribute() {},
+  };
+}
 
 test('File System Access save streams verified bytes and reports progress', async (t) => {
   const previous = globalThis.window;
@@ -52,6 +67,62 @@ test('picker cancellation does not create a destination or report saved', async 
   };
   const result = await saveBlobFile(new Blob(['data']), 'cancelled.bin');
   assert.deepEqual(result, { status: 'cancelled' });
+});
+
+test('FileSaver keeps Saved after re-download cancellation and allows another save', async (t) => {
+  const previous = globalThis.window;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  });
+  let pickerOutcome = 'save';
+  globalThis.window = {
+    showSaveFilePicker: async ({ suggestedName }) => {
+      if (pickerOutcome === 'cancel') {
+        const err = new Error('cancelled');
+        err.name = 'AbortError';
+        throw err;
+      }
+      return {
+        suggestedName,
+        createWritable: async () => ({
+          write: async () => {},
+          close: async () => {},
+          abort: async () => {},
+        }),
+      };
+    },
+  };
+  const button = fakeSaveButton();
+  const downloaded = [];
+  const settled = [];
+  const entry = { name: 'safe.bin', blob: new Blob([new Uint8Array([1, 2, 3])]) };
+  const saver = new FileSaver({
+    root: { querySelectorAll: (selector) => (selector === '[data-save-id="1"]' ? [button] : []) },
+    lookup: (id) => (id === 1 ? entry : null),
+    onDownloaded: (id) => downloaded.push(id),
+    onSaveSettled: (id, outcome) => settled.push([id, outcome]),
+  });
+  await saver.save(1);
+  assert.equal(saver.get(1).status, 'saved');
+  assert.equal(button.textContent, 'Saved');
+  assert.equal(button.disabled, false);
+  assert.equal(button.classList.contains('is-saved'), true);
+  assert.deepEqual(downloaded, [1]);
+
+  pickerOutcome = 'cancel';
+  await saver.save(1);
+  assert.equal(saver.get(1).status, 'saved', 'a cancelled re-download keeps the cached Saved state');
+  assert.equal(button.textContent, 'Saved');
+  assert.equal(button.disabled, false);
+  assert.equal(settled.at(-1)[1], 'cancelled');
+
+  saver.markSaved(1);
+  assert.equal(saver.get(1).status, 'saved');
+  assert.equal(downloaded.length, 2);
+  saver.clear();
+  assert.equal(saver.get(1), undefined);
+  assert.equal(saver.saved.size, 0);
 });
 
 test('copy failure aborts the partial destination and rejects', async (t) => {

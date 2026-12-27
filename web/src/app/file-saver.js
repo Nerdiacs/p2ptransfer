@@ -2,7 +2,6 @@
 import { saveBlobFile } from './save.js';
 import { updateSaveAction } from '../preview/entry-actions.js';
 
-const SAVED_RESET_MS = 1800;
 const ERROR_RESET_MS = 4500;
 
 export class FileSaver {
@@ -14,6 +13,7 @@ export class FileSaver {
     this.states = new Map();
     this.aborts = new Map();
     this.timers = new Map();
+    this.saved = new Set();
   }
 
   get(fileId) {
@@ -32,6 +32,7 @@ export class FileSaver {
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     this.states.clear();
+    this.saved.clear();
   }
 
   _update(fileId, entry, state) {
@@ -56,10 +57,25 @@ export class FileSaver {
     }
   }
 
+  // The Save all control uses native downloads directly; reflect that in the
+  // per-entry state so every triggered row shows the same persistent Saved state.
+  markSaved(fileId) {
+    const entry = this.lookup(fileId);
+    if (!entry || !(entry.blob instanceof Blob)) return false;
+    if (this.states.get(fileId)?.status === 'saving') return false;
+    const previous = this.aborts.get(fileId);
+    if (previous) previous.abort();
+    this.saved.add(fileId);
+    this._set(fileId, entry, { status: 'saved', progress: 1 });
+    this.onDownloaded(fileId);
+    return true;
+  }
+
   async save(fileId) {
     const entry = this.lookup(fileId);
     if (!entry || !(entry.blob instanceof Blob)) return;
     if (this.states.get(fileId)?.status === 'saving') return;
+    const wasSaved = this.saved.has(fileId);
     const previous = this.aborts.get(fileId);
     if (previous) previous.abort();
     const controller = new AbortController();
@@ -78,12 +94,12 @@ export class FileSaver {
         },
       });
       if (this.aborts.get(fileId) !== controller) return;
-      if (result.status === 'saved') {
+      if (result.status === 'saved' || result.status === 'started') {
         outcome = 'downloaded';
-        this._set(fileId, entry, { status: 'saved', progress: 1 }, SAVED_RESET_MS);
-      } else if (result.status === 'started') {
-        outcome = 'downloaded';
-        this._set(fileId, entry, { status: 'saved', progress: 1 }, SAVED_RESET_MS);
+        this.saved.add(fileId);
+        this._set(fileId, entry, { status: 'saved', progress: 1 });
+      } else if (wasSaved) {
+        this._set(fileId, entry, { status: 'saved', progress: 1 });
       } else {
         this._set(fileId, entry, { status: 'idle', progress: 0 });
       }
@@ -91,7 +107,11 @@ export class FileSaver {
     } catch {
       if (this.aborts.get(fileId) !== controller) return;
       outcome = 'error';
-      this._set(fileId, entry, { status: 'error', progress: 0 }, ERROR_RESET_MS);
+      if (wasSaved) {
+        this._set(fileId, entry, { status: 'saved', progress: 1 });
+      } else {
+        this._set(fileId, entry, { status: 'error', progress: 0 }, ERROR_RESET_MS);
+      }
     } finally {
       if (this.aborts.get(fileId) === controller) this.aborts.delete(fileId);
       this.onSaveSettled(fileId, outcome);

@@ -7,7 +7,7 @@ import { MODES, buildScene, sceneLaneCount, scenePulseCount } from '../src/bg/sc
 import { clientNameFromPublicKey } from '../src/app/client-name.js';
 import { pageSlice, fitPageSize } from '../src/app/pagination.js';
 import { formatCount, parseCount } from '../src/app/format.js';
-import { loadStats } from '../src/app/config.js';
+import { loadStats, normalizePaddingMode, sessionPaddingMode } from '../src/app/config.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../src/net/retry.js';
 import {
   classifySelectedCandidatePair, connectionPathKey, normalizeConnectionPath,
@@ -120,6 +120,54 @@ test('client names derive deterministically from the public key', () => {
   assert.ok(names.size > 100, `expected a useful spread, got ${names.size}`);
 });
 
+test('host client status, offline state and pause controls follow the direct transport', () => {
+  const host = Object.create(HostController.prototype);
+  host.destroyed = false;
+  host.render = () => {};
+  const client = {
+    key: 'c1', accepted: true, pending: false, status: 'connecting', peerOnline: false,
+    transportOnline: true, session: { paused: false, pause() { this.paused = true; return true; }, resume() { this.paused = false; return true; } },
+  };
+  host.clients = new Map([[client.key, client]]);
+  assert.equal(host.clientOffline(client), false, 'active direct transport is not offline without relay presence');
+  assert.equal(host.clientStatus(client), 'Connected');
+  assert.equal(host.canPauseClient(client), false);
+  assert.equal(host.globalPauseState().disabled, true);
+
+  client.status = 'transfer';
+  assert.equal(host.clientStatus(client), 'Transferring');
+  assert.equal(host.canPauseClient(client), true);
+  assert.deepEqual(host.globalPauseState(), { labelKey: 'app.pauseAll', disabled: false });
+  host.toggleAllPause();
+  assert.equal(client.session.paused, true);
+
+  client.status = 'paused';
+  assert.equal(host.clientStatus(client), 'Paused');
+  assert.equal(host.canPauseClient(client), false);
+  assert.equal(host.canResumeClient(client), true);
+  assert.deepEqual(host.globalPauseState(), { labelKey: 'app.resumeAll', disabled: false });
+  host.toggleAllPause();
+  assert.equal(client.session.paused, false);
+
+  client.transportOnline = false;
+  assert.equal(host.clientStatus(client), 'Disconnected');
+  assert.equal(host.clientOffline(client), true);
+  assert.deepEqual(host.globalPauseState(), { labelKey: 'app.resumeAll', disabled: true });
+
+  client.status = 'error';
+  assert.equal(host.clientStatus(client), 'Stopped');
+  assert.equal(host.clientOffline(client), true);
+});
+
+test('host reconnect status shows Connecting instead of Transferring without a transport', () => {
+  const host = Object.create(HostController.prototype);
+  const client = { key: 'c2', accepted: true, status: 'transfer', peerOnline: true, transportOnline: false };
+  assert.equal(host.clientStatus(client), 'Connecting…');
+  assert.equal(host.clientOffline(client), false);
+  client.status = 'complete';
+  assert.equal(host.clientStatus(client), 'Complete');
+});
+
 test('desktop pagination clamps pages and measures row fit', () => {
   const last = pageSlice([1, 2, 3, 4, 5], 2, 99, false);
   assert.deepEqual(last, { items: [5], page: 3, pages: 3 });
@@ -171,6 +219,18 @@ test('relay retry backoff grows exponentially, applies bounded jitter and caps t
   assert.equal(relayRetryDelay(5, () => 1), RELAY_RETRY_LIMITS.maxDelayMs);
   assert.equal(relayRetryDelay(0, () => 0.5), 1000);
   assert.equal(relayRetryDelay('bad', () => 0.5), 1000);
+});
+
+test('padding settings validate config values and map disabled for sessions', () => {
+  assert.equal(normalizePaddingMode('disabled'), 'disabled');
+  assert.equal(normalizePaddingMode('balanced'), 'balanced');
+  assert.equal(normalizePaddingMode('strong'), 'strong');
+  assert.equal(normalizePaddingMode('off'), 'balanced');
+  assert.equal(normalizePaddingMode(null), 'balanced');
+  assert.equal(sessionPaddingMode('disabled'), 'off');
+  assert.equal(sessionPaddingMode('balanced'), 'balanced');
+  assert.equal(sessionPaddingMode('strong'), 'strong');
+  assert.equal(sessionPaddingMode(undefined), 'balanced');
 });
 
 test('loadStats accepts only enabled strict decimal payloads', async () => {

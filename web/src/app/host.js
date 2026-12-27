@@ -6,6 +6,7 @@ import { brandLogo } from './brand.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
 import { setWindowTitle, errorText, fatalReasonKey } from './chrome.js';
+import { sessionPaddingMode } from './config.js';
 import { SpeedMeter, aggregateFileProgress, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
@@ -79,7 +80,7 @@ export class HostController {
     this.manifestRev = 0;
     this.sharedManifest = null;
     this.requestSeq = 0;
-    this.paddingMode = 'balanced';
+    this.paddingMode = sessionPaddingMode(config.paddingMode);
     this.stripDefault = true;
 
     this.identity = null;
@@ -237,13 +238,6 @@ export class HostController {
       });
     }
     return aggregateFileProgress(file.size, states);
-  }
-
-  fileStateInfo(info) {
-    if (info.total > 0 && info.done === info.total) return { cls: 'file-state state-complete', text: t('app.fileVerified') };
-    if (info.downloading) return { cls: 'file-state state-transferring', text: t('app.fileDownloading') };
-    if (info.done > 0) return { cls: 'file-state state-transferring', text: t('app.fileClientsDone', { done: info.done, total: info.total }) };
-    return { cls: 'file-state state-queued', text: t('app.fileQueued') };
   }
 
   shouldGuardExit() {
@@ -1104,16 +1098,53 @@ export class HostController {
     }
   }
 
-  pauseAll() {
-    for (const c of this.acceptedClients()) {
-      if (c.session && c.status === 'transfer' && c.transportOnline) c.session.pause();
+  canPauseClient(c) {
+    return Boolean(c && c.accepted && c.session && c.transportOnline && c.status === 'transfer');
+  }
+
+  canResumeClient(c) {
+    return Boolean(c && c.accepted && c.session && c.transportOnline && c.status === 'paused');
+  }
+
+  pausableClients() {
+    return this.progressClients().filter((c) => this.canPauseClient(c));
+  }
+
+  resumableClients() {
+    return this.progressClients().filter((c) => this.canResumeClient(c));
+  }
+
+  globalPauseState() {
+    const pausable = this.pausableClients();
+    const resumable = this.resumableClients();
+    const anyPaused = this.progressClients().some((c) => c.status === 'paused');
+    if (pausable.length) return { labelKey: 'app.pauseAll', disabled: false };
+    if (resumable.length) return { labelKey: 'app.resumeAll', disabled: false };
+    return { labelKey: anyPaused ? 'app.resumeAll' : 'app.pauseAll', disabled: true };
+  }
+
+  toggleAllPause() {
+    if (this.pausableClients().length) this.pauseAll();
+    else if (this.resumableClients().length) this.resumeAll();
+  }
+
+  toggleClientPause(key) {
+    const c = this.clients.get(key);
+    if (!c) return;
+    if (c.status === 'paused') {
+      if (this.canResumeClient(c)) c.session.resume();
+    } else if (this.canPauseClient(c)) {
+      c.session.pause();
     }
+    this.render();
+  }
+
+  pauseAll() {
+    for (const c of this.pausableClients()) c.session.pause();
   }
 
   resumeAll() {
-    for (const c of this.acceptedClients()) {
-      if (c.session && c.status === 'paused' && c.transportOnline) c.session.resume();
-    }
+    for (const c of this.resumableClients()) c.session.resume();
     this.render();
   }
 
@@ -1168,18 +1199,19 @@ export class HostController {
     let mode = 'idle';
     if (this.phase === 'setup' || this.phase === 'preparing') mode = 'connecting';
     else if (this.phase === 'waiting') {
+      const remaining = accepted.filter((c) => c.status !== 'complete');
       if (accepted.length) {
         if (accepted.every((c) => c.status === 'complete')) mode = 'complete';
         else if (accepted.some((c) => c.status === 'error')) mode = 'error';
         else if (accepted.some((c) => c.status === 'transfer')) mode = 'transferring';
-        else if (accepted.every((c) => c.status === 'paused')) mode = 'paused';
+        else if (remaining.length && remaining.every((c) => c.status === 'paused')) mode = 'paused';
         else if (accepted.some((c) => c.status === 'connecting')) mode = 'connecting';
         else mode = 'verifying';
       } else if (Array.from(this.clients.values()).some((c) => c.pending)) mode = 'verifying';
       else if (this.relayState === 'retrying') mode = 'connecting';
       else if (this.room) mode = 'waiting';
     } else if (this.phase === 'ended' && this.terminal?.isError) mode = 'error';
-    const active = accepted.filter((c) => ['transfer', 'connecting', 'paused'].includes(c.status) && c.peerOnline !== false).length;
+    const active = accepted.filter((c) => ['transfer', 'connecting', 'paused'].includes(c.status) && (c.transportOnline || c.peerOnline !== false)).length;
     if (!accepted.some((c) => c.status === 'transfer' || c.status === 'connecting')) this.speed.reset();
     this.bg.set({
       mode,
@@ -1216,12 +1248,6 @@ export class HostController {
     }
     for (const f of this.sharedFiles) {
       const info = this.fileProgressInfo(f);
-      const node = this.root.querySelector(`[data-transfer-state="${f.id}"]`);
-      if (node) {
-        const display = this.fileStateInfo(info);
-        node.textContent = display.text;
-        node.className = display.cls;
-      }
       const bar = this.root.querySelector(`[data-transfer-bar="${f.id}"]`);
       if (bar) bar.value = String(info.ratio);
       const row = this.root.querySelector(`[data-transfer-id="${f.id}"]`);
@@ -1397,8 +1423,8 @@ export class HostController {
   }
 
   renderSession() {
-    const acceptedNow = this.progressClients();
-    const allPaused = acceptedNow.length > 0 && acceptedNow.every((c) => c.status === 'paused');
+    const activeNow = this.progressClients().filter((c) => c.status !== 'complete');
+    const allPaused = activeNow.length > 0 && activeNow.every((c) => c.status === 'paused');
     const overlays = [this.noticeOverlay()];
     if (allPaused) {
       overlays.push(el('div', { class: 'callout callout-warn' },
@@ -1463,31 +1489,14 @@ export class HostController {
   renderActionSlot() {
     const slot = el('div', { class: 'action-slot' });
     if (this.hasAcceptedClients()) {
-      const canPause = this.acceptedClients().some((c) => c.status === 'transfer' && c.transportOnline);
-      const canResume = this.acceptedClients().some((c) => c.status === 'paused' && c.transportOnline);
+      const pauseState = this.globalPauseState();
       slot.append(el('div', { class: 'xp-panel action-bar' },
-        el('div', { class: 'field-inline' },
-          el('label', { for: 'padding-mode', text: t('app.padModeLabel') }),
-          el('select', {
-            id: 'padding-mode', class: 'select select-small',
-            onchange: (ev) => {
-              const value = ev.target.value;
-              if (!['balanced', 'strong', 'off'].includes(value)) return;
-              this.paddingMode = value;
-              for (const c of this.acceptedClients()) {
-                if (c.session && c.status === 'connecting') c.session.paddingMode = value;
-              }
-            },
-          },
-            el('option', { value: 'balanced', text: t('app.pad.balanced'), selected: this.paddingMode === 'balanced' }),
-            el('option', { value: 'strong', text: t('app.pad.strong'), selected: this.paddingMode === 'strong' }),
-            el('option', { value: 'off', text: t('app.pad.off'), selected: this.paddingMode === 'off' }),
-          ),
-        ),
         el('div', { class: 'action-buttons' },
           this.renderAddFilesButton(),
-          el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.pauseAll'), disabled: !canPause, onclick: () => this.pauseAll() }),
-          el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.resumeAll'), disabled: !canResume, onclick: () => this.resumeAll() }),
+          el('button', {
+            type: 'button', class: 'btn btn-ghost btn-small', text: t(pauseState.labelKey),
+            disabled: pauseState.disabled, onclick: () => this.toggleAllPause(),
+          }),
           el('button', { type: 'button', class: 'btn btn-danger btn-small', text: t('app.endTransfer'), onclick: () => this.endSession() }),
         ),
       ));
@@ -1575,13 +1584,11 @@ export class HostController {
         }),
       ),
     ));
-    const ordered = active
-      ? [...this.files].sort((a, b) => {
-        const ai = a.fileId ?? Number.MAX_SAFE_INTEGER;
-        const bi = b.fileId ?? Number.MAX_SAFE_INTEGER;
-        return ai !== bi ? ai - bi : a.key - b.key;
-      })
-      : this.files;
+    const ordered = [...this.files].sort((a, b) => {
+      const ai = a.shareAccepted ? (a.fileId ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+      const bi = b.shareAccepted ? (b.fileId ?? Number.MAX_SAFE_INTEGER) : Number.MAX_SAFE_INTEGER;
+      return ai !== bi ? ai - bi : a.key - b.key;
+    });
     const { items, page, pages } = this.slicePage(ordered, 'file');
     const viewport = el('div', { class: 'paged-viewport', dataset: { fileViewport: '' } });
     if (!items.length) {
@@ -1589,12 +1596,14 @@ export class HostController {
     } else {
       const list = el('ul', { class: 'file-list' });
       for (const entry of items) {
-        const shared = active && entry.shareAccepted && entry.fileId && entry.status === 'ready' && entry.result?.blob instanceof Blob;
+        const shared = entry.shareAccepted && entry.status === 'ready' && entry.result?.blob instanceof Blob;
         list.append(shared ? this.renderSharedFileRow(entry) : this.renderFileRow(entry));
       }
       viewport.append(list);
     }
-    panel.append(viewport, this.renderPager('file', page, pages));
+    panel.append(viewport);
+    const pager = this.renderPager('file', page, pages);
+    if (pager) panel.append(pager);
     return panel;
   }
 
@@ -1604,7 +1613,6 @@ export class HostController {
     };
     const ext = file.name.includes('.') ? file.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
     const info = this.fileProgressInfo(file);
-    const display = this.fileStateInfo(info);
     return el('li', { class: `file-row transfer-row${info.total > 0 && info.done === info.total ? ' is-complete' : ''}`, dataset: { transferId: file.id, fileKey: entry.key } },
       el('div', { class: 'file-top' },
         el('div', { class: 'file-info' },
@@ -1615,9 +1623,12 @@ export class HostController {
           ),
         ),
         el('div', { class: 'file-row-end' },
-          el('span', { class: display.cls, 'data-transfer-state': file.id, text: display.text }),
           el('div', { class: 'file-row-buttons' },
             previewAction({ id: file.id, name: file.name, ready: file.blob instanceof Blob, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
+            el('button', {
+              type: 'button', class: 'btn btn-ghost btn-small metadata-report-button', text: t('app.findings'),
+              disabled: !this.canViewReport(entry), onclick: () => this.openMetadataWindow(entry),
+            }),
             el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeFile(entry.key) }),
           ),
         ),
@@ -1650,7 +1661,9 @@ export class HostController {
       for (const c of items) list.append(this.renderClientRow(c));
       viewport.append(list);
     }
-    panel.append(viewport, this.renderPager('client', page, pages));
+    panel.append(viewport);
+    const pager = this.renderPager('client', page, pages);
+    if (pager) panel.append(pager);
     return panel;
   }
 
@@ -1762,7 +1775,8 @@ export class HostController {
       actions = el('div', { class: 'file-actions' },
         ...(showSwitch ? [stripSwitch()] : []),
         reportButton(),
-        el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.denyFile(entry) }),
+        el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.accept'), disabled: true }),
+        el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
       );
     } else if (entry.status === 'error') {
       actions = el('div', { class: 'file-actions' },
@@ -1837,6 +1851,16 @@ export class HostController {
     return t('meta.generic');
   }
 
+  clientTerminal(c) {
+    return ['declined', 'ended', 'error'].includes(c.status);
+  }
+
+  clientOffline(c) {
+    if (!c.accepted) return false;
+    if (this.clientTerminal(c)) return true;
+    return !c.transportOnline && !c.peerOnline;
+  }
+
   clientStatus(c) {
     if (!c.accepted) {
       if (c.status === 'accepting') return t('app.clientConnecting');
@@ -1845,19 +1869,22 @@ export class HostController {
     if (c.status === 'declined') return t('app.clientDeclined');
     if (c.status === 'ended') return t('app.clientEnded');
     if (c.status === 'error') return t('app.clientError');
-    if (c.status === 'complete' && c.peerOnline) return t('app.clientComplete');
-    if (!c.peerOnline) return t('app.clientDisconnected');
-    if (c.status === 'paused') return t('app.clientPaused');
-    if (c.status === 'transfer') return t('app.clientTransferring');
-    if (c.status === 'connecting') return t('app.clientConnecting');
+    if (!c.transportOnline && !c.peerOnline) return t('app.clientDisconnected');
     if (c.status === 'complete') return t('app.clientComplete');
+    if (c.status === 'paused') return t('app.clientPaused');
+    if (!c.transportOnline) return t('app.clientConnecting');
+    if (c.status === 'transfer') return t('app.clientTransferring');
+    if (c.status === 'connecting') return t('app.clientConnected');
     return t('app.clientWaiting');
   }
 
   renderClientRow(c) {
-    const offline = c.accepted && (!c.peerOnline || c.status === 'ended' || c.status === 'declined' || c.status === 'error');
+    const offline = this.clientOffline(c);
     const pending = !c.accepted;
     const cls = `client-row${pending ? ' is-pending' : ' is-accepted'}${offline ? ' is-offline' : ''}${c.status === 'complete' && !offline ? ' is-complete' : ''}`;
+    const canControlPause = c.accepted && c.session && !this.clientTerminal(c) && c.status !== 'complete';
+    const paused = c.status === 'paused';
+    const pauseDisabled = paused ? !this.canResumeClient(c) : !this.canPauseClient(c);
     const row = el('li', { class: cls, dataset: { clientRow: c.key } },
       el('div', { class: 'client-main' },
         el('span', { class: 'client-avatar', 'aria-hidden': 'true' }),
@@ -1892,7 +1919,16 @@ export class HostController {
                 disabled: c.status === 'accepting', onclick: () => this.denyClient(c.key),
               }),
             ]
-            : el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeClient(c.key) }),
+            : [
+              canControlPause
+                ? el('button', {
+                  type: 'button', class: 'btn btn-ghost btn-small',
+                  text: t(paused ? 'app.resume' : 'app.pause'), disabled: pauseDisabled,
+                  onclick: () => this.toggleClientPause(c.key),
+                })
+                : null,
+              el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeClient(c.key) }),
+            ],
         ),
       ),
       c.accepted

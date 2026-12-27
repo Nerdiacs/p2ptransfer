@@ -712,7 +712,10 @@ export class GuestController {
     if (!this.manifest) return;
     for (const f of this.manifest.files) {
       const fs = this.fileStates.get(f.id);
-      if (fs?.blob) downloadBlob(fs.blob, f.name);
+      if (fs?.blob) {
+        downloadBlob(fs.blob, f.name);
+        this.saver.markSaved(f.id);
+      }
     }
   }
 
@@ -778,25 +781,12 @@ export class GuestController {
     }
     for (const f of this.manifest?.files || []) {
       const fs = this.fileStates.get(f.id);
-      const node = this.root.querySelector(`[data-guest-state="${f.id}"]`);
-      if (node) {
-        node.textContent = this.fileLabel(fs?.status || 'queued');
-        node.className = `file-state state-${fs?.status || 'queued'}`;
-      }
       const row = this.root.querySelector(`[data-guest-id="${f.id}"]`);
       if (row) row.classList.toggle('is-complete', fs?.status === 'ready');
       const bar = this.root.querySelector(`[data-guest-bar="${f.id}"]`);
       if (bar) bar.value = this.fileRatio(f);
     }
     this.updateBg();
-  }
-
-  fileLabel(status) {
-    if (status === 'ready') return t('app.fileVerified');
-    if (status === 'saved') return t('app.saved');
-    if (this.phase === 'storage') return t('app.fileIncomplete');
-    if (status === 'receiving') return t('app.fileTransferring');
-    return t('app.fileWaiting');
   }
 
   calloutBox(text, kind = 'info') {
@@ -964,8 +954,7 @@ export class GuestController {
     const retainedEntry = retained ? this.retainedFiles.get(file.id) : null;
     const fs = this.fileStates.get(file.id);
     const ext = file.name.includes('.') ? file.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
-    const status = retained ? 'saved' : (fs?.status || 'queued');
-    const ready = retained ? retainedEntry?.blob instanceof Blob : status === 'ready' && fs?.blob instanceof Blob;
+    const ready = retained ? retainedEntry?.blob instanceof Blob : fs?.status === 'ready' && fs?.blob instanceof Blob;
     const ratio = retained ? 1 : this.fileRatio(file);
     const row = el('li', { class: `file-row transfer-row${ready ? ' is-complete' : ''}${retained ? ' is-retained' : ''}`, dataset: { guestId: file.id } },
       el('div', { class: 'file-top' },
@@ -977,7 +966,6 @@ export class GuestController {
           ),
         ),
         el('div', { class: 'file-row-end' },
-          el('span', { class: `file-state state-${status}`, 'data-guest-state': file.id, text: this.fileLabel(status) }),
           el('div', { class: 'file-row-buttons' },
             previewAction({ id: file.id, name: file.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
             retained
@@ -1023,7 +1011,9 @@ export class GuestController {
       for (const file of items) list.append(this.renderGuestFileRow(file, withProgress));
       viewport.append(list);
     }
-    panel.append(viewport, this.renderPager(page, pages));
+    panel.append(viewport);
+    const pager = this.renderPager(page, pages);
+    if (pager) panel.append(pager);
     return panel;
   }
 

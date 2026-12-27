@@ -247,17 +247,19 @@ func (s *Server) apiConfigBytes() ([]byte, error) {
 		ice = append(ice, config.ICEServer{URLs: append([]string(nil), s.cfg.TurnURLs...), Username: username, Credential: credential})
 	}
 	api := struct {
-		ICEServers []config.ICEServer `json:"iceServers"`
-		MaxClients int                `json:"maxClients"`
-		PendingTTL int64              `json:"pendingTtl"`
-		SessionTTL int64              `json:"sessionTtl"`
-		Legal      apiLegalFlags      `json:"legal"`
-		Stats      bool               `json:"stats"`
+		ICEServers  []config.ICEServer `json:"iceServers"`
+		MaxClients  int                `json:"maxClients"`
+		PendingTTL  int64              `json:"pendingTtl"`
+		SessionTTL  int64              `json:"sessionTtl"`
+		PaddingMode string             `json:"paddingMode"`
+		Legal       apiLegalFlags      `json:"legal"`
+		Stats       bool               `json:"stats"`
 	}{
-		ICEServers: ice,
-		MaxClients: config.MaxClientsPerRoom,
-		PendingTTL: int64(s.cfg.PendingTTL.Seconds()),
-		SessionTTL: int64(s.cfg.SessionTTL.Seconds()),
+		ICEServers:  ice,
+		MaxClients:  config.MaxClientsPerRoom,
+		PendingTTL:  int64(s.cfg.PendingTTL.Seconds()),
+		SessionTTL:  int64(s.cfg.SessionTTL.Seconds()),
+		PaddingMode: paddingModeOrDefault(s.cfg.PaddingMode),
 		Legal: apiLegalFlags{
 			Privacy: len(s.legal["privacy"]) > 0,
 			Imprint: len(s.legal["imprint"]) > 0,
@@ -265,6 +267,13 @@ func (s *Server) apiConfigBytes() ([]byte, error) {
 		Stats: s.hub.StatsEnabled(),
 	}
 	return json.Marshal(api)
+}
+
+func paddingModeOrDefault(mode string) string {
+	if mode == "" {
+		return config.PaddingModeDefault
+	}
+	return mode
 }
 
 type apiStats struct {

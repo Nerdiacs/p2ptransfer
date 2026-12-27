@@ -398,10 +398,11 @@ func TestConfigEndpoint(t *testing.T) {
 			Username   string `json:"username"`
 			Credential string `json:"credential"`
 		} `json:"iceServers"`
-		MaxClients int   `json:"maxClients"`
-		PendingTTL int64 `json:"pendingTtl"`
-		SessionTTL int64 `json:"sessionTtl"`
-		Legal      struct {
+		MaxClients  int    `json:"maxClients"`
+		PendingTTL  int64  `json:"pendingTtl"`
+		SessionTTL  int64  `json:"sessionTtl"`
+		PaddingMode string `json:"paddingMode"`
+		Legal       struct {
 			Privacy bool `json:"privacy"`
 			Imprint bool `json:"imprint"`
 		} `json:"legal"`
@@ -410,7 +411,7 @@ func TestConfigEndpoint(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.ICEServers) != 2 || cfg.MaxClients != config.MaxClientsPerRoom || cfg.PendingTTL != 120 || cfg.SessionTTL != 43200 {
+	if len(cfg.ICEServers) != 2 || cfg.MaxClients != config.MaxClientsPerRoom || cfg.PendingTTL != 120 || cfg.SessionTTL != 43200 || cfg.PaddingMode != config.PaddingModeDefault {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
 	if cfg.Legal.Privacy || cfg.Legal.Imprint {
@@ -418,6 +419,18 @@ func TestConfigEndpoint(t *testing.T) {
 	}
 	if cfg.Stats {
 		t.Fatal("stats should be disabled without P2PTRANSFER_STATS_FILE")
+	}
+}
+
+func TestPaddingModeOrDefault(t *testing.T) {
+	t.Parallel()
+	if got := paddingModeOrDefault(""); got != config.PaddingModeDefault {
+		t.Fatalf("empty padding mode = %q, want %q", got, config.PaddingModeDefault)
+	}
+	for _, mode := range []string{"disabled", "balanced", "strong"} {
+		if got := paddingModeOrDefault(mode); got != mode {
+			t.Fatalf("padding mode = %q, want %q", got, mode)
+		}
 	}
 }
 

@@ -3,6 +3,18 @@ import { parseCount } from './format.js';
 
 let cached = null;
 
+export const PADDING_SETTINGS = Object.freeze(['disabled', 'balanced', 'strong']);
+
+export function normalizePaddingMode(value) {
+  return PADDING_SETTINGS.includes(value) ? value : 'balanced';
+}
+
+// The session protocol keeps its existing 'off' label for the disabled profile.
+export function sessionPaddingMode(value) {
+  const mode = normalizePaddingMode(value);
+  return mode === 'disabled' ? 'off' : mode;
+}
+
 export async function loadConfig() {
   if (cached) return cached;
   const res = await fetch('/api/config', { cache: 'no-store', credentials: 'same-origin' });
@@ -17,6 +29,7 @@ export async function loadConfig() {
     maxClients,
     pendingTtl: Number.isFinite(raw.pendingTtl) ? raw.pendingTtl : 120,
     sessionTtl: Number.isFinite(raw.sessionTtl) ? raw.sessionTtl : 43200,
+    paddingMode: normalizePaddingMode(raw.paddingMode),
     legal,
     stats: raw.stats === true,
   });

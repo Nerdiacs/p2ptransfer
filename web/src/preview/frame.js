@@ -18,7 +18,15 @@ let seekable = false;
 
 function post(event) {
   if (!port) return;
-  try { port.postMessage({ type: FRAME_EVENT, ...event, ...(activeLoadId === null ? {} : { loadId: activeLoadId }) }); } catch { /* frame closing */ }
+  const { type: eventName, ...payload } = event;
+  try {
+    port.postMessage({
+      type: FRAME_EVENT,
+      event: eventName,
+      ...payload,
+      ...(activeLoadId === null ? {} : { loadId: activeLoadId }),
+    });
+  } catch { /* frame closing */ }
 }
 
 function teardown() {

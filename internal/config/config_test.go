@@ -12,7 +12,7 @@ var envKeys = []string{
 	"P2PTRANSFER_LISTEN", "P2PTRANSFER_PUBLIC_ORIGINS", "P2PTRANSFER_LEGAL_DIR", "P2PTRANSFER_ICE_SERVERS", "P2PTRANSFER_SESSION_SECRET",
 	"P2PTRANSFER_PENDING_TTL", "P2PTRANSFER_SESSION_TTL", "P2PTRANSFER_TRUST_PROXY", "P2PTRANSFER_TLS_CERT",
 	"P2PTRANSFER_TLS_KEY", "P2PTRANSFER_TURN_URLS", "P2PTRANSFER_TURN_SECRET", "P2PTRANSFER_TURN_TTL", "P2PTRANSFER_MAX_ROOMS", "P2PTRANSFER_MAX_CONNECTIONS",
-	"P2PTRANSFER_STATS_FILE",
+	"P2PTRANSFER_PADDING_MODE", "P2PTRANSFER_STATS_FILE",
 }
 
 func clearEnv(t *testing.T) {
@@ -38,8 +38,8 @@ func TestDefaults(t *testing.T) {
 		t.Fatal("expected generated 32-byte secret not from env")
 	}
 	wantStats := filepath.Join(os.TempDir(), "p2ptransfer-stats")
-	if cfg.ICEServers == nil || len(cfg.ICEServers) != 0 || len(cfg.PublicOrigins) != 0 || cfg.StatsFile != wantStats {
-		t.Fatalf("expected empty slices and default stats path %q, got ice=%v origins=%v stats=%q", wantStats, cfg.ICEServers, cfg.PublicOrigins, cfg.StatsFile)
+	if cfg.ICEServers == nil || len(cfg.ICEServers) != 0 || len(cfg.PublicOrigins) != 0 || cfg.StatsFile != wantStats || cfg.PaddingMode != PaddingModeDefault {
+		t.Fatalf("expected empty slices, padding %q and default stats path %q, got ice=%v origins=%v padding=%q stats=%q", PaddingModeDefault, wantStats, cfg.ICEServers, cfg.PublicOrigins, cfg.PaddingMode, cfg.StatsFile)
 	}
 	cfg2, _ := LoadFromEnv()
 	if string(cfg2.SessionSecret) == string(cfg.SessionSecret) {
@@ -69,6 +69,7 @@ func TestValidEnvironment(t *testing.T) {
 	t.Setenv("P2PTRANSFER_MAX_ROOMS", "12")
 	t.Setenv("P2PTRANSFER_MAX_CONNECTIONS", "34")
 	t.Setenv("P2PTRANSFER_STATS_FILE", " /var/lib/p2ptransfer/stats ")
+	t.Setenv("P2PTRANSFER_PADDING_MODE", "strong")
 	t.Setenv("P2PTRANSFER_SESSION_SECRET", strings.Repeat("A", 43))
 	t.Setenv("P2PTRANSFER_TLS_CERT", "/cert.pem")
 	t.Setenv("P2PTRANSFER_TLS_KEY", "/key.pem")
@@ -88,6 +89,25 @@ func TestValidEnvironment(t *testing.T) {
 	}
 	if cfg.StatsFile != "/var/lib/p2ptransfer/stats" {
 		t.Fatalf("stats file not trimmed: %q", cfg.StatsFile)
+	}
+	if cfg.PaddingMode != "strong" {
+		t.Fatalf("padding mode = %q, want strong", cfg.PaddingMode)
+	}
+}
+
+func TestPaddingModeValues(t *testing.T) {
+	for _, mode := range []string{"disabled", "balanced", "strong"} {
+		t.Run(mode, func(t *testing.T) {
+			clearEnv(t)
+			t.Setenv("P2PTRANSFER_PADDING_MODE", mode)
+			cfg, err := LoadFromEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.PaddingMode != mode {
+				t.Fatalf("padding mode = %q, want %q", cfg.PaddingMode, mode)
+			}
+		})
 	}
 }
 
@@ -116,6 +136,7 @@ func TestInvalidEnvironment(t *testing.T) {
 		{"ice trailing", "P2PTRANSFER_ICE_SERVERS", `[{"urls":"stun:x"}] []`},
 		{"turn urls without secret", "P2PTRANSFER_TURN_URLS", "turn:turn.example:3478"},
 		{"turn secret without urls", "P2PTRANSFER_TURN_SECRET", "0123456789abcdef"},
+		{"bad padding mode", "P2PTRANSFER_PADDING_MODE", "off"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

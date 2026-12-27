@@ -20,6 +20,10 @@ import (
 // sharing one host room. It is also exposed through /api/config.
 const MaxClientsPerRoom = 20
 
+// PaddingModeDefault is the default traffic padding profile. Operators can
+// override it with P2PTRANSFER_PADDING_MODE.
+const PaddingModeDefault = "balanced"
+
 // Config is the single source of truth for runtime settings.
 type Config struct {
 	Listen         string
@@ -37,6 +41,7 @@ type Config struct {
 	TurnTTL        time.Duration
 	MaxRooms       int
 	MaxConnections int
+	PaddingMode    string
 	StatsFile      string
 	SecretFromEnv  bool
 }
@@ -56,6 +61,7 @@ func LoadFromEnv() (Config, error) {
 		SessionTTL:     12 * time.Hour,
 		TurnTTL:        1 * time.Hour,
 		LegalDir:       strings.TrimSpace(os.Getenv("P2PTRANSFER_LEGAL_DIR")),
+		PaddingMode:    PaddingModeDefault,
 		StatsFile:      filepath.Join(os.TempDir(), "p2ptransfer-stats"),
 		TLSCert:        strings.TrimSpace(os.Getenv("P2PTRANSFER_TLS_CERT")),
 		TLSKey:         strings.TrimSpace(os.Getenv("P2PTRANSFER_TLS_KEY")),
@@ -86,6 +92,14 @@ func LoadFromEnv() (Config, error) {
 	if v := strings.TrimSpace(os.Getenv("P2PTRANSFER_MAX_CONNECTIONS")); v != "" {
 		if c.MaxConnections, err = strconv.Atoi(v); err != nil || c.MaxConnections < 1 {
 			return c, errors.New("P2PTRANSFER_MAX_CONNECTIONS must be a positive integer")
+		}
+	}
+	if v := strings.TrimSpace(os.Getenv("P2PTRANSFER_PADDING_MODE")); v != "" {
+		switch v {
+		case "disabled", "balanced", "strong":
+			c.PaddingMode = v
+		default:
+			return c, fmt.Errorf("P2PTRANSFER_PADDING_MODE must be one of disabled, balanced, strong (got %q)", v)
 		}
 	}
 	if (c.TLSCert == "") != (c.TLSKey == "") {
