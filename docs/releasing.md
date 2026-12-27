@@ -7,7 +7,7 @@
 1. Change `VERSION` to a version strictly newer than the newest published release.
 2. Merge the change into `main`.
 
-A push to `main` that changes `VERSION` starts `.github/workflows/release.yml`. Other pushes do not run the release path. The workflow is serialized per repository, so overlapping version changes cannot publish or prune against each other. If several changes queue before the workflow starts, the newest queued run supersedes older pending runs.
+A push to `main` that changes `VERSION` starts `.github/workflows/release.yml`. Other pushes do not run the release path. The workflow can also be started manually with `workflow_dispatch` to retry or resume the current commit. Manual runs still pass through the same version gate and cannot republish a completed version or bypass ordering. The workflow is serialized per repository, so overlapping version changes cannot publish or prune against each other. If several changes queue before the workflow starts, the newest queued run supersedes older pending runs.
 
 Run the full local test suite before bumping `VERSION`. The release workflow intentionally does not run unit, integration or browser tests, which keeps GitHub Actions usage small.
 
