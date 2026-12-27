@@ -92,26 +92,23 @@ function appendReport(dst, src) {
 
 /**
  * @param {Uint8Array} bytes
- * @param {object|null} strip null = Keep all; otherwise category strip booleans
+ * @param {boolean} strip true = strip all descriptive metadata, false = keep original
  */
 export function processJpeg(bytes, strip) {
   const parts = parseSegments(bytes);
   const report = newReport();
   const out = [];
-  const stripping = strip !== null;
+  const stripping = Boolean(strip);
   let changed = false;
 
-  const drop = (id, category, count = 1, governed = false) => {
+  const drop = (id, category, count = 1) => {
     if (!stripping) {
       addEntry(report, id, category, false, count);
       return false;
     }
-    let remove;
-    if (governed) remove = Boolean(strip[category]);
-    else remove = id === 'jpeg.thumbnail' ? Boolean(strip.embedded) : true;
-    addEntry(report, id, category, remove, count);
-    if (remove) changed = true;
-    return remove;
+    addEntry(report, id, category, true, count);
+    changed = true;
+    return true;
   };
 
   for (let i = 0; i < parts.length; i++) {
@@ -134,8 +131,7 @@ export function processJpeg(bytes, strip) {
     if (marker === 0xe1) {
       if (startsWith(payload, EXIF_PREFIX)) {
         const tiffBytes = payload.subarray(EXIF_PREFIX.length);
-        const exifStrip = stripping ? strip : null;
-        const result = processTiff(tiffBytes, exifStrip);
+        const result = processTiff(tiffBytes, stripping);
         appendReport(report, result.report);
         if (!stripping) {
           out.push(part.raw);
@@ -187,5 +183,6 @@ export function processJpeg(bytes, strip) {
   output[1] = 0xd8;
   let offset = 2;
   for (const piece of out) { output.set(piece, offset); offset += piece.length; }
-  return { output, report, changed };
+  const differs = output.length !== bytes.length || output.some((v, i) => v !== bytes[i]);
+  return { output: differs ? output : bytes, report, changed: differs };
 }

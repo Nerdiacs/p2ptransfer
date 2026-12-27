@@ -13,10 +13,7 @@ import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../net/retry.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { sanitizeFilename } from '../core/manifest.js';
-import { CATEGORIES } from '../strip/report.js';
 import { SecureSession } from '../protocol/session.js';
-
-const ALL_STRIP = () => ({ location: true, device: true, dates: true, author: true, software: true, embedded: true });
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EDITABLE = new Set(['idle', 'waiting']);
 
@@ -55,6 +52,7 @@ export class HostController {
     this.nextKey = 1;
     this.requestSeq = 0;
     this.paddingMode = 'balanced';
+    this.stripDefault = true;
 
     this.identity = null;
     this.room = null;
@@ -298,7 +296,8 @@ export class HostController {
     this.filePage = Number.MAX_SAFE_INTEGER;
     for (const file of selected) {
       const entry = {
-        key: this.nextKey++, file, mode: 'strip', strip: ALL_STRIP(), ack: false, shareAccepted: false,
+        key: this.nextKey++, file, stripMetadata: this.stripDefault, eligible: null,
+        acceptOnReady: false, ack: false, shareAccepted: false,
         status: 'analyzing', requestId: 0, result: null, error: null,
       };
       this.files.push(entry);
@@ -314,34 +313,63 @@ export class HostController {
     this.onFilesChanged();
   }
 
-  setFileMode(entry, mode, accept = false) {
+  globalStripState() {
+    const values = [];
+    for (const entry of this.files) {
+      if (entry.shareAccepted || entry.eligible === false) continue;
+      values.push(Boolean(entry.stripMetadata));
+    }
+    if (!values.length) return { checked: Boolean(this.stripDefault), indeterminate: false };
+    const any = values.some(Boolean);
+    const all = values.every(Boolean);
+    if (any && all) return { checked: true, indeterminate: false };
+    if (!any) return { checked: false, indeterminate: false };
+    return { checked: false, indeterminate: true };
+  }
+
+  setGlobalStrip(checked) {
     if (!this.isEditable() || this.terminal) return;
-    if (!['strip', 'keep', 'custom'].includes(mode)) return;
+    const value = Boolean(checked);
+    this.stripDefault = value;
     this.notice = null;
-    entry.mode = mode;
-    entry.strip = ALL_STRIP();
-    entry.ack = false;
-    if (accept) entry.shareAccepted = true;
+    for (const entry of this.files) {
+      if (entry.shareAccepted || entry.eligible === false) continue;
+      if (entry.stripMetadata === value) continue;
+      entry.stripMetadata = value;
+      entry.acceptOnReady = false;
+      this.queueAnalysis(entry);
+    }
+    this.onFilesChanged();
+  }
+
+  setFileStrip(entry, checked) {
+    if (!this.isEditable() || this.terminal || entry.shareAccepted) return;
+    if (entry.eligible !== true) return;
+    const value = Boolean(checked);
+    if (entry.stripMetadata === value) return;
+    this.notice = null;
+    entry.stripMetadata = value;
+    entry.acceptOnReady = false;
     this.queueAnalysis(entry);
     this.onFilesChanged();
   }
 
-  toggleCategory(entry, category, checked) {
-    if (!this.isEditable() || this.terminal || !CATEGORIES.includes(category)) return;
+  acceptOriginal(entry) {
+    if (!this.isEditable() || this.terminal || entry.shareAccepted) return;
+    if (entry.status === 'analyzing') return;
     this.notice = null;
-    entry.mode = 'custom';
-    entry.strip = { ...entry.strip, [category]: Boolean(checked) };
-    entry.ack = false;
+    entry.stripMetadata = false;
+    entry.acceptOnReady = true;
     this.queueAnalysis(entry);
     this.onFilesChanged();
   }
 
   acceptFile(entry) {
-    if (!this.isEditable() || this.terminal) return;
+    if (!this.isEditable() || this.terminal || entry.shareAccepted) return;
     if (entry.status === 'analyzing') return;
     this.notice = null;
     if (entry.status === 'error') {
-      this.setFileMode(entry, 'keep', true);
+      this.acceptOriginal(entry);
       return;
     }
     if (entry.status === 'unack') {
@@ -350,6 +378,7 @@ export class HostController {
     }
     if (entry.status !== 'ready') return;
     entry.shareAccepted = true;
+    entry.acceptOnReady = false;
     this.onFilesChanged();
   }
 
@@ -361,11 +390,8 @@ export class HostController {
     if (!this.isEditable() || this.terminal) return;
     let changed = false;
     for (const entry of this.files) {
+      if (entry.shareAccepted || entry.eligible === false) continue;
       if (entry.status === 'ready') {
-        if (!entry.shareAccepted) { entry.shareAccepted = true; changed = true; }
-      } else if (entry.status === 'unack') {
-        entry.ack = true;
-        entry.status = 'ready';
         entry.shareAccepted = true;
         changed = true;
       }
@@ -382,10 +408,9 @@ export class HostController {
     entry.error = null;
     entry.ack = false;
     entry.result = null;
-    const workerMode = entry.mode === 'keep' ? 'keep' : 'strip';
-    const strip = entry.mode === 'strip' ? ALL_STRIP() : { ...entry.strip };
     this.worker.postMessage({
-      requestId: entry.requestId, id: entry.key, name: entry.file.name, file: entry.file, mode: workerMode, strip,
+      requestId: entry.requestId, id: entry.key, name: entry.file.name, file: entry.file,
+      strip: Boolean(entry.stripMetadata),
     });
   }
 
@@ -393,19 +418,23 @@ export class HostController {
     if (this.destroyed || !res || typeof res !== 'object') return;
     const entry = this.files.find((f) => f.key === res.id);
     if (!entry || entry.requestId !== res.requestId) return;
+    entry.eligible = res.eligible !== undefined ? Boolean(res.eligible) : Boolean(res.supported);
     if (!res.ok) {
       entry.status = 'error';
       entry.error = res.error || 'analysis_failed';
       entry.result = null;
+      entry.acceptOnReady = false;
     } else {
       entry.result = {
         blob: res.blob, root: res.root, name: res.name, size: res.size, format: res.format,
         inspected: Boolean(res.inspected), needsAck: Boolean(res.needsAck), entries: Array.isArray(res.entries) ? res.entries : [],
-        notes: Array.isArray(res.notes) ? res.notes : [], error: res.error || null,
+        notes: Array.isArray(res.notes) ? res.notes : [], error: res.error || null, strip: Boolean(res.strip),
       };
       entry.status = res.needsAck ? 'unack' : 'ready';
       entry.ack = false;
       entry.error = null;
+      if (entry.acceptOnReady && entry.status === 'ready') entry.shareAccepted = true;
+      entry.acceptOnReady = false;
     }
     this.onFilesChanged();
   }
@@ -1303,16 +1332,29 @@ export class HostController {
   renderEditorPanel() {
     const panel = el('section', { class: 'xp-panel files-panel' });
     const pending = this.pendingFiles();
-    const canAcceptSome = pending.some((f) => f.status === 'unack' || f.status === 'ready');
+    const canAcceptSome = pending.some((f) => f.status === 'ready' && f.eligible !== false && !f.shareAccepted);
+    const globalStrip = this.globalStripState();
+    const globalInput = el('input', {
+      type: 'checkbox', checked: globalStrip.checked, disabled: !this.isEditable(),
+      'data-global-strip': '', 'aria-label': t('app.stripMetadataGlobal'),
+      onchange: (ev) => this.setGlobalStrip(ev.target.checked),
+    });
+    globalInput.indeterminate = globalStrip.indeterminate;
     panel.append(el('div', { class: 'panel-head files-head' },
       el('div', { class: 'files-head-copy' },
         el('h2', { class: 'section-label', text: t('app.metadataTitle') }),
         el('p', { class: 'panel-sub', text: pending.length ? t('app.confirmShareHint') : t('app.filesReadyHint') }),
       ),
-      el('button', {
-        type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptAll'),
-        disabled: !canAcceptSome, onclick: () => this.acceptAllFiles(),
-      }),
+      el('div', { class: 'files-head-controls' },
+        el('label', { class: 'check global-strip', title: t('app.stripAllHint') },
+          globalInput,
+          el('span', { text: t('app.stripMetadataGlobal') }),
+        ),
+        el('button', {
+          type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptAll'),
+          disabled: !canAcceptSome, onclick: () => this.acceptAllFiles(),
+        }),
+      ),
     ));
     const { items, page, pages } = this.slicePage(this.files, 'file');
     const viewport = el('div', { class: 'paged-viewport', dataset: { fileViewport: '' } });
@@ -1403,22 +1445,24 @@ export class HostController {
         el('span', { class: 'file-sub', text: formatBytes(entry.file.size, getLocale()) }),
       ),
     );
-    const policySelect = (disabled = false) => el('select', {
-      class: 'select select-small', 'aria-label': t('app.metadataTitle'), disabled,
-      onchange: (ev) => this.setFileMode(entry, ev.target.value),
-    },
-      el('option', { value: 'strip', text: t('app.policyStrip'), selected: entry.mode === 'strip' }),
-      el('option', { value: 'keep', text: t('app.policyKeep'), selected: entry.mode === 'keep' }),
-      el('option', { value: 'custom', text: t('app.policyCustom'), selected: entry.mode === 'custom' }),
+    const stripToggle = () => el('label', { class: 'check file-strip' },
+      el('input', {
+        type: 'checkbox', checked: Boolean(entry.stripMetadata), disabled: !this.isEditable(),
+        'aria-label': t('app.stripMetadata'), onchange: (ev) => this.setFileStrip(entry, ev.target.checked),
+      }),
+      el('span', { text: t('app.stripMetadata') }),
     );
+    const showToggle = entry.eligible === true && !entry.shareAccepted && entry.status !== 'unack';
     let actions;
     if (entry.status === 'analyzing') {
       actions = el('div', { class: 'file-actions' },
+        ...(showToggle ? [stripToggle()] : []),
         el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.denyFile(entry) }),
       );
     } else if (entry.status === 'error') {
       actions = el('div', { class: 'file-actions' },
-        el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.keepAll'), onclick: () => this.acceptFile(entry) }),
+        ...(showToggle ? [stripToggle()] : []),
+        el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.shareOriginal'), onclick: () => this.acceptOriginal(entry) }),
         el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
       );
     } else if (pendingAck) {
@@ -1428,26 +1472,16 @@ export class HostController {
       );
     } else if (pendingShare) {
       actions = el('div', { class: 'file-actions' },
-        policySelect(false),
+        ...(showToggle ? [stripToggle()] : []),
         el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.accept'), onclick: () => this.acceptFile(entry) }),
         el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
       );
     } else {
       actions = el('div', { class: 'file-actions' },
-        policySelect(false),
         el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeFile(entry.key) }),
       );
     }
     row.append(el('div', { class: 'file-top' }, info, actions));
-    if (entry.mode === 'custom') {
-      row.append(el('div', { class: 'cat-grid' },
-        el('span', { class: 'cat-hint', text: t('app.policyCustomHint') }),
-        ...CATEGORIES.map((cat) => el('label', { class: 'check' },
-          el('input', { type: 'checkbox', checked: Boolean(entry.strip[cat]), onchange: (ev) => this.toggleCategory(entry, cat, ev.target.checked) }),
-          el('span', { text: t(`app.cat.${cat}`) }),
-        )),
-      ));
-    }
     if (entry.status === 'analyzing') {
       row.append(el('p', { class: 'file-status muted' }, el('span', { class: 'spinner spinner-small', 'aria-hidden': 'true' }), ` ${t('app.fileAnalyzing')}`));
     } else if (entry.status === 'error') {
@@ -1455,7 +1489,7 @@ export class HostController {
     } else if (pendingAck) {
       row.append(el('p', { class: 'file-status pending', text: t('app.fileNotInspected') }));
     } else if (entry.status === 'ready' && result) {
-      const unchanged = entry.mode === 'keep' || !result.inspected;
+      const unchanged = !result.inspected || !entry.stripMetadata;
       const meta = el('div', { class: 'file-meta-row' });
       if (pendingShare) meta.append(el('p', { class: 'file-status pending', text: t('app.fileSharePrompt') }));
       else meta.append(el('p', { class: 'file-status ok', text: unchanged ? t('app.fileKept') : t('app.fileSanitized') }));

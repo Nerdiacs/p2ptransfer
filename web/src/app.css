@@ -356,6 +356,9 @@ button { color: inherit; }
 .files-head, .client-head { flex: 0 0 auto; align-items: center; margin-bottom: 4px; min-height: 38px; }
 .files-head-copy { flex: 1 1 auto; min-width: 0; }
 .files-head .section-label { margin: 0 0 2px; }
+.files-head-controls { display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; flex-wrap: wrap; }
+.global-strip, .file-strip { align-items: center; gap: 0.3rem; font-size: 0.82rem; white-space: nowrap; }
+.global-strip input, .file-strip input { margin-top: 0; }
 .panel-sub { margin: 0; color: var(--faint); font-size: 0.84rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .client-head h2 { margin: 0; }
 .paged-viewport { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
@@ -674,6 +677,7 @@ button { color: inherit; }
   .client-symbols { font-size: 1rem; }
   .window-footer .window-footer-note { display: none; }
   .panel-head { flex-direction: column; align-items: stretch; }
+  .files-head-controls { width: 100%; justify-content: space-between; }
   .file-row-end { width: 100%; justify-content: space-between; }
 }
 @media (max-width: 420px) {

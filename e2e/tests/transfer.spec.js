@@ -5,16 +5,13 @@ import nodeCrypto from 'node:crypto';
 import {
   buildPng, buildJpeg, sampleExif,
 } from '../../web/tests/fixtures.mjs';
+import { buildWav } from '../../web/tests/media-fixtures.mjs';
 import { processFormat } from '../../web/src/strip/index.js';
-import { CATEGORIES } from '../../web/src/strip/report.js';
 import {
   trackErrors, transportKillInitScript, waitForLink, joinAsGuest,
   acceptGuestAndManifest, saveGuestFile, randomBytes, expectNoConsoleErrors,
   wsCaptureInitScript, passDisclaimer, readGuestSas, readHostSas, acceptAddedFiles,
 } from './helpers.js';
-
-const ALL_STRIP = Object.fromEntries(CATEGORIES.map((c) => [c, true]));
-const ONLY_LOCATION = Object.fromEntries(CATEGORIES.map((c) => [c, c === 'location']));
 
 function testDir(testInfo) {
   const dir = testInfo.outputPath('fixtures');
@@ -265,7 +262,7 @@ test('added files require share acceptance, support accept all/deny, and accept 
 test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets to the relay', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const originalPng = Buffer.from(buildPng());
-  const expected = Buffer.from(processFormat(new Uint8Array(originalPng), 'png', ALL_STRIP).output);
+  const expected = Buffer.from(processFormat(new Uint8Array(originalPng), 'png', true).output);
   const pngPath = writeFixture(dir, 'photo.png', originalPng);
   const secrets = ['AcmePhone', 'Model X', 'Alice Example', 'Editor 9', 'private comment', 'private metadata', 'SN-12345', 'Berlin'];
   for (const s of secrets) expect(originalPng.includes(Buffer.from(s)), `fixture should contain ${s}`).toBe(true);
@@ -371,22 +368,29 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   await guest.context.close();
 });
 
-test('keep-all sends the original; custom policy strips only selected categories', async ({ browser, relay }, testInfo) => {
+test('per-file strip is locked on accept and the global toggle replicates state', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const originalJpeg = Buffer.from(buildJpeg({ tiff: sampleExif(true), extra: true }));
   const jpegPath = writeFixture(dir, 'Photo Session.JPG', originalJpeg);
+  const wav = Buffer.from(buildWav());
+  const wavPath = writeFixture(dir, 'recording.dat', wav);
 
-  // --- Keep all: byte-identical original ---
+  // --- Disable stripping before accepting: original bytes are sent and locked ---
   {
     const host = await openHost(browser, relay.baseURL);
     const guest = await openGuest(browser, relay.baseURL);
     await host.page.locator('input[type=file]').setInputFiles(jpegPath);
-    await acceptAddedFiles(host.page);
-    const link = await waitForLink(host.page);
     const row = host.page.locator('li.file-row').first();
-    await row.locator('select.select-small').selectOption('keep');
+    const fileToggle = row.locator('.file-strip input[type=checkbox]');
+    await expect(fileToggle).toBeVisible();
+    await expect(fileToggle).toBeChecked();
+    await fileToggle.uncheck();
+    await expect(row.locator('.file-strip input[type=checkbox]')).not.toBeChecked();
+    await row.getByRole('button', { name: 'Accept', exact: true }).click();
+    await expect(row.locator('.file-strip')).toHaveCount(0);
+    await expect(row.locator('select')).toHaveCount(0);
+    const link = await waitForLink(host.page);
     await expect(host.page.locator('li.file-row')).toContainText('Original sent unchanged');
-    expect(await waitForLink(host.page)).toBe(link);
 
     const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
     expect(hostSas).toEqual(guestSas);
@@ -400,38 +404,49 @@ test('keep-all sends the original; custom policy strips only selected categories
     await guest.context.close();
   }
 
-  // --- Custom: strip GPS/location only; keep device/author/dates (but mixed containers drop) ---
+  // --- Global toggle applies to all pending eligible files, new files inherit it, content wins over extension ---
   {
     const host = await openHost(browser, relay.baseURL);
-    const guest = await openGuest(browser, relay.baseURL);
-    await host.page.locator('input[type=file]').setInputFiles(jpegPath);
-    await acceptAddedFiles(host.page);
     const link = await waitForLink(host.page);
-    await host.page.locator('li.file-row').first().locator('select.select-small').selectOption('custom');
-    // Categories are rendered in CATEGORIES order. Keep location checked, uncheck the other five.
-    for (let i = 1; i < CATEGORIES.length; i++) {
-      const checkbox = host.page.locator('li.file-row').first().locator('.cat-grid input[type=checkbox]').nth(i);
-      await expect(checkbox).toBeChecked();
-      await checkbox.click();
-    }
-    await expect(host.page.locator('li.file-row').first().getByText('Inspect metadata report')).toBeVisible();
-    expect(await waitForLink(host.page)).toBe(link);
-    const expected = Buffer.from(processFormat(new Uint8Array(originalJpeg), 'jpeg', ONLY_LOCATION).output);
+    const global = host.page.locator('[data-global-strip]');
+    await expect(global).toBeChecked();
+    await host.page.locator('input[type=file]').setInputFiles([jpegPath, wavPath]);
+    await expect(host.page.locator('li.file-row')).toHaveCount(2);
+    const toggles = host.page.locator('.file-strip input[type=checkbox]');
+    await expect(toggles).toHaveCount(2);
+    await expect(toggles.nth(0)).toBeChecked();
+    await expect(toggles.nth(1)).toBeChecked();
+    await expect(host.page.locator('li.file-row', { hasText: 'recording.dat' }).locator('.file-strip')).toBeVisible();
 
-    const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
-    expect(hostSas).toEqual(guestSas);
-    await acceptGuestAndManifest(host.page, guest.page);
-    await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
-    const dl = await saveGuestFile(guest.page, 'Photo Session.JPG');
-    expect(dl.data.equals(expected)).toBe(true);
-    expect(dl.data.includes(Buffer.from('AcmePhone'))).toBe(true); // device kept
-    expect(dl.data.includes(Buffer.from('Alice Example'))).toBe(true); // author kept
-    expect(dl.data.includes(Buffer.from('GPS 52.1'))).toBe(false); // location removed
-    expect(dl.data.includes(Buffer.from('<x:xmpmeta>'))).toBe(false); // mixed container dropped
-    expect(dl.data.includes(Buffer.from('MAKERNOTE-GPS-SECRET'))).toBe(false); // maker note dropped
-    await expectNoConsoleErrors([...host.errors, ...guest.errors]);
+    // Per-file override makes the global control mixed; the next click applies to every pending file.
+    await toggles.nth(1).uncheck();
+    await expect(host.page.locator('.file-strip input[type=checkbox]').nth(1)).not.toBeChecked();
+    expect(await global.evaluate((el) => el.indeterminate)).toBe(true);
+    await global.click();
+    await expect(global).not.toHaveJSProperty('indeterminate', true);
+    await expect(host.page.locator('.file-strip input[type=checkbox]').nth(0)).toBeChecked();
+    await expect(host.page.locator('.file-strip input[type=checkbox]').nth(1)).toBeChecked();
+
+    await global.click();
+    await expect(host.page.locator('.file-strip input[type=checkbox]').nth(0)).not.toBeChecked();
+    await expect(host.page.locator('.file-strip input[type=checkbox]').nth(1)).not.toBeChecked();
+
+    // A newly added file follows the current global default.
+    const anotherPath = writeFixture(dir, 'third.png', buildPng());
+    await host.page.locator('input[type=file]').setInputFiles(anotherPath);
+    const third = host.page.locator('li.file-row', { hasText: 'third.png' }).locator('.file-strip input[type=checkbox]');
+    await expect(third).toBeVisible();
+    await expect(third).not.toBeChecked();
+    await global.click();
+    await expect(host.page.locator('.file-strip input[type=checkbox]')).toHaveCount(3);
+    for (let i = 0; i < 3; i++) await expect(host.page.locator('.file-strip input[type=checkbox]').nth(i)).toBeChecked();
+
+    await host.page.getByRole('button', { name: 'Accept all' }).click();
+    await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(0);
+    await expect(host.page.locator('.file-strip')).toHaveCount(0);
+    expect(await waitForLink(host.page)).toBe(link);
+    await expectNoConsoleErrors(host.errors);
     await host.context.close();
-    await guest.context.close();
   }
 });
 
@@ -450,7 +465,7 @@ test('unsupported and malformed files require explicit confirmation and never si
   const brokenRow = host.page.locator('li.file-row', { hasText: 'broken.png' });
   await expect(binRow).toHaveClass(/is-pending/);
   await expect(binRow).toContainText('Not inspected');
-  await expect(brokenRow.getByRole('button', { name: 'Keep all metadata' })).toBeVisible();
+  await expect(brokenRow.getByRole('button', { name: 'Share original without stripping' })).toBeVisible();
   expect(await waitForLink(host.page)).toBe(link);
 
   // Acknowledging the unsupported file alone is not enough while the PNG is still failing closed.
@@ -459,7 +474,7 @@ test('unsupported and malformed files require explicit confirmation and never si
   expect(await waitForLink(host.page)).toBe(link);
 
   // Explicit Keep-all is the only way to send the original malformed file.
-  await brokenRow.getByRole('button', { name: 'Keep all metadata' }).click();
+  await brokenRow.getByRole('button', { name: 'Share original without stripping' }).click();
   await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(0);
   expect(await waitForLink(host.page)).toBe(link);
   await brokenRow.getByText('Inspect metadata report').click();

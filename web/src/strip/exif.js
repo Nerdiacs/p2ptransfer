@@ -68,6 +68,8 @@ const TECHNICAL_EXIF = new Set([
 ]);
 const TECHNICAL_INTEROP = new Set([0x0001, 0x0002]);
 
+// Tags that describe rendering/capture settings but do not identify a person,
+// account, device, host or place. Kept on every allowlisted rewrite.
 const SENSITIVE = new Map([
   [T.MAKE, ['exif.make', 'device']],
   [T.MODEL, ['exif.model', 'device']],
@@ -98,6 +100,9 @@ const SENSITIVE = new Map([
   [T.XP_COMMENT, ['exif.xp', 'embedded']],
   [T.XP_KEYWORDS, ['exif.xp', 'embedded']],
   [T.XP_SUBJECT, ['exif.xp', 'embedded']],
+  // Windows Explorer / camera package and print metadata.
+  [0xc4a5, ['exif.printim', 'embedded']],
+  [0xea1c, ['exif.ms', 'embedded']],
 ]);
 
 const ALWAYS_DROP = new Map([
@@ -105,6 +110,7 @@ const ALWAYS_DROP = new Map([
   [T.XMP, ['xmp', 'embedded']],
   [T.IPTC, ['iptc', 'embedded']],
   [T.PHOTOSHOP, ['jpeg-iptc', 'embedded']],
+  [0xea1d, ['exif.ms', 'embedded']],
 ]);
 
 function malformed() {
@@ -202,7 +208,7 @@ function parseTiff(bytes) {
   return { le, ifd0, exif, gps, interop, hasThumbnail };
 }
 
-function classify(tag, kind) {
+export function classifyExifTag(tag, kind) {
   const sensitive = SENSITIVE.get(tag);
   if (sensitive) return { id: sensitive[0], category: sensitive[1], alwaysDrop: false, technical: false };
   const drop = ALWAYS_DROP.get(tag);
@@ -214,18 +220,17 @@ function classify(tag, kind) {
 }
 
 function actionFor(info, strip) {
-  if (strip === null) return true;
+  if (!strip) return true;
   if (info.technical) return true;
-  if (info.alwaysDrop) return false;
-  return !strip[info.category];
+  return false;
 }
 
 function filterEntries(entries, kind, strip, report) {
   const kept = [];
   for (const entry of entries) {
-    const info = classify(entry.tag, kind);
+    const info = classifyExifTag(entry.tag, kind);
     const keep = actionFor(info, strip);
-    if (info.id) addEntry(report, info.id, info.category, strip !== null && !keep);
+    if (info.id) addEntry(report, info.id, info.category, Boolean(strip) && !keep);
     if (keep) kept.push(entry);
   }
   return kept;
@@ -299,25 +304,26 @@ function buildTiff(le, groups) {
 /**
  * Process a TIFF/EXIF payload (without an "Exif\0\0" prefix).
  * @param {Uint8Array} bytes
- * @param {object|null} strip null = Keep all; otherwise {category: boolean strip}
+ * @param {boolean} strip true = strip all descriptive/unknown metadata, false = keep original
  * @returns {{output: Uint8Array, report: object, changed: boolean}}
  */
 export function processTiff(bytes, strip) {
   const report = { entries: [], notes: [] };
   const tiff = parseTiff(bytes);
-  if (strip === null) {
+  const stripping = Boolean(strip);
+  if (!stripping) {
     for (const e of tiff.ifd0) {
-      const info = classify(e.tag, 'ifd0');
+      const info = classifyExifTag(e.tag, 'ifd0');
       if (info.id) addEntry(report, info.id, info.category, false);
     }
     for (const e of tiff.exif) {
-      const info = classify(e.tag, 'exif');
+      const info = classifyExifTag(e.tag, 'exif');
       if (info.id) addEntry(report, info.id, info.category, false);
     }
     if (tiff.gps && tiff.gps.length) addEntry(report, 'exif.gps', 'location', false, tiff.gps.length);
     if (tiff.interop) {
       for (const e of tiff.interop) {
-        const info = classify(e.tag, 'interop');
+        const info = classifyExifTag(e.tag, 'interop');
         if (info.id) addEntry(report, info.id, info.category, false);
       }
     }
@@ -325,29 +331,14 @@ export function processTiff(bytes, strip) {
     return { output: bytes, report, changed: false };
   }
 
-  const ifd0 = filterEntries(tiff.ifd0, 'ifd0', strip, report);
-  const exif = filterEntries(tiff.exif, 'exif', strip, report);
-  if (tiff.interop) {
-    const interop = filterEntries(tiff.interop, 'interop', strip, report);
-    if (interop.length) {
-      // Re-check: keep interop only if exif IFD survives.
-      tiff.interop = interop;
-    } else {
-      tiff.interop = null;
-    }
-  }
-  let gps = null;
-  if (tiff.gps) {
-    if (tiff.gps.length) addEntry(report, 'exif.gps', 'location', Boolean(strip.location), tiff.gps.length);
-    if (!strip.location) gps = tiff.gps;
-  }
+  const ifd0 = filterEntries(tiff.ifd0, 'ifd0', true, report);
+  const exif = filterEntries(tiff.exif, 'exif', true, report);
+  if (tiff.interop) filterEntries(tiff.interop, 'interop', true, report);
+  if (tiff.gps && tiff.gps.length) addEntry(report, 'exif.gps', 'location', true, tiff.gps.length);
   if (tiff.hasThumbnail) addEntry(report, 'exif.thumbnail', 'embedded', true);
 
-  const interopKept = tiff.interop && tiff.interop.length ? tiff.interop : null;
   const groups = [{ key: 'ifd0', entries: ifd0 }];
-  if (exif.length || interopKept) groups.push({ key: 'exif', entries: exif });
-  if (gps) groups.push({ key: 'gps', entries: gps });
-  if (interopKept) groups.push({ key: 'interop', entries: interopKept });
+  if (exif.length) groups.push({ key: 'exif', entries: exif });
   const output = buildTiff(tiff.le, groups);
   if (output.length > 1024 * 1024) malformed();
   addNote(report, 'exifAllowlist');

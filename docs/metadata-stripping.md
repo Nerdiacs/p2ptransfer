@@ -2,108 +2,127 @@
 
 All inspection and rewriting happens in `web/src/workers/analyze.worker.js` inside the host browser. No file bytes leave the device for analysis. Source `File` objects are never modified; a separate sanitized `Blob` is created and sent.
 
-## Policies
+## Policy and UI
 
-Per file the host has a policy select:
+- Each pending file has one boolean, **Strip metadata**. It defaults to on and is the only metadata policy. There are no per-category controls.
+- The boolean is shown only after content inspection identifies a supported, inspectable format. File extensions are never used to choose a sanitizer; they only produce an `extensionMismatch` note.
+- Unsupported content has no toggle and requires the explicit **Send unchanged** acknowledgement. Supported files over the 256 MiB inspection cap are treated as uninspected and also require explicit acknowledgement.
+- The global **Strip metadata (all files)** checkbox sits beside **Accept all**. It starts on, applies its value to every pending eligible file, and becomes the default for newly added files. Individual overrides make it show an indeterminate mixed state. Accepted files are locked and excluded from the global control.
+- Accepting a file freezes its analyzed Blob (sanitized copy or original bytes) and removes the toggle. The metadata choice cannot be changed after acceptance. `Remove` remains available until transfer starts.
+- `Accept all` accepts only ready, eligible pending files. It never acknowledges unsupported or oversized files on the user's behalf.
+- When stripping is enabled and a supported file cannot be rewritten safely, the row stays in an error state with **Share original without stripping** (switches the boolean off and re-analyzes as keep) and **Deny**. When stripping is disabled, malformed supported files are sent unchanged with the `malformedKept` note because the host explicitly chose to keep the original.
+- Disabling the boolean returns the original bytes unchanged, byte-for-byte. The report still shows the fields that were kept. A sanitized copy for which no entries were removed is byte-identical to the original.
 
-- **Strip sensitive metadata** (default): allowlist rebuild; deterministic categories below.
-- **Keep all metadata**: sends the untouched original byte-for-byte. Survives malformed supported files (explicit user choice) and unsupported formats.
-- **Custom…**: same allowlist rebuild but the host chooses which categories are stripped. Unchecking a category keeps matching, individually parsed fields.
+## What is stripped and what is retained
 
-Global controls: default policy for newly added files and Apply to all. Changing file/policy state invalidates the current waiting link and creates a fresh one after analysis.
+Stripping removes every descriptive and identifying metadata container the format parser understands, including fields written by macOS, Linux and Windows software: creation/modification dates, hostnames, usernames/owners, device and serial identifiers, software/encoder history, comments, tags, artwork, thumbnails and location data. Containers are rebuilt from an allowlist so metadata bytes are dropped rather than merely left unreferenced.
 
-Categories and order (`CATEGORIES` in `web/src/strip/report.js` is the single source of truth):
+Only display/decode-critical data is retained: image pixel/audio/video payloads, codec and stream structures, ICC/color profiles, EXIF orientation and rendering settings, PNG display chunks, container indexes required for playback, and padding-free structural fields. Non-display metadata is never retained in partial form.
 
-| id | UI label | Examples |
-|---|---|---|
-| `location` | Location / GPS | GPS IFD, location text keyword, XMP location |
-| `device` | Device identifiers | Make, Model, lens, serials, owner camera fields, unique ID, host computer |
-| `dates` | Dates & times | EXIF date/time fields, PNG tIME, date/time text |
-| `author` | Author / owner | Artist, Copyright, XP author, CameraOwnerName, author text |
-| `software` | Software | Software, ProcessingSoftware, software/generator text |
-| `embedded` | Comments & embedded data | descriptions, UserComment, XP comments/keywords, PNG comment/other text |
+Report categories remain `location`, `device`, `dates`, `author`, `software`, and `embedded` (`CATEGORIES` in `web/src/strip/report.js`). Entry IDs map to `meta.*` i18n keys; note codes map to `app.note.*`.
 
-The UI is English/German; report entry IDs (for example `exif.gps`, `png.text.author`, `webp.unknown`) are translated via `meta.*` keys.
+## Safety rules
 
-## Safety rule: mixed containers drop whenever any stripping is active
-
-Some containers can hide values from every category. With **any** stripping policy (`strip` or `custom`, even with all categories unchecked), these are always dropped and reported as removed:
-
-- XMP packets (JPEG APP1 XMP, PNG `iTXt` XMP, WebP `XMP `) and Extended XMP.
-- IPTC/Photoshop application data (JPEG APP13, EXIF IPTC/Photoshop tags, PNG unknown chunks, WebP unknown chunks).
-- EXIF MakerNote, embedded thumbnail IFD, all unknown/unclassified EXIF tags.
-- Unknown JPEG APPn segments (except JFIF APP0, ICC APP2, Adobe APP14).
-- Unknown PNG ancillary chunks. Unknown PNG **critical** chunks cause fail-closed (`png_unknown_critical`).
-- Unknown WebP chunks; EXIF/XMP without VP8X causes fail-closed (`webp_metadata_without_vp8x`).
-
-Known sensitive fields inside EXIF are still kept/dropped individually so “strip GPS but keep phone model” works. A JPEG COM comment is treated as mixed and dropped whenever stripping is active; EXIF UserComment follows the `embedded` category.
+- Parsers are bounds-checked, iterative/recursion-limited, count-limited and never decompress metadata. Unknown or unclassifiable containers are dropped when stripping, and formats whose structure cannot be safely rewritten fail closed with a stable error code.
+- Output is re-parsed in tests to verify that removed metadata bytes are absent, payloads are preserved, container sizes/offsets/checksums are valid, and a second pass is a no-op.
+- Malformed supported files fail closed: no sanitized output is offered. The host must disable stripping or deny the file.
+- Content detection is based on magic bytes/brands/subtypes, not extensions. Format vs extension mismatch adds `extensionMismatch`; processing follows detected content.
+- File names are always sanitized by the shared canonical `sanitizeFilename` before analysis/report/download; the source file on disk is never renamed.
 
 ## Format behavior
 
 ### JPEG (`web/src/strip/jpeg.js`, `exif.js`)
 
-- Structural marker segments and entropy-coded scan bytes are copied verbatim; stuffed `FF 00` and restart markers inside scans are handled. Trailing bytes after EOI, invalid markers/lengths fail closed.
-- Always kept: JFIF APP0, ICC profile APP2 (`ICC_PROFILE\0`), Adobe APP14, coding segments (DQT/DHT/SOF/SOS/…). JFIF thumbnail APP0 JFXX follows `embedded`.
-- EXIF APP1 (`Exif\0\0` + TIFF): TIFF parser supports both little- and big-endian files, IFD0, Exif IFD, GPS IFD, Interop IFD, bounds/entry limits (256 per IFD, ≤1 MiB), out-of-line values, and byte-for-byte value copies. Rebuild uses a fresh allowlist, removes pointers to empty IFDs, drops the next-IFD thumbnail chain, and re-serialises offsets with 4-byte alignment. Tag classes:
-  - `device`: Make, Model, HostComputer, LensMake, LensModel, LensSerialNumber, BodySerialNumber, ImageUniqueID.
-  - `software`: Software, ProcessingSoftware.
-  - `dates`: DateTime, DateTimeOriginal, DateTimeDigitized, OffsetTime*, SubSecTime*.
-  - `author`: Artist, Copyright, XPAuthor, CameraOwnerName.
-  - `location`: entire GPS IFD (all tags) - kept only when `location` is not stripped.
-  - `embedded`: ImageDescription, UserComment, XPTitle, XPComment, XPKeywords, XPSubject.
-  - Technical allowlist (kept on rebuild): orientation, resolution units, YCbCr settings, ICC tag, common exposure/capture/scene settings, and Interop index/version. Unknown tags are always removed on rebuild.
-  - MakerNote and thumbnail IFD are always removed when stripping is active.
-  - Technical-only EXIF remains; unclassified data never survives.
-- Multiple EXIF segments are processed independently; XMP segments and other APP1 are dropped; comments and all other APPn dropped when stripping active. Output re-checks JPEG segment length limits; errors fail closed.
-- Analysis (`Keep all`) reports sensitive and mixed fields but returns the original bytes.
+- Marker/scan parser handles stuffed `FF 00`, restart markers and EOI-must-be-last; malformed structures fail closed (`jpeg_malformed`).
+- Keeps JFIF APP0, ICC APP2 (`ICC_PROFILE\0`), Adobe APP14 and coding segments; drops COM, XMP/Extended XMP, IPTC/Photoshop, unknown APPn and JFIF thumbnails when stripping.
+- EXIF APP1 uses the shared TIFF allowlist: make/model, host computer, lens, serials, unique ID, software, all date/time/offset/sub-second fields, artist/copyright/owner/XP author, descriptions, comments, XP fields, print/Microsoft metadata and GPS IFD are removed; MakerNote, thumbnail IFD and unknown tags are removed. Technical/display tags such as orientation, resolution, color space and rendering settings plus ICC are kept. Multiple EXIF segments are processed independently.
 
 ### PNG (`web/src/strip/png.js`)
 
-- Validates signature, chunk bounds (≤64 MiB each), chunk-type letters, CRCs, first IHDR, presence of IDAT, final IEND, no trailing data.
-- Always kept: critical chunks (IHDR, PLTE, IDAT, IEND) and display chunks iCCP, sRGB, gAMA, cHRM, cICP, mDCv, cLLi, sBIT, bKGD, hIST, tRNS, pHYs, APNG acTL/fcTL/fdAT, sPLT, sTER, oFFs, sCAL, pCAL.
-- Text (`tEXt`, `zTXt`, `iTXt`): keyword (Latin-1, 1-80 bytes, before first NUL) is classified; compressed text is never decompressed (avoids decompression bombs). Rules:
-  - `XML:com.adobe.xmp` → mixed XMP, always dropped when stripping.
-  - keyword containing gps/location/latitude/longitude → `location`; time/date → `dates`; starting with author/artist/copyright/creator/owner/byline/credit/contact/email → `author`; software/generator/processing/application → `software`; everything else → `embedded`.
-  - Entry id is `png.text.<category>` or `xmp`.
-- `eXIf`: TIFF payload (optional `Exif\0\0` prefix is preserved) goes through the shared EXIF allowlist and is rebuilt as a new chunk; the original prefix form is retained.
-- `tIME` → `dates` (`png.time`, 7 bytes required).
-- `dSIG` signatures are always removed when stripping (any edit invalidates them).
-- Unknown ancillary chunks are always removed and reported as `png.unknown`; unknown critical chunks fail closed.
+- Validates signature, chunk bounds (each ≤64 MiB), type letters, CRCs, IHDR first, IDAT present, IEND last/empty and no trailing bytes.
+- Keeps critical image chunks and display chunks (`iCCP`, `sRGB`, `gAMA`, `cHRM`, `cICP`, `mDCv`, `cLLi`, `sBIT`, `bKGD`, `hIST`, `tRNS`, `pHYs`, APNG animation chunks, `sPLT`, `sTER`, `oFFs`, `sCAL`, `pCAL`).
+- Drops `tEXt`/`zTXt`/`iTXt` (never decompresses compressed text), `eXIf` metadata (rebuilt through the shared EXIF allowlist), `tIME`, `dSIG` signatures and unknown ancillary chunks. Unknown critical chunks fail closed (`png_unknown_critical`).
 
 ### WebP (`web/src/strip/webp.js`)
 
-- Validates RIFF/WEBP header, RIFF length, even-length padding byte zero, chunk bounds, VP8X first/unique/10 bytes, image presence (VP8/VP8L or animation).
-- Always kept: VP8, VP8L, ALPH, ICCP, ANIM, ANMF.
-- EXIF (`EXIF` chunk, optional `Exif\0\0` prefix preserved): shared EXIF allowlist and rebuild.
-- XMP (`XMP `): always dropped when stripping. Unknown chunks: always dropped. Both reported.
-- VP8X flags: XMP flag cleared; EXIF flag set iff EXIF chunk is present. ICC/alpha/animation flags left untouched.
-- Rebuilds RIFF length and chunk padding. EXIF/XMP without VP8X fails closed in strip mode.
+- Validates RIFF/WEBP layout, chunk padding, VP8X first/unique/10 bytes and image/animation presence; malformed fails closed.
+- Keeps VP8/VP8L/ALPH/ICCP/ANIM/ANMF; rebuilds EXIF through the shared allowlist; drops XMP and unknown chunks; clears XMP and synchronizes EXIF flags in VP8X. Metadata without VP8X fails closed.
+
+### GIF (`web/src/strip/gif.js`)
+
+- Validates header, logical screen descriptor, global/local color tables, image descriptors, LZW sub-block framing and trailer.
+- Copies image/graphic control/display blocks byte-for-byte; drops comment extensions, XMP application extensions, plain-text extensions and unknown application extensions. Netscape/ANIMEXTS loop and ICC application extensions are kept.
+
+### TIFF, DNG and TIFF-family RAW (`web/src/strip/tiff.js`)
+
+- Supports classic little/big-endian TIFF (`II`/`MM`, magic 42), multi-page IFD chains and SubIFDs; BigTIFF and malformed structures fail closed.
+- Rebuilds all IFD tables and compacts image strips/tiles. Drops metadata pointers/IFDs (EXIF/GPS/Interop), preview/thumbnail tags, MakerNote, XMP/IPTC/Photoshop, descriptive/exif tags, DNG serial/model/original-file/preview/digest fields, and unknown tags (unknown private tags fail closed with `tiff_unsupported`).
+- Keeps known TIFF structural tags, DNG technical/camera-raw calibration tags, pixel data and display profiles. Multi-page and DNG SubIFD payloads are preserved while metadata is removed. Vendor-proprietary RAW layouts whose tags are not in the allowlist fail closed.
+
+### HEIF/AVIF (`web/src/strip/heif.js`)
+
+- Parses ISOBMFF image containers (`ftyp` + `meta` + `mdat`/`idat`) with bounded item tables; unknown top-level/meta boxes, multiple `mdat` boxes, unknown item construction methods and external data references fail closed.
+- Removes Exif items, XMP/metadata `mime`/URI items and `thmb` thumbnail items, updates `iinf`, `iref`, `iloc` and primary item validation, and compacts `mdat`/`idat` so removed item bytes are gone. Keeps image item payloads and codec properties.
+
+### MP3 (`web/src/strip/mp3.js`)
+
+- Removes leading/trailing ID3v2 tags (including footer forms), ID3v1/1.1 (`TAG`/`TAG+`), APEv2 leading/trailing tags and Lyrics3v2 tags.
+- Preserves MPEG audio frames byte-for-byte and validates an MPEG frame sync at the start (`mp3_malformed`/`mp3_stream` otherwise). ID3/APE tag frames are parsed only for bounded reporting, never decompressed.
+
+### WAV/RF64 (`web/src/strip/wav.js`)
+
+- Parses RIFF/RF64 WAVE chunks with padding and 64-bit `ds64` sizes.
+- Removes `LIST INFO`, other metadata lists, `bext`, `iXML`, `axml`, XMP, ID3 and unknown chunks; preserves audio/structural chunks (`fmt `, `data`, `fact`, `ds64`, `JUNK`, `PEAK`, `cue `, `smpl`) and rebuilds RIFF/RF64 sizes.
+
+### AIFF/AIFC (`web/src/strip/aiff.js`)
+
+- Removes `NAME`, `AUTH`, `ANNO`, `COMT`, copyright, ID3/XMP and unknown chunks; keeps `COMM`, `SSND`, `FVER`, `MARK`, `INST` and rebuilds the FORM size.
+
+### FLAC (`web/src/strip/flac.js`)
+
+- Keeps STREAMINFO and SEEKTABLE; removes Vorbis comments (including pictures), PICTURE, APPLICATION, CUESHEET, PADDING and unknown blocks; preserves audio frames and correctly marks the last metadata block.
+
+### OGG (`web/src/strip/ogg.js`)
+
+- Supports single logical streams of Vorbis, Opus, Theora and FLAC-in-Ogg. Multiplexed/chained streams, unknown codecs, invalid CRCs and header packets mixed onto an audio page fail closed.
+- Rewrites comment headers with empty vendor/comments (and removes FLAC comment/picture/application/cuesheet/padding metadata blocks, updating FLAC header counts and last-block flags), repaginates header pages with recalculated CRCs/sequence numbers and preserves audio pages/granules; tail pages are renumbered and re-checksummed when header page count changes.
+
+### MP4/M4A (`web/src/strip/mp4.js`)
+
+- Supports progressive, unencrypted MP4/M4A. Fragmented (`moof`/`mvex`), encrypted (`sinf`/`enca`/etc.), chapter-reference and timed-metadata tracks fail closed.
+- Removes `udta`, `meta`, unknown UUID/XMP atoms, `free`/`skip`/`wide` boxes and chapter metadata; zeroes `mvhd`/`tkhd`/`mdhd` creation and modification times. Copies codec/sample data and rewrites `stco`/`co64` chunk offsets when `mdat` shifts.
+
+### Matroska/WebM (`web/src/strip/mkv.js`)
+
+- Parses EBML header/segment, requires `DocType` `matroska` or `webm`, and handles known-size elements; unknown-size non-segment elements fail closed.
+- Removes `Tags`, `Attachments`, `Chapters`, Info title/date/file names, replaces mandatory MuxingApp/WritingApp with empty strings, removes Track Name, and drops `SeekHead`/`Cues`/Void/CRC elements whose offsets/checksums become invalid. Cluster media bytes are copied verbatim and sizes are rebuilt.
+
+### AVI (`web/src/strip/avi.js`)
+
+- Parses one or more RIFF/AVI/AVIX chunks (hdrl/strl/movi/odml + INFO/IDIT).
+- Drops INFO lists, stream names/data, digitization dates, XMP/ID3 and unknown chunks; preserves stream headers/format, movi media data and idx1 index data; rebuilds RIFF/LIST sizes.
 
 ## Failure behavior
 
-| Situation | Strip / Custom | Keep all |
+| Situation | Strip on | Strip off / unsupported |
 |---|---|---|
-| Supported, parsed | Sanitized Blob; findings list with Removed/Kept chips | Original File; findings all Kept |
-| Supported, malformed | Error row; link not offered until fixed, removed, or Keep all chosen. Error code mapped via `app.error.*` | Explicit Keep all returns original File; row notes metadata could not be parsed; findings empty |
-| Unsupported format | Link not offered until host ticks acknowledgement; row says sent unchanged | Original sent; no acknowledgement needed |
-| Supported >256 MiB (inspection cap) | Treated as uninspected: acknowledgement required | Original sent |
-| Read failure | Error row; Keep all fallback allowed | Original (if readable) |
-
-Unsupported and malformed files are never silently presented as sanitized. The host can always see exactly what will be sent before the link is offered.
+| Supported, parsed | Sanitized Blob; findings list with Removed/Kept chips | Original File/bytes byte-for-byte; findings Kept |
+| Supported, malformed | Error row; **Share original without stripping** or Deny; link never claims sanitized | Explicit strip-off re-analyzes as malformed-kept original with note; no silent sanitize |
+| Unsupported content | No toggle; explicit **Send unchanged** acknowledgement required | Original sent after acknowledgement |
+| Supported >256 MiB | No toggle; explicit **Send unchanged** acknowledgement required | Original sent after acknowledgement |
+| Read failure | Error row (`read_failed`) | Original if readable with `readFailedKept` note |
+| Wrong extension | Processed by detected content, with `extensionMismatch` note | Same note |
 
 ## Report and UI
 
-- `entries`: `{id, category, removed, count}` aggregated by entry ID/category/action. UI shows translated label, optional `×count`, and Removed (green) / Kept (amber) chip.
-- `notes`: codes rendered via `app.note.*`: `exifAllowlist`, `extensionMismatch`, `noSensitiveFound`, `malformedKept`, `readFailedKept`, `unsupported`, `tooLarge`.
-- Format detection is content-based from magic bytes, not extension. Detected format vs extension mismatch adds `extensionMismatch`; processing uses detected format.
-- File names are always sanitized by the shared canonical `sanitizeFilename` before analysis/report/download; the source file on disk is never renamed.
+- `entries`: `{id, category, removed, count}` aggregated by entry ID/category/action. UI shows translated label, optional `×count`, and Removed/Kept chip.
+- `notes`: `exifAllowlist`, `extensionMismatch`, `noSensitiveFound`, `malformedKept`, `readFailedKept`, `unsupported`, `tooLarge`.
+- Report headers use source-specific labels (`meta.tag.*`, `meta.gif.*`, `meta.tiff.*`, `meta.heif.*`, `meta.mp4.*`, `meta.mkv.*`, `meta.flac.*`, plus EXIF/PNG/WebP labels) and fall back to `meta.generic`.
 
 ## Out of scope / known limits
 
-- Only JPEG, PNG, and WebP are inspected. PDF, Office/ZIP, audio/video, HEIC, AVIF, TIFF files, and archives are transmitted unchanged after explicit confirmation.
-- Granular XMP/IPTC preservation is not implemented; whole containers are dropped when any stripping is active.
-- Unknown EXIF tags, MakerNotes, and thumbnails are never preserved in partial mode.
-- Text keyword classification is heuristic; unclassified text is dropped under `embedded`.
-- Supported files over 256 MiB are not inspected.
-- Removing metadata can invalidate embedded signatures (dSIG always dropped; C2PA/JUMBF APP11 segments are treated as unknown JPEG APPn and dropped when stripping). The UI warns via removed entries but does not separately validate signatures.
-- Metadata stripping is not a substitute for reviewing whether the image content itself reveals private information.
+- Only the formats listed above are inspected. PDF, Office/ZIP, SVG, BMP, ICO/JPEG XL, unrecognized audio/video, encrypted/fragmented MP4, chained/multiplexed Ogg, BigTIFF, multi-`mdat` HEIF and vendor-proprietary RAW layouts are transmitted unchanged only after explicit confirmation or fail closed.
+- Files over 256 MiB are not inspected; the worker uses bounded in-memory metadata parsing and does not decompress metadata.
+- Metadata inside encoded audio/video/image payloads, subtitles, visible text or pixel content is not changed. Display-critical ICC, orientation and codec data are retained as described above.
+- Removing metadata can invalidate embedded signatures (PNG `dSIG` always dropped; C2PA/JUMBF boxes are dropped as unknown metadata). The UI reports removed entries but does not validate signatures.
+- Metadata stripping is not a substitute for reviewing whether visible/audible content reveals private information.

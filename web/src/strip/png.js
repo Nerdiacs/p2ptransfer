@@ -120,12 +120,12 @@ function startsWith(bytes, prefix) {
 
 /**
  * @param {Uint8Array} bytes
- * @param {object|null} strip null = Keep all; otherwise category strip booleans
+ * @param {boolean} strip true = strip all descriptive metadata, false = keep original
  */
 export function processPng(bytes, strip) {
   const chunks = parseChunks(bytes);
   const report = newReport();
-  const stripping = strip !== null;
+  const stripping = Boolean(strip);
   const out = [];
   let changed = false;
 
@@ -143,7 +143,7 @@ export function processPng(bytes, strip) {
         if (!stripping) out.push(chunk.raw);
         else changed = true;
       } else {
-        const remove = stripping && Boolean(strip[cls]);
+        const remove = stripping;
         addEntry(report, `png.text.${cls}`, cls, remove);
         if (!remove) out.push(chunk.raw);
         else changed = true;
@@ -153,7 +153,7 @@ export function processPng(bytes, strip) {
     if (type === 'eXIf') {
       const hasPrefix = startsWith(data, EXIF_PREFIX);
       const tiff = data.subarray(hasPrefix ? EXIF_PREFIX.length : 0);
-      const result = processTiff(tiff, stripping ? strip : null);
+      const result = processTiff(tiff, stripping);
       mergeReport(report, result.report);
       if (!stripping) {
         out.push(chunk.raw);
@@ -168,7 +168,7 @@ export function processPng(bytes, strip) {
     }
     if (type === 'tIME') {
       if (data.length !== 7) malformed('png_time');
-      const remove = stripping && Boolean(strip.dates);
+      const remove = stripping;
       addEntry(report, 'png.time', 'dates', remove);
       if (!remove) out.push(chunk.raw);
       else changed = true;
@@ -200,5 +200,6 @@ export function processPng(bytes, strip) {
   output.set(PNG_SIG, 0);
   let offset = PNG_SIG.length;
   for (const piece of out) { output.set(piece, offset); offset += piece.length; }
-  return { output, report, changed };
+  const differs = output.length !== bytes.length || output.some((v, i) => v !== bytes[i]);
+  return { output: differs ? output : bytes, report, changed: differs };
 }

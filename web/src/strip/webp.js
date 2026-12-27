@@ -66,12 +66,12 @@ function makeChunk(id, data) {
 
 /**
  * @param {Uint8Array} bytes
- * @param {object|null} strip null = Keep all; otherwise category strip booleans
+ * @param {boolean} strip true = strip all descriptive metadata, false = keep original
  */
 export function processWebp(bytes, strip) {
   const chunks = parseChunks(bytes);
   const report = newReport();
-  const stripping = strip !== null;
+  const stripping = Boolean(strip);
   const vp8xCount = chunks.filter((c) => c.id === 'VP8X').length;
   if (vp8xCount > 1 || (vp8xCount === 1 && chunks[0].id !== 'VP8X')) malformed('webp_vp8x');
   if (vp8xCount === 1 && chunks[0].data.length !== 10) malformed('webp_vp8x');
@@ -97,7 +97,7 @@ export function processWebp(bytes, strip) {
       hasExif = true;
       const hasPrefix = startsWith(data, EXIF_PREFIX);
       const tiff = data.subarray(hasPrefix ? EXIF_PREFIX.length : 0);
-      const result = processTiff(tiff, stripping ? strip : null);
+      const result = processTiff(tiff, stripping);
       mergeReport(report, result.report);
       let outData = data;
       if (stripping) {
@@ -142,5 +142,6 @@ export function processWebp(bytes, strip) {
   output.set([0x57, 0x45, 0x42, 0x50], 8);
   let offset = 12;
   for (const c of encoded) { output.set(c, offset); offset += c.length; }
-  return { output, report, changed: true };
+  const differs = output.length !== bytes.length || output.some((v, i) => v !== bytes[i]);
+  return { output: differs ? output : bytes, report, changed: differs };
 }
