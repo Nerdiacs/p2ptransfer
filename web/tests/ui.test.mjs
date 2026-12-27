@@ -4,6 +4,7 @@ import {
   FILE_KINDS, SpeedMeter, emptyTypeMix, fileKind, summarizeFiles,
 } from '../src/app/metrics.js';
 import { MODES, buildScene, sceneLaneCount, scenePulseCount } from '../src/bg/scene.js';
+import { clientNameFromPublicKey } from '../src/app/client-name.js';
 import { formatCount, parseCount } from '../src/app/format.js';
 import { loadStats } from '../src/app/config.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../src/net/retry.js';
@@ -62,6 +63,27 @@ test('scene builder clamps hostile input and stays within render bounds', () => 
   assert.equal(empty.mode, 'idle');
   assert.equal(empty.files, 0);
   assert.equal(empty.mixShare.other, 1);
+});
+
+test('client names derive deterministically from the public key', () => {
+  const key = Uint8Array.from({ length: 65 }, (_, i) => (i === 0 ? 4 : (i * 37) & 0xff));
+  const name = clientNameFromPublicKey(key);
+  assert.match(name, /^[A-Z][a-z]+[A-Z][a-z]+$/);
+  assert.equal(clientNameFromPublicKey(new Uint8Array(key)), name);
+  const other = new Uint8Array(key);
+  other[10] ^= 0x01;
+  assert.notEqual(clientNameFromPublicKey(other), name);
+  assert.equal(clientNameFromPublicKey(new Uint8Array()), 'Client');
+  const names = new Set();
+  for (let i = 0; i < 240; i++) {
+    const sample = new Uint8Array(65);
+    sample[0] = 4;
+    sample[1] = i & 0xff;
+    sample[2] = (i * 7 + 3) & 0xff;
+    sample[3] = (i * 13 + 5) & 0xff;
+    names.add(clientNameFromPublicKey(sample));
+  }
+  assert.ok(names.size > 100, `expected a useful spread, got ${names.size}`);
 });
 
 test('scene drivers change with files, clients, type mix and speed', () => {

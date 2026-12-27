@@ -3,8 +3,9 @@
 import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
-import { setNetStatus, setWindowTitle, downloadBlob, setOverallProgress } from './chrome.js';
+import { setWindowTitle, downloadBlob } from './chrome.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
+import { clientNameFromPublicKey } from './client-name.js';
 import { RelaySocket } from '../net/signaling.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
@@ -41,6 +42,7 @@ export class GuestController {
     this.identity = null;
     this.connection = null;
     this.sas = null;
+    this.clientName = '';
 
     this.relay = null;
     this.connGen = 0;
@@ -58,9 +60,22 @@ export class GuestController {
     this.speed = new SpeedMeter();
     this.destroyed = false;
 
+    this.filePage = 1;
+    this.filePageSize = 3;
+    this.fileRowUnit = 0;
+    this.paginationFrame = 0;
+    this.layoutMq = typeof matchMedia === 'function' ? matchMedia('(max-width: 1180px), (max-height: 760px), (pointer: coarse)') : null;
+    this.onLayoutChange = () => {
+      this.filePage = 1;
+      this.render();
+      this.schedulePagination();
+    };
+    this.onWindowResize = () => this.schedulePagination();
+    this.layoutMq?.addEventListener?.('change', this.onLayoutChange);
+    window.addEventListener('resize', this.onWindowResize, { passive: true });
+
     this.render();
     this.updateBg();
-    this.updateStatus();
     void this.boot();
   }
 
@@ -72,6 +87,9 @@ export class GuestController {
     if (this.destroyed) return;
     this.destroyed = true;
     this.clearReconnectTimer();
+    window.removeEventListener('resize', this.onWindowResize);
+    this.layoutMq?.removeEventListener?.('change', this.onLayoutChange);
+    if (this.paginationFrame) cancelAnimationFrame(this.paginationFrame);
     if (this.session) { this.session.dispose(); this.session = null; }
     this.dropRelay();
   }
@@ -131,10 +149,10 @@ export class GuestController {
     this.phase = 'joining';
     this.render();
     this.updateBg();
-    this.updateStatus();
 
     try {
       this.identity = await generateIdentity();
+      this.clientName = clientNameFromPublicKey(this.identity.publicKeyRaw);
       this.connection = await deriveConnection({
         privateKey: this.identity.privateKey, hostPubRaw: hostPub, guestPubRaw: this.identity.publicKeyRaw, roomId, role: 'g',
       });
@@ -152,7 +170,6 @@ export class GuestController {
     this.terminal = { titleKey: 'app.invalidLinkTitle', bodyKey: reasonKey, vars: {}, isError: false };
     this.render();
     this.updateBg();
-    this.updateStatus();
     this.updateProgressUI();
   }
 
@@ -169,7 +186,6 @@ export class GuestController {
         } else if (purpose === 'resume' && this.sessionTicket) {
           relay.send({ type: 'resume', ticket: this.sessionTicket });
         }
-        this.updateStatus();
       },
       onMessage: (msg) => {
         if (gen !== this.connGen) return;
@@ -194,7 +210,6 @@ export class GuestController {
             this.phase = 'waiting';
             this.render();
             this.updateBg();
-            this.updateStatus();
           }
           return;
         case 'accepted':
@@ -220,18 +235,15 @@ export class GuestController {
       case 'peer_offline':
         this.peerOnline = false;
         this.session.noteSignal(this.wsOnline, false);
-        this.updateStatus();
         return;
       case 'peer_online':
         this.peerOnline = true;
         this.session.noteSignal(this.wsOnline, true);
-        this.updateStatus();
         return;
       case 'error':
         if (msg.code === 'peer_offline') {
           this.peerOnline = false;
           this.session.noteSignal(this.wsOnline, false);
-          this.updateStatus();
         }
         return;
       case 'resumed':
@@ -241,7 +253,6 @@ export class GuestController {
         this.session.noteSignal(true, this.peerOnline);
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'closed':
         this.handleSessionClosed(msg.reason);
@@ -258,7 +269,6 @@ export class GuestController {
       this.peerOnline = false;
       this.session.noteSignal(false, false);
       this.scheduleSessionReconnect();
-      this.updateStatus();
       return;
     }
     if (this.phase === 'joining' || this.phase === 'waiting') {
@@ -290,7 +300,6 @@ export class GuestController {
     }
     this.dropRelay();
     this.scheduleSessionReconnect();
-    this.updateStatus();
   }
 
   handleHostGone(reason) {
@@ -303,7 +312,6 @@ export class GuestController {
     if (session) session.noteSignal(false, false);
     if (this.phase === 'complete') {
       // Verified downloads stay available; only signaling is gone.
-      this.updateStatus();
       this.updateBg();
       this.render();
       return;
@@ -336,7 +344,6 @@ export class GuestController {
     this.phase = 'connecting';
     this.render();
     this.updateBg();
-    this.updateStatus();
     session.noteSignal(this.wsOnline, true);
   }
 
@@ -355,7 +362,6 @@ export class GuestController {
         if (this.phase !== 'ended') {
           this.render();
           this.updateBg();
-          this.updateStatus();
         }
         return;
       case 'manifest':
@@ -363,10 +369,10 @@ export class GuestController {
         this.fileStates = new Map();
         for (const f of this.manifest.files) this.fileStates.set(f.id, { status: 'queued', bytes: 0, blob: null });
         this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: this.manifest.files.reduce((s, f) => s + f.size, 0) };
+        this.filePage = 1;
         this.phase = 'manifest';
         this.render();
         this.updateBg();
-        this.updateStatus();
         this.updateProgressUI();
         return;
       case 'progress':
@@ -376,7 +382,7 @@ export class GuestController {
           if (fs && fs.status !== 'ready') { fs.bytes = detail.bytes; fs.status = 'receiving'; }
         }
         this.speed.sample(detail.totalBytes || 0, nowMs());
-        if (this.phase === 'paused') { this.phase = 'transfer'; this.render(); this.updateStatus(); }
+        if (this.phase === 'paused') { this.phase = 'transfer'; this.render(); }
         this.updateProgressUI();
         return;
       case 'file-ready': {
@@ -390,18 +396,15 @@ export class GuestController {
         this.phase = 'paused';
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'resumed':
         if (this.phase === 'paused') this.phase = 'transfer';
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'complete':
         this.phase = 'complete';
         this.updateBg();
-        this.updateStatus();
         this.render();
         return;
       case 'peer-ended':
@@ -424,7 +427,6 @@ export class GuestController {
     this.phase = 'transfer';
     this.render();
     this.updateBg();
-    this.updateStatus();
   }
 
   async declineFiles() {
@@ -438,7 +440,6 @@ export class GuestController {
     this.dropRelay();
     this.render();
     this.updateBg();
-    this.updateStatus();
     this.updateProgressUI();
   }
 
@@ -468,7 +469,6 @@ export class GuestController {
     this.terminal = { titleKey, bodyKey, vars, isError };
     this.render();
     this.updateBg();
-    this.updateStatus();
     this.updateProgressUI();
   }
 
@@ -488,32 +488,6 @@ export class GuestController {
   }
 
   // ----------------------------------------------------------------- rendering
-
-  updateStatus() {
-    let state = null;
-    let text = '';
-    switch (this.phase) {
-      case 'boot': state = null; break;
-      case 'joining': state = 'connecting'; text = t('app.connecting'); break;
-      case 'waiting': state = 'waiting'; text = t('status.waitingHost'); break;
-      case 'connecting': state = 'connecting'; text = t('app.connecting'); break;
-      case 'manifest': state = 'verifying'; text = t('status.manifest'); break;
-      case 'transfer':
-        if (this.transportOnline) { state = 'online'; text = t('status.transferring'); }
-        else { state = 'offline'; text = t('app.reconnecting'); }
-        break;
-      case 'paused': state = 'paused'; text = t('status.paused'); break;
-      case 'complete': state = 'complete'; text = t('status.complete'); break;
-      case 'ended':
-        if (this.terminal?.isError) { state = 'error'; text = t('status.error'); }
-        break;
-      default: state = null;
-    }
-    if (this.session && !this.transportOnline && this.phase !== 'ended' && this.phase !== 'complete') {
-      state = 'offline'; text = t('app.reconnecting');
-    }
-    setNetStatus(state, text);
-  }
 
   updateBg() {
     const files = this.manifest?.files || [];
@@ -551,25 +525,20 @@ export class GuestController {
     return total > 0 ? percent(sent, total) : 0;
   }
 
+  fileRatio(file) {
+    const fs = this.fileStates.get(file.id);
+    if (this.phase === 'complete' || fs?.status === 'ready') return 1;
+    const total = Number.isFinite(file.size) && file.size > 0 ? file.size : 0;
+    return total > 0 ? percent(fs?.bytes || 0, total) : 0;
+  }
+
   updateProgressUI() {
     if (this.destroyed) return;
-    if (!this.manifest || this.phase === 'ended' || this.phase === 'joining' || this.phase === 'waiting' || this.phase === 'boot') {
-      setOverallProgress({ hidden: true, ratio: 0, text: '' });
-    } else {
-      const ratio = this.progressRatio();
-      setOverallProgress({
-        hidden: false,
-        ratio,
-        text: `${Math.round(ratio * 100)}%`,
-        label: t('app.overallProgress'),
-      });
-    }
     const label = this.root.querySelector('#guest-progress-file');
     if (label) {
       const files = this.manifest?.files || [];
       const cur = files.find((f) => f.id === this.progress.fileId) || files.find((f) => this.fileStates.get(f.id)?.status !== 'ready');
-      if (this.phase === 'complete') label.textContent = t('app.completeGuestTitle');
-      else if (this.phase === 'connecting' || this.phase === 'manifest') label.textContent = '';
+      if (this.phase === 'complete' || this.phase === 'connecting' || this.phase === 'manifest') label.textContent = '';
       else if (cur) {
         const fs = this.fileStates.get(cur.id);
         const bytes = this.progress.fileId === cur.id ? this.progress.bytes : fs?.bytes || 0;
@@ -585,6 +554,8 @@ export class GuestController {
       }
       const row = this.root.querySelector(`[data-guest-id="${f.id}"]`);
       if (row) row.classList.toggle('is-complete', fs?.status === 'ready');
+      const bar = this.root.querySelector(`[data-guest-bar="${f.id}"]`);
+      if (bar) bar.value = this.fileRatio(f);
     }
     this.updateBg();
   }
@@ -595,30 +566,113 @@ export class GuestController {
     return t('app.fileWaiting');
   }
 
-  head(titleKey, subtitleKey) {
-    setWindowTitle(t(titleKey));
-    return el('div', { class: 'stage-head' },
-      el('div', {},
-        el('h1', { text: t(titleKey) }),
-        el('p', { class: 'lead-sm', text: t(subtitleKey) }),
-      ),
-    );
-  }
-
   calloutBox(text, kind = 'info') {
     return el('div', { class: `callout callout-${kind}`, role: kind === 'danger' ? 'alert' : 'status' }, text);
   }
 
+  windowTitleKey() {
+    if (this.phase === 'ended') return this.terminal?.titleKey || 'app.endedTitle';
+    if (this.phase === 'complete') return 'app.completeGuestTitle';
+    if (this.phase === 'connecting' || this.phase === 'transfer' || this.phase === 'paused') return 'app.transferTitle';
+    return 'app.titleGuest';
+  }
+
   screen(...children) {
     clear(this.root);
-    this.root.append(el('div', { class: 'screen' }, ...children));
+    const titleKey = this.windowTitleKey();
+    setWindowTitle(t(titleKey));
+    this.root.append(el('div', { class: 'screen guest-screen' },
+      el('h1', { class: 'sr-only', text: t(titleKey) }),
+      ...children,
+    ));
   }
+
+  renderWorkspace(mainChildren, overlays = []) {
+    const nodes = Array.isArray(mainChildren) ? mainChildren : [mainChildren];
+    return el('div', { class: 'guest-layout' },
+      overlays.filter(Boolean).map((node) => el('div', { class: 'host-toast' }, node)),
+      el('div', { class: 'guest-main' }, ...nodes),
+    );
+  }
+
+  guestNameBadge() {
+    if (!this.clientName) return null;
+    return el('span', { class: 'guest-identity' },
+      el('span', { class: 'guest-identity-label', text: t('app.clientNameLabel') }),
+      el('strong', { class: 'guest-client-name', text: this.clientName }),
+    );
+  }
+
+  // -------------------------------------------------------------- pagination
+
+  isCompactLayout() {
+    return Boolean(this.layoutMq?.matches);
+  }
+
+  slicePage(items) {
+    if (this.isCompactLayout()) return { items: Array.from(items), page: 1, pages: 1 };
+    const pages = Math.max(1, Math.ceil(items.length / this.filePageSize));
+    const raw = this.filePage;
+    const page = Math.min(pages, Math.max(1, Number.isFinite(raw) ? Math.trunc(raw) : 1));
+    this.filePage = page;
+    return { items: items.slice((page - 1) * this.filePageSize, page * this.filePageSize), page, pages };
+  }
+
+  renderPager(page, pages) {
+    if (this.isCompactLayout()) return null;
+    return el('div', { class: 'pager', dataset: { guestPager: '' } },
+      el('button', {
+        type: 'button', class: 'btn btn-ghost btn-small pager-btn', text: t('app.prevPage'),
+        disabled: page <= 1, onclick: () => this.setPage(page - 1),
+      }),
+      el('span', { class: 'pager-label', text: t('app.pageStatus', { page, pages }) }),
+      el('button', {
+        type: 'button', class: 'btn btn-ghost btn-small pager-btn', text: t('app.nextPage'),
+        disabled: page >= pages, onclick: () => this.setPage(page + 1),
+      }),
+    );
+  }
+
+  setPage(page) {
+    this.filePage = Math.max(1, page);
+    this.render();
+  }
+
+  schedulePagination() {
+    if (this.destroyed || this.paginationFrame || this.isCompactLayout()) return;
+    this.paginationFrame = requestAnimationFrame(() => {
+      this.paginationFrame = 0;
+      this.syncPagination();
+    });
+  }
+
+  syncPagination() {
+    if (this.destroyed || this.isCompactLayout()) return;
+    const viewport = this.root.querySelector('[data-guest-viewport]');
+    if (!viewport) return;
+    const gap = 8;
+    const rows = Array.from(viewport.querySelectorAll('.file-row'));
+    let nextUnit = this.fileRowUnit;
+    if (rows.length) {
+      const tallest = Math.max(...rows.map((row) => row.offsetHeight));
+      if (tallest > nextUnit) nextUnit = tallest;
+    }
+    if (!nextUnit || viewport.clientHeight <= 0) return;
+    const size = Math.max(1, Math.floor((viewport.clientHeight + gap) / (nextUnit + gap)));
+    if (nextUnit !== this.fileRowUnit || size !== this.filePageSize) {
+      this.fileRowUnit = nextUnit;
+      this.filePageSize = size;
+      this.render();
+    }
+  }
+
+  // ---------------------------------------------------------------- rendering
 
   render() {
     if (this.destroyed) return;
     switch (this.phase) {
       case 'boot':
-        this.screen(el('p', { class: 'muted', text: t('app.loading') }));
+        this.screen(this.renderWorkspace([el('div', { class: 'guest-center' }, el('p', { class: 'muted', text: t('app.loading') }))]));
         break;
       case 'joining': this.renderJoining(); break;
       case 'waiting': this.renderWaiting(); break;
@@ -629,123 +683,163 @@ export class GuestController {
       case 'manifest': this.renderManifest(); break;
       case 'ended': this.renderTerminal(); break;
       default:
-        this.screen(el('p', { class: 'muted', text: t('app.loading') }));
+        this.screen(this.renderWorkspace([el('div', { class: 'guest-center' }, el('p', { class: 'muted', text: t('app.loading') }))]));
     }
-    this.updateStatus();
+    this.schedulePagination();
   }
 
   renderJoining() {
-    this.screen(
-      this.head('app.titleGuest', 'app.subtitleGuest'),
-      el('div', { class: 'xp-panel state-card' },
-        el('div', { class: 'spinner', 'aria-hidden': 'true' }),
-        el('h2', { text: t('app.joiningTitle') }),
-        el('p', { class: 'muted', text: t('app.joiningBody') }),
+    this.screen(this.renderWorkspace([
+      el('div', { class: 'guest-center' },
+        el('div', { class: 'xp-panel state-card' },
+          el('div', { class: 'spinner', 'aria-hidden': 'true' }),
+          el('h2', { text: t('app.joiningTitle') }),
+          el('p', { class: 'muted', text: t('app.joiningBody') }),
+        ),
       ),
-    );
+    ]));
   }
 
   renderWaiting() {
-    this.screen(
-      this.head('app.titleGuest', 'app.subtitleGuest'),
-      el('div', { class: 'xp-panel verify-card' },
-        el('h2', { text: t('app.waitingGuestTitle') }),
-        el('p', { class: 'muted', text: t('app.waitingGuestBody') }),
-        this.sas ? this.sasBlock(this.sas) : null,
-        el('div', { class: 'actions actions-center' },
-          el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.leave'), onclick: () => { void this.leave(); } }),
+    this.screen(this.renderWorkspace([
+      el('div', { class: 'guest-center' },
+        el('div', { class: 'xp-panel verify-card' },
+          this.guestNameBadge(),
+          el('h2', { text: t('app.waitingGuestTitle') }),
+          el('p', { class: 'muted', text: t('app.waitingGuestBody') }),
+          this.sas ? this.sasBlock(this.sas) : null,
+          el('div', { class: 'actions actions-center' },
+            el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.leave'), onclick: () => { void this.leave(); } }),
+          ),
         ),
       ),
+    ]));
+  }
+
+  renderGuestFileRow(file, withProgress) {
+    const fs = this.fileStates.get(file.id);
+    const ext = file.name.includes('.') ? file.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
+    const status = fs?.status || 'queued';
+    const row = el('li', { class: `file-row transfer-row${status === 'ready' ? ' is-complete' : ''}`, dataset: { guestId: file.id } },
+      el('div', { class: 'file-top' },
+        el('div', { class: 'file-info' },
+          el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
+          el('div', { class: 'file-name-wrap' },
+            el('strong', { class: 'file-name', title: file.name, text: file.name }),
+            el('span', { class: 'file-sub', text: formatBytes(file.size, getLocale()) }),
+          ),
+        ),
+        el('div', { class: 'file-row-end' },
+          el('span', { class: `file-state state-${status}`, 'data-guest-state': file.id, text: this.fileLabel(status) }),
+          fs?.blob ? el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.download'), onclick: () => this.saveFile(file.id) }) : null,
+        ),
+      ),
+      withProgress
+        ? el('progress', {
+          class: 'progress file-progress', 'data-guest-bar': file.id, max: '1', step: 'any',
+          value: String(this.fileRatio(file)), 'aria-label': t('app.fileProgressLabel', { file: file.name }),
+        })
+        : null,
     );
+    return row;
+  }
+
+  renderGuestFilesPanel(files, withProgress) {
+    const total = files.reduce((sum, f) => sum + f.size, 0);
+    const summary = t('app.manifestSummary', { count: files.length, size: formatBytes(total, getLocale()) });
+    const panel = el('section', { class: 'xp-panel files-panel' });
+    panel.append(el('div', { class: 'panel-head files-head' },
+      el('div', { class: 'files-head-copy' },
+        el('h2', { class: 'section-label', text: t('app.manifestTitle') }),
+        el('p', { class: 'panel-sub', title: summary, text: summary }),
+      ),
+      el('span', { class: 'file-count', text: String(files.length) }),
+    ));
+    const { items, page, pages } = this.slicePage(files);
+    const viewport = el('div', { class: 'paged-viewport', dataset: { guestViewport: '' } });
+    if (!items.length) {
+      viewport.append(el('p', { class: 'empty muted', text: t('app.noIncomingFiles') }));
+    } else {
+      const list = el('ul', { class: 'file-list transfer-list' });
+      for (const file of items) list.append(this.renderGuestFileRow(file, withProgress));
+      viewport.append(list);
+    }
+    panel.append(viewport, this.renderPager(page, pages));
+    return panel;
   }
 
   renderManifest() {
     const files = this.manifest?.files || [];
-    const total = files.reduce((s, f) => s + f.size, 0);
-    this.screen(
-      this.head('app.titleGuest', 'app.subtitleGuest'),
-      el('div', { class: 'xp-panel verify-card' },
-        el('div', { class: 'manifest-head' },
-          el('div', {},
-            el('h2', { text: t('app.manifestTitle') }),
-            el('p', { class: 'muted', text: t('app.manifestBody') }),
-            el('p', { class: 'manifest-summary', text: t('app.manifestSummary', { count: files.length, size: formatBytes(total, getLocale()) }) }),
-          ),
-          this.sas ? this.sasCompact(this.sas) : null,
+    const overlays = [];
+    if (!this.transportOnline) overlays.push(this.calloutBox(t('app.connectionInterrupted'), 'warn'));
+    const panel = el('section', { class: 'xp-panel guest-session-panel' },
+      el('div', { class: 'panel-head guest-session-head' },
+        el('div', { class: 'files-head-copy' },
+          el('h2', { text: t('app.transferTitle') }),
+          el('p', { class: 'panel-sub guest-wrap', text: t('app.manifestBody') }),
         ),
-        el('ul', { class: 'plain-list incoming-list' }, ...files.map((f) => el('li', {},
-          el('span', { class: 'plain-name', text: f.name }),
-          el('span', { class: 'muted', text: formatBytes(f.size, getLocale()) }),
-        ))),
-        this.transportOnline ? null : this.calloutBox(t('app.connectionInterrupted'), 'warn'),
-        el('div', { class: 'actions actions-center' },
-          el('button', { type: 'button', class: 'btn btn-primary', text: t('app.manifestAccept'), onclick: () => this.acceptManifest() }),
-          el('button', { type: 'button', class: 'btn btn-deny', text: t('app.manifestDecline'), onclick: () => { void this.declineFiles(); } }),
+        this.guestNameBadge(),
+      ),
+      el('div', { class: 'guest-session-row' },
+        this.sas ? this.sasCompact(this.sas) : null,
+        el('div', { class: 'guest-session-actions' },
+          el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.manifestAccept'), onclick: () => this.acceptManifest() }),
+          el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.manifestDecline'), onclick: () => { void this.declineFiles(); } }),
         ),
       ),
     );
+    this.screen(this.renderWorkspace([panel, this.renderGuestFilesPanel(files, false)], overlays));
+    this.updateProgressUI();
   }
 
   renderSession() {
     const complete = this.phase === 'complete';
-    const children = [this.head('app.transferTitle', 'app.transferGuestSubtitle')];
+    const files = this.manifest?.files || [];
+    const overlays = [];
     if (this.hostGone) {
-      children.push(this.calloutBox(t(complete ? 'app.hostEndedComplete' : 'app.hostEnded'), 'warn'));
+      overlays.push(this.calloutBox(t(complete ? 'app.hostEndedComplete' : 'app.hostEnded'), 'warn'));
     }
     if (!this.transportOnline && this.phase !== 'connecting' && !complete) {
-      children.push(this.calloutBox(this.phase === 'paused' ? t('app.directOffline') : t('app.connectionInterrupted'), 'warn'));
+      overlays.push(this.calloutBox(this.phase === 'paused' ? t('app.directOffline') : t('app.connectionInterrupted'), 'warn'));
     } else if (this.session && !this.wsOnline && !this.hostGone) {
-      children.push(this.calloutBox(t('app.signalingInterrupted'), 'info'));
+      overlays.push(this.calloutBox(t('app.signalingInterrupted'), 'info'));
     }
-    if (complete) {
-      children.push(el('div', { class: 'xp-panel complete-card' },
-        el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: '✓' }),
-        el('h2', { text: t('app.completeGuestTitle') }),
-        el('p', { class: 'muted', text: t('app.completeGuestBody') }),
-        el('div', { class: 'actions actions-center' },
-          el('button', { type: 'button', class: 'btn btn-primary', text: t('app.downloadAll'), onclick: () => this.saveAll() }),
-          el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
-        ),
-      ));
-    } else if (this.phase === 'paused') {
-      children.push(el('div', { class: 'callout callout-warn' },
+    if (this.phase === 'paused') {
+      overlays.push(el('div', { class: 'callout callout-warn' },
         el('strong', { text: t('app.pausedTitle') }),
         el('p', { text: t('app.pausedGuest') }),
       ));
     } else if (this.phase === 'connecting') {
-      children.push(el('div', { class: 'callout callout-info', text: this.transportOnline ? t('app.waitingManifestGuest') : t('app.connecting') }));
+      overlays.push(this.calloutBox(this.transportOnline ? t('app.waitingManifestGuest') : t('app.connecting'), 'info'));
     }
-    const toolbarChildren = [];
-    if (this.sas) toolbarChildren.push(this.sasCompact(this.sas));
-    toolbarChildren.push(el('span', { id: 'guest-progress-file', class: 'progress-file' }));
-    children.push(el('div', { class: 'transfer-toolbar' }, ...toolbarChildren));
-    const list = el('ul', { class: 'file-list transfer-list' });
-    for (const f of this.manifest?.files || []) {
-      const fs = this.fileStates.get(f.id);
-      const ext = f.name.includes('.') ? f.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
-      const row = el('li', { class: `file-row transfer-row${fs?.status === 'ready' ? ' is-complete' : ''}`, dataset: { guestId: f.id } },
-        el('div', { class: 'file-info' },
-          el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
-          el('div', { class: 'file-name-wrap' },
-            el('strong', { class: 'file-name', title: f.name, text: f.name }),
-            el('span', { class: 'file-sub', text: formatBytes(f.size, getLocale()) }),
-          ),
+    const heading = complete
+      ? el('div', { class: 'files-head-copy' },
+        el('div', { class: 'guest-complete-head' },
+          el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: '✓' }),
+          el('h2', { text: t('app.completeGuestTitle') }),
         ),
-        el('div', { class: 'file-row-end' },
-          el('span', { class: `file-state state-${fs?.status || 'queued'}`, 'data-guest-state': f.id }),
-          fs?.blob ? el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.download'), onclick: () => this.saveFile(f.id) }) : null,
-        ),
+        el('p', { class: 'panel-sub guest-wrap', text: t('app.completeGuestBody') }),
+      )
+      : el('div', { class: 'files-head-copy' },
+        el('h2', { text: t('app.transferTitle') }),
+        el('p', { class: 'panel-sub guest-wrap', text: t('app.transferGuestSubtitle') }),
       );
-      list.append(row);
-    }
-    children.push(list);
-    if (!complete) {
-      children.push(el('div', { class: 'actions controls-row' },
-        el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.leave'), onclick: () => { void this.leave(); } }),
-      ));
-      children.push(el('p', { class: 'hint', text: t('app.stayOpen') }));
-    }
-    this.screen(...children);
+    const actions = complete
+      ? [
+        el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.downloadAll'), onclick: () => this.saveAll() }),
+        el('a', { class: 'btn btn-ghost btn-small', href: '/', text: t('app.backHome') }),
+      ]
+      : [el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.leave'), onclick: () => { void this.leave(); } })];
+    const panel = el('section', { class: 'xp-panel guest-session-panel' },
+      el('div', { class: 'panel-head guest-session-head' }, heading, this.guestNameBadge()),
+      el('div', { class: 'guest-session-row' },
+        this.sas ? this.sasCompact(this.sas) : null,
+        el('span', { id: 'guest-progress-file', class: 'progress-file' }),
+        el('div', { class: 'guest-session-actions' }, ...actions),
+      ),
+      complete ? null : el('p', { class: 'guest-session-note', text: t('app.stayOpen') }),
+    );
+    this.screen(this.renderWorkspace([panel, this.renderGuestFilesPanel(files, true)], overlays));
     this.updateProgressUI();
   }
 
@@ -769,15 +863,16 @@ export class GuestController {
 
   renderTerminal() {
     const term = this.terminal || { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', vars: {}, isError: false };
-    this.screen(
-      this.head(term.titleKey, term.bodyKey),
-      el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
-        el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '■' }),
-        el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars) }),
-        el('div', { class: 'actions actions-center' },
-          el('a', { class: 'btn btn-primary', href: '/', text: t('app.backHome') }),
+    this.screen(this.renderWorkspace([
+      el('div', { class: 'guest-center' },
+        el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
+          el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '■' }),
+          el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars) }),
+          el('div', { class: 'actions actions-center' },
+            el('a', { class: 'btn btn-primary', href: '/', text: t('app.backHome') }),
+          ),
         ),
       ),
-    );
+    ]));
   }
 }

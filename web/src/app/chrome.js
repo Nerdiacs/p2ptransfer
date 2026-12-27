@@ -1,4 +1,4 @@
-import { el, clear, setStatusPill } from './dom.js';
+import { el, clear } from './dom.js';
 import { t, getLocale, onLocaleChange, bindLanguageButtons } from '../i18n/index.js';
 import { legalPages } from './config.js';
 
@@ -30,23 +30,6 @@ export function initChrome(config) {
 export function setWindowTitle(text) {
   const node = document.getElementById('window-title');
   if (node) node.textContent = String(text || '');
-}
-
-export function setNetStatus(state, text) {
-  setStatusPill(document.getElementById('net-status'), state, text);
-}
-
-export function setOverallProgress({ ratio = 0, text = '', hidden = false, label = '' } = {}) {
-  const panel = document.getElementById('overall-progress');
-  const bar = document.getElementById('overall-progress-bar');
-  const caption = document.getElementById('overall-progress-text');
-  if (!panel || !bar) return;
-  const clamped = Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
-  panel.hidden = Boolean(hidden);
-  bar.value = clamped;
-  if (label) bar.setAttribute('aria-label', String(label));
-  bar.setAttribute('aria-valuetext', String(text || `${Math.round(clamped * 100)}%`));
-  if (caption) caption.textContent = text || `${Math.round(clamped * 100)}%`;
 }
 
 export function downloadBlob(blob, filename) {

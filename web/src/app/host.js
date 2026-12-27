@@ -4,8 +4,9 @@
 import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
-import { setNetStatus, setWindowTitle, errorText, setOverallProgress } from './chrome.js';
+import { setWindowTitle, errorText } from './chrome.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
+import { clientNameFromPublicKey } from './client-name.js';
 import { RelaySocket } from '../net/signaling.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../net/retry.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
@@ -73,7 +74,7 @@ export class HostController {
     this.destroyed = false;
     this.dropOverlay = null;
     this.dragDepth = 0;
-    this.pendingDrops = [];
+    this.disclaimerDropBlocked = false;
 
     this.filePage = 1;
     this.clientPage = 1;
@@ -109,7 +110,6 @@ export class HostController {
     this.worker.onerror = () => this.onWorkerCrash();
     this.render();
     this.updateBg();
-    this.updateStatus();
   }
 
   // ------------------------------------------------------------------ helpers
@@ -213,7 +213,7 @@ export class HostController {
     if (this.dropOverlay) return this.dropOverlay;
     this.dropOverlay = el('div', { class: 'drop-overlay', hidden: true, 'aria-hidden': 'true' },
       el('div', { class: 'drop-overlay-card' },
-        el('span', { class: 'drop-icon', text: '↓' }),
+        el('span', { class: 'drop-icon', 'data-drop-icon': '', text: '↓' }),
         el('strong', { 'data-drop-title': '', text: '' }),
         el('span', { 'data-drop-hint': '', text: '' }),
       ),
@@ -224,10 +224,15 @@ export class HostController {
 
   updateDropOverlayText() {
     if (!this.dropOverlay) return;
+    const blocked = this.phase === 'disclaimer';
+    const card = this.dropOverlay.querySelector('.drop-overlay-card');
+    const icon = this.dropOverlay.querySelector('[data-drop-icon]');
     const title = this.dropOverlay.querySelector('[data-drop-title]');
     const hint = this.dropOverlay.querySelector('[data-drop-hint]');
-    if (title) title.textContent = t('app.dropAnywhere');
-    if (hint) hint.textContent = t('app.dropAnywhereHint');
+    card?.classList.toggle('is-blocked', blocked);
+    if (icon) icon.textContent = blocked ? '!' : '↓';
+    if (title) title.textContent = t(blocked ? 'app.dropBlockedTitle' : 'app.dropAnywhere');
+    if (hint) hint.textContent = t(blocked ? 'app.dropBlockedHint' : 'app.dropAnywhereHint');
   }
 
   showDropOverlay(show) {
@@ -236,12 +241,9 @@ export class HostController {
     overlay.hidden = !show;
   }
 
-  canStageDrop() {
-    return this.isEditable() || this.phase === 'disclaimer';
-  }
-
   handleWindowDragEnter(ev) {
-    if (!this.isFileDrag(ev) || !this.canStageDrop()) return;
+    const editable = this.isEditable();
+    if (!this.isFileDrag(ev) || (!editable && this.phase !== 'disclaimer')) return;
     ev.preventDefault();
     this.dragDepth += 1;
     this.showDropOverlay(true);
@@ -250,7 +252,7 @@ export class HostController {
   handleWindowDragOver(ev) {
     if (!this.isFileDrag(ev)) return;
     ev.preventDefault();
-    if (ev.dataTransfer) ev.dataTransfer.dropEffect = this.canStageDrop() ? 'copy' : 'none';
+    if (ev.dataTransfer) ev.dataTransfer.dropEffect = this.isEditable() ? 'copy' : 'none';
   }
 
   handleWindowDragLeave(ev) {
@@ -264,13 +266,14 @@ export class HostController {
     ev.preventDefault();
     this.dragDepth = 0;
     this.showDropOverlay(false);
+    if (this.phase === 'disclaimer') {
+      this.disclaimerDropBlocked = true;
+      this.render();
+      return;
+    }
     const files = ev.dataTransfer?.files;
     if (!files?.length) return;
     if (this.isEditable()) this.addFiles(files);
-    else if (this.phase === 'disclaimer') {
-      this.pendingDrops.push(...Array.from(files).filter((f) => f instanceof File));
-      this.render();
-    }
   }
 
   // ------------------------------------------------------------- disclaimer
@@ -280,11 +283,7 @@ export class HostController {
     this.consented = true;
     this.phase = 'idle';
     this.notice = null;
-    if (this.pendingDrops.length) {
-      const queued = this.pendingDrops;
-      this.pendingDrops = [];
-      this.addFiles(queued);
-    }
+    this.disclaimerDropBlocked = false;
     void this.createRoom();
   }
 
@@ -426,8 +425,6 @@ export class HostController {
   onFilesChanged() {
     this.render();
     this.updateBg();
-    this.updateStatus();
-    this.updateOverallUI();
   }
 
   // ---------------------------------------------------------------- room/relay
@@ -474,7 +471,6 @@ export class HostController {
     this.phase = 'preparing';
     this.notice = null;
     this.render();
-    this.updateStatus();
     this.updateBg();
     let identity;
     try {
@@ -542,9 +538,7 @@ export class HostController {
       this.scheduleRelayRetry();
     }
     this.render();
-    this.updateStatus();
     this.updateBg();
-    this.updateOverallUI();
   }
 
   scheduleRelayRetry(immediate = false) {
@@ -580,7 +574,6 @@ export class HostController {
         this.notice = null;
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       }
       case 'request': {
@@ -602,9 +595,7 @@ export class HostController {
         if (c && c.pending) {
           this.clients.delete(c.key);
           this.render();
-          this.updateStatus();
           this.updateBg();
-          this.updateOverallUI();
         }
         return;
       }
@@ -625,7 +616,6 @@ export class HostController {
         c.peerOnline = msg.type === 'peer_online';
         c.session?.noteSignal(this.clientOnCurrentRoom(c), c.peerOnline);
         this.render();
-        this.updateStatus();
         this.updateBg();
         return;
       }
@@ -635,7 +625,6 @@ export class HostController {
         if (!c) return;
         c.peerOnline = false;
         c.session?.noteSignal(this.clientOnCurrentRoom(c), false);
-        this.updateStatus();
         return;
       }
       case 'closed':
@@ -657,9 +646,7 @@ export class HostController {
     this.phase = 'idle';
     this.notice = null;
     this.render();
-    this.updateStatus();
     this.updateBg();
-    this.updateOverallUI();
   }
 
   async addPendingClient(id, pubText, roomKey, roomId) {
@@ -695,7 +682,7 @@ export class HostController {
     this.clientSeq += 1;
     const key = `client-${this.clientSeq}`;
     const c = {
-      key, id, relayKey: roomKey, n: this.clientSeq, pub: guestPub, connection, sas: connection.sas,
+      key, id, relayKey: roomKey, name: clientNameFromPublicKey(guestPub), pub: guestPub, connection, sas: connection.sas,
       accepted: false, pending: true, status: 'pending', peerOnline: true, transportOnline: false,
       session: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
     };
@@ -703,7 +690,6 @@ export class HostController {
     this.clientPage = Number.MAX_SAFE_INTEGER;
     this.notice = null;
     this.render();
-    this.updateStatus();
     this.updateBg();
   }
 
@@ -714,7 +700,6 @@ export class HostController {
     c.status = 'accepting';
     this.sendClientDecision(c.relayKey, c.id, true);
     this.render();
-    this.updateStatus();
   }
 
   denyClient(key) {
@@ -723,9 +708,7 @@ export class HostController {
     if (this.clientOnCurrentRoom(c)) this.sendClientDecision(c.relayKey, c.id, false);
     this.clients.delete(key);
     this.render();
-    this.updateStatus();
     this.updateBg();
-    this.updateOverallUI();
   }
 
   removeClient(key) {
@@ -745,9 +728,7 @@ export class HostController {
       this.speed.reset();
     }
     this.render();
-    this.updateStatus();
     this.updateBg();
-    this.updateOverallUI();
   }
 
   sendClientSignal(c, data) {
@@ -798,8 +779,6 @@ export class HostController {
     this.notice = null;
     this.render();
     this.updateBg();
-    this.updateStatus();
-    this.updateOverallUI();
     session.noteSignal(this.clientOnCurrentRoom(c), true);
   }
 
@@ -811,7 +790,6 @@ export class HostController {
         if (this.phase !== 'ended') {
           this.render();
           this.updateBg();
-          this.updateStatus();
         }
         return;
       case 'manifest-accepted':
@@ -821,7 +799,6 @@ export class HostController {
         }
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'progress':
         c.progress = detail;
@@ -847,13 +824,11 @@ export class HostController {
         c.status = 'paused';
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'resumed':
         c.status = 'transfer';
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'complete':
         c.status = 'complete';
@@ -863,7 +838,6 @@ export class HostController {
         }
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'peer-declined':
         c.status = 'declined';
@@ -871,7 +845,6 @@ export class HostController {
         c.transportOnline = false;
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'peer-ended':
         c.status = 'ended';
@@ -879,7 +852,6 @@ export class HostController {
         c.transportOnline = false;
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'peer-aborted':
         c.status = 'error';
@@ -888,7 +860,6 @@ export class HostController {
         c.transportOnline = false;
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       case 'fatal':
         c.status = 'error';
@@ -897,7 +868,6 @@ export class HostController {
         c.transportOnline = false;
         this.render();
         this.updateBg();
-        this.updateStatus();
         return;
       default:
         return;
@@ -908,7 +878,6 @@ export class HostController {
     for (const c of this.acceptedClients()) {
       if (c.session && c.status === 'transfer' && c.transportOnline) c.session.pause();
     }
-    this.updateStatus();
   }
 
   resumeAll() {
@@ -916,7 +885,6 @@ export class HostController {
       if (c.session && c.status === 'paused' && c.transportOnline) c.session.resume();
     }
     this.render();
-    this.updateStatus();
   }
 
   endSession() {
@@ -943,8 +911,6 @@ export class HostController {
     this.notice = null;
     this.render();
     this.updateBg();
-    this.updateStatus();
-    this.updateOverallUI();
   }
 
   // -------------------------------------------------------------- progress/bg
@@ -996,21 +962,6 @@ export class HostController {
     });
   }
 
-  updateOverallUI() {
-    const accepted = this.acceptedClients();
-    if (!accepted.length || this.phase === 'ended') {
-      setOverallProgress({ hidden: true, ratio: 0, text: '' });
-      return;
-    }
-    const ratio = this.overallRatio();
-    setOverallProgress({
-      hidden: false,
-      ratio,
-      text: `${Math.round(ratio * 100)}%`,
-      label: t('app.overallProgress'),
-    });
-  }
-
   updateClientProgressUI() {
     if (this.destroyed) return;
     const accepted = this.acceptedClients();
@@ -1018,7 +969,11 @@ export class HostController {
       const counts = this.clientSynced(c);
       const { done, total } = counts;
       const text = this.root.querySelector(`[data-client-progress="${c.key}"]`);
-      if (text) text.textContent = t('app.clientSynced', { done, total });
+      if (text) {
+        const synced = t('app.clientSynced', { done, total });
+        text.textContent = synced;
+        text.title = synced;
+      }
       const bar = this.root.querySelector(`[data-client-bar="${c.key}"]`);
       if (bar) bar.value = this.clientRatio(c);
     }
@@ -1042,44 +997,7 @@ export class HostController {
         node.className = 'file-state state-queued';
       }
     }
-    this.updateOverallUI();
     this.updateBg();
-  }
-
-  updateStatus() {
-    let state = null;
-    let text = '';
-    const accepted = this.acceptedClients();
-    switch (this.phase) {
-      case 'disclaimer':
-      case 'idle': state = null; break;
-      case 'preparing':
-        if (this.relayState === 'retrying') { state = 'offline'; text = t('app.reconnecting'); }
-        else { state = 'connecting'; text = t('app.connecting'); }
-        break;
-      case 'waiting': {
-        if (!this.room) {
-          state = 'offline';
-          text = this.relayState === 'retrying' ? t('app.reconnecting') : t('status.linkOffline');
-        } else if (accepted.length) {
-          if (accepted.every((c) => c.status === 'complete')) { state = 'complete'; text = t('status.complete'); }
-          else if (accepted.every((c) => c.status === 'paused')) { state = 'paused'; text = t('status.paused'); }
-          else if (accepted.every((c) => !c.peerOnline)) { state = 'offline'; text = t('app.reconnecting'); }
-          else { state = 'online'; text = t('status.transferring'); }
-        } else if (Array.from(this.clients.values()).some((c) => c.pending)) {
-          state = 'verifying'; text = t('status.requests');
-        }
-        // With no pending/active clients the link panel already says the link is active;
-        // keep the top-right status area quiet instead of showing a waiting label.
-
-        break;
-      }
-      case 'ended':
-        if (this.terminal?.isError) { state = 'error'; text = t('status.error'); }
-        break;
-      default: break;
-    }
-    setNetStatus(state, text);
   }
 
   // ----------------------------------------------------------------- rendering
@@ -1205,8 +1123,6 @@ export class HostController {
       default: this.renderIdle();
     }
     this.updateWindowTitle();
-    this.updateStatus();
-    this.updateOverallUI();
     this.schedulePagination();
   }
 
@@ -1249,8 +1165,11 @@ export class HostController {
           el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
           el('button', { type: 'button', class: 'btn btn-primary', text: t('app.disclaimerContinue'), onclick: () => this.continueFromDisclaimer() }),
         ),
-        this.pendingDrops.length
-          ? el('p', { class: 'hint', text: t('app.filesQueuedAfterDisclaimer', { count: this.pendingDrops.length }) })
+        this.disclaimerDropBlocked
+          ? el('div', { class: 'callout callout-warn disclaimer-drop-warning', role: 'status' },
+            el('strong', { text: t('app.dropBlockedTitle') }),
+            el('p', { text: t('app.dropBlockedHint') }),
+          )
           : null,
       ),
     );
@@ -1300,14 +1219,12 @@ export class HostController {
     const active = Boolean(this.room && this.relayState === 'online');
     const lost = this.relayState === 'retrying';
     const preparing = this.phase === 'preparing' && !lost;
-    const stateText = active ? t('app.linkActive') : lost ? t('app.reconnecting') : preparing ? t('app.connecting') : t('status.linkOffline');
-    const panel = el('div', { class: `xp-panel link-panel link-slot${active ? '' : ' is-inactive'}${lost ? ' is-error' : ''}` },
+    const panel = el('div', { class: 'xp-panel link-panel link-slot' },
       el('div', { class: 'panel-head' },
         el('div', {},
           el('h2', { text: t('app.linkTitle') }),
           el('p', { class: 'muted', title: t('app.linkHint', { max: this.maxClients }), text: t('app.linkHint', { max: this.maxClients }) }),
         ),
-        el('span', { class: `link-state${active ? ' is-online' : ''}`, text: stateText }),
       ),
     );
     if (active) {
@@ -1440,14 +1357,16 @@ export class HostController {
     for (const f of items) {
       const ext = f.name.includes('.') ? f.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
       list.append(el('li', { class: 'file-row transfer-row', dataset: { transferId: f.id } },
-        el('div', { class: 'file-info' },
-          el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
-          el('div', { class: 'file-name-wrap' },
-            el('strong', { class: 'file-name', title: f.name, text: f.name }),
-            el('span', { class: 'file-sub', text: formatBytes(f.size, getLocale()) }),
+        el('div', { class: 'file-top' },
+          el('div', { class: 'file-info' },
+            el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
+            el('div', { class: 'file-name-wrap' },
+              el('strong', { class: 'file-name', title: f.name, text: f.name }),
+              el('span', { class: 'file-sub', text: formatBytes(f.size, getLocale()) }),
+            ),
           ),
+          el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
         ),
-        el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
       ));
     }
     return list;
@@ -1633,16 +1552,16 @@ export class HostController {
         el('span', { class: 'client-avatar', 'aria-hidden': 'true' }),
         el('div', { class: 'client-copy' },
           el('div', { class: 'client-title' },
-            el('strong', { text: t('app.clientName', { n: c.n }) }),
+            el('strong', { class: 'client-name', text: c.name }),
             el('span', { class: `client-status${offline ? ' is-offline' : ''}`, text: this.clientStatus(c) }),
+            c.accepted
+              ? el('span', {
+                class: 'client-progress-text', 'data-client-progress': c.key,
+                title: t('app.clientSynced', this.clientSynced(c)), text: t('app.clientSynced', this.clientSynced(c)),
+              })
+              : null,
           ),
           this.clientSas(c.sas),
-          c.accepted
-            ? el('div', { class: 'client-progress-wrap' },
-              el('span', { class: 'client-progress-text', 'data-client-progress': c.key, text: t('app.clientSynced', this.clientSynced(c)) }),
-              el('progress', { class: 'progress client-progress', 'data-client-bar': c.key, max: '1', step: 'any', value: String(this.clientRatio(c)), 'aria-label': t('app.clientProgressLabel', { n: c.n }) }),
-            )
-            : el('p', { class: 'client-hint', text: t('app.sasHint') }),
         ),
         el('div', { class: 'client-actions' },
           pending
@@ -1660,6 +1579,12 @@ export class HostController {
             : el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeClient(c.key) }),
         ),
       ),
+      c.accepted
+        ? el('progress', {
+          class: 'progress client-progress', 'data-client-bar': c.key, max: '1', step: 'any',
+          value: String(this.clientRatio(c)), 'aria-label': t('app.clientProgressLabel', { name: c.name }),
+        })
+        : null,
     );
     return row;
   }

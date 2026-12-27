@@ -42,16 +42,3 @@ export function on(target, type, handler, options) {
   target.addEventListener(type, handler, options);
   return () => target.removeEventListener(type, handler, options);
 }
-
-export function setStatusPill(node, state, text) {
-  if (!node) return;
-  if (!state) {
-    node.hidden = true;
-    node.removeAttribute('data-state');
-    return;
-  }
-  node.hidden = false;
-  node.dataset.state = state;
-  const label = node.querySelector('[data-status-text]');
-  if (label) label.textContent = text;
-}
