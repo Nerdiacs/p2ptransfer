@@ -223,6 +223,26 @@ func TestHTMLUsesHashedAssetsAndNoInlineScripts(t *testing.T) {
 	}
 }
 
+func brandLogoSrc(t *testing.T, body string) string {
+	t.Helper()
+	re := regexp.MustCompile(`<img class="brand-logo" src="([^"]+)"`)
+	match := re.FindStringSubmatch(body)
+	if len(match) != 2 {
+		t.Fatalf("no brand logo img found")
+	}
+	return match[1]
+}
+
+func scriptSrc(t *testing.T, body string) string {
+	t.Helper()
+	re := regexp.MustCompile(`<script[^>]*src="([^"]+)"`)
+	match := re.FindStringSubmatch(body)
+	if len(match) != 2 {
+		t.Fatalf("no script src found")
+	}
+	return match[1]
+}
+
 func linkHref(t *testing.T, body, rel string) string {
 	t.Helper()
 	re := regexp.MustCompile(`<link rel="` + regexp.QuoteMeta(rel) + `"[^>]*href="([^"]+)"`)
@@ -278,7 +298,7 @@ func TestPWAManifestAndIcons(t *testing.T) {
 	}
 	if manifest.ID != "/" || manifest.StartURL != "/" || manifest.Scope != "/" ||
 		manifest.Name != "P2PTransfer" || manifest.ShortName != "P2PTransfer" || manifest.Display != "standalone" ||
-		manifest.BackgroundColor != "#0a0d0b" || manifest.ThemeColor != "#0a0d0b" {
+		manifest.BackgroundColor != "#080c14" || manifest.ThemeColor != "#080c14" {
 		t.Fatalf("unexpected manifest metadata: %+v", manifest)
 	}
 	iconKinds := make(map[string]bool)
@@ -320,17 +340,33 @@ func TestPWAManifestAndIcons(t *testing.T) {
 	}
 }
 
+func TestBrandLogoInPageHeaders(t *testing.T) {
+	t.Parallel()
+	ts := newTestServer(t, "")
+	for _, path := range []string{"/", "/send"} {
+		res, body := get(t, ts.URL+path)
+		if res.StatusCode != http.StatusOK {
+			t.Fatalf("%s status = %d", path, res.StatusCode)
+		}
+		logoPath := brandLogoSrc(t, body)
+		if !regexp.MustCompile(`^/assets/icon-192\.[0-9a-f]{12}\.png$`).MatchString(logoPath) {
+			t.Fatalf("%s brand logo = %q, want hashed icon-192", path, logoPath)
+		}
+		logoRes, logoBody := get(t, ts.URL+logoPath)
+		if logoRes.StatusCode != http.StatusOK || logoRes.Header.Get("Content-Type") != "image/png" {
+			t.Fatalf("%s brand logo: status %d, type %q", path, logoRes.StatusCode, logoRes.Header.Get("Content-Type"))
+		}
+		if !bytes.HasPrefix([]byte(logoBody), []byte("\x89PNG\r\n\x1a\n")) {
+			t.Fatalf("%s brand logo is not PNG", path)
+		}
+	}
+}
+
 func TestAssetServingAndTraversal(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t, "")
 	_, landing := get(t, ts.URL+"/")
-	start := strings.Index(landing, `src="/assets/`)
-	if start < 0 {
-		t.Fatal("no asset URL found")
-	}
-	rest := landing[start+len(`src="`):]
-	end := strings.Index(rest, `"`)
-	assetPath := rest[:end]
+	assetPath := scriptSrc(t, landing)
 	res, body := get(t, ts.URL+assetPath)
 	if res.StatusCode != 200 || len(body) == 0 {
 		t.Fatalf("asset %s failed: %d", assetPath, res.StatusCode)

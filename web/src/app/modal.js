@@ -1,4 +1,5 @@
 import { el } from './dom.js';
+import { brandLogo } from './brand.js';
 import { t } from '../i18n/index.js';
 
 let openDialog = null;
@@ -23,7 +24,7 @@ export function openLeaveDialog({ onConfirm } = {}) {
     class: 'xp-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId,
   },
     el('div', { class: 'xp-dialog-titlebar' },
-      el('span', { class: 'brand-mark', 'aria-hidden': 'true' }, el('span'), el('span')),
+      brandLogo(),
       el('strong', { id: titleId, text: t('app.leaveConfirmTitle') }),
     ),
     el('div', { class: 'xp-dialog-body' },

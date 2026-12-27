@@ -1,6 +1,7 @@
 // Parent-owned XP-style media player. The file itself is decoded only in the
 // sandboxed /preview runner; this module owns all visible chrome and input.
 import { el } from '../app/dom.js';
+import { brandLogo } from '../app/brand.js';
 import { t } from '../i18n/index.js';
 import { buildPreviewItems, previewNeighbor } from './catalog.js';
 import {
@@ -166,7 +167,7 @@ export class PreviewPlayer {
     const stage = el('div', { class: 'preview-stage' }, frame, music, message);
     const title = el('strong', { class: 'preview-title', id: 'preview-dialog-title', 'aria-live': 'polite' });
     const titlebar = el('header', { class: 'preview-titlebar' },
-      el('span', { class: 'preview-app-icon', 'aria-hidden': 'true' }, el('span'), el('span'), el('span')),
+      brandLogo(),
       title,
       close,
     );

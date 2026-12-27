@@ -25,7 +25,7 @@ const (
 
 // Maskable icons must be full-bleed squares. Every other output preserves the
 // source alpha channel and only adds transparent spacing around the artwork.
-var backgroundColor = color.NRGBA{R: 0x0a, G: 0x0d, B: 0x0b, A: 0xff}
+var backgroundColor = color.NRGBA{R: 0x08, G: 0x0c, B: 0x14, A: 0xff}
 
 type iconSpec struct {
 	name           string

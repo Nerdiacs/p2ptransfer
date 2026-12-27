@@ -47,6 +47,23 @@ func TestModeMinifies(t *testing.T) {
 	}
 }
 
+func TestRenderHTMLResolvesLogo(t *testing.T) {
+	t.Parallel()
+	got := renderHTML(
+		`<link href="{{CSS}}"><script src="{{JS}}"></script><img src="{{LOGO}}" alt=""><link rel="manifest" href="{{MANIFEST}}">`,
+		"/assets/app.css", "/assets/app.js", "/assets/site.webmanifest",
+		"/assets/favicon.ico", "/assets/apple.png", "/assets/icon-192.abcdef123456.png",
+	)
+	for _, token := range []string{"{{", "}}"} {
+		if strings.Contains(got, token) {
+			t.Fatalf("placeholder left in %q", got)
+		}
+	}
+	if !strings.Contains(got, `src="/assets/icon-192.abcdef123456.png"`) {
+		t.Fatalf("logo URL not injected: %q", got)
+	}
+}
+
 func TestMinifyHTML(t *testing.T) {
 	t.Parallel()
 	in := "<!-- remove -->\n<p>keep  text</p>\n"

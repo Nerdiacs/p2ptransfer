@@ -90,6 +90,28 @@ test('landing, language preference, legal pages and no console errors', async ({
   await expectNoConsoleErrors(errors);
 });
 
+test('brand chrome uses the generated logo artwork instead of the CSS mark', async ({ page }) => {
+  const errors = trackErrors(page);
+  const logoSrc = /^\/assets\/icon-192\.[0-9a-f]+\.png$/;
+  await page.goto('/');
+  const landingLogo = page.locator('.brand .brand-logo');
+  await expect(landingLogo).toHaveCount(1);
+  await expect(landingLogo).toHaveAttribute('src', logoSrc);
+  await expect(page.locator('.brand-mark')).toHaveCount(0);
+  await expect.poll(() => landingLogo.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
+
+  await page.goto('/send');
+  const appLogo = page.locator('.xp-titlebar .brand-logo');
+  await expect(appLogo).toHaveCount(1);
+  await expect(appLogo).toHaveAttribute('src', logoSrc);
+  await expect.poll(() => appLogo.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
+
+  await page.locator('.titlebar-close').click();
+  await expect(page.locator('.xp-dialog .brand-logo')).toHaveAttribute('src', logoSrc);
+  await expect(page.locator('.xp-dialog .brand-mark')).toHaveCount(0);
+  await expectNoConsoleErrors(errors);
+});
+
 test('PWA metadata is linked and install hint is landing-only on iOS and Android', async ({ browser, relay }) => {
   const iphoneUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
   const androidUA = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36';

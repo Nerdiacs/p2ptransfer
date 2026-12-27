@@ -3,14 +3,14 @@
 import { buildScene, sceneLaneCount, scenePulseCount } from './scene.js';
 
 const TYPE_COLORS = {
-  image: [210, 242, 90],
-  document: [162, 188, 153],
-  media: [110, 190, 150],
+  image: [106, 169, 255],
+  document: [164, 180, 204],
+  media: [110, 201, 255],
   archive: [196, 177, 110],
-  other: [123, 139, 127],
+  other: [117, 134, 156],
 };
-const LEMON = [205, 242, 76];
-const INK = [231, 238, 220];
+const ACCENT = [25, 118, 252];
+const INK = [237, 243, 255];
 const RUST = [217, 119, 87];
 const AMBER = [224, 190, 105];
 const FRAME_MS = 100;
@@ -38,7 +38,7 @@ function typeColor(scene, index) {
   const shares = scene.mixShare;
   const keys = ['image', 'document', 'media', 'archive', 'other'];
   const total = keys.reduce((sum, key) => sum + shares[key], 0);
-  if (!(total > 0) || (scene.files === 0 && scene.mode === 'idle')) return LEMON;
+  if (!(total > 0) || (scene.files === 0 && scene.mode === 'idle')) return ACCENT;
   let pick = frac((index + 1) * 0.61803398875 + 0.17) * total;
   for (const key of keys) {
     pick -= shares[key];
@@ -173,14 +173,14 @@ export class FieldBackground {
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
-    ctx.fillStyle = '#0a0d0b';
+    ctx.fillStyle = '#080c14';
     ctx.fillRect(0, 0, W, H);
 
     // Broad, quiet diagonal bands: the main abstract field, not a card motif.
     const accent = scene.mode === 'error' ? RUST : scene.mode === 'paused' ? AMBER : typeColor(scene, 0);
     const wash = ctx.createLinearGradient(0, 0, W, H);
     wash.addColorStop(0, rgba(accent, idle ? 0.055 : 0.075 + scene.sizeScale * 0.03));
-    wash.addColorStop(0.46, 'rgba(10,13,11,0)');
+    wash.addColorStop(0.46, 'rgba(8,12,20,0)');
     wash.addColorStop(1, rgba(typeColor(scene, 2), idle ? 0.035 : 0.05));
     ctx.fillStyle = wash;
     ctx.fillRect(0, 0, W, H);
@@ -245,7 +245,7 @@ export class FieldBackground {
       if (lane < activeLanes || scene.mode === 'complete' || scene.mode === 'paused' || scene.mode === 'error') {
         const shown = scene.mode === 'complete' ? 1 : Math.max(0.035, progress);
         ctx.lineWidth = 1.1 + scene.clientScale * 0.8;
-        ctx.strokeStyle = rgba(mix(color, LEMON, 0.45), scene.mode === 'error' ? 0.28 : 0.42 + scene.fileScale * 0.16);
+        ctx.strokeStyle = rgba(mix(color, ACCENT, 0.45), scene.mode === 'error' ? 0.28 : 0.42 + scene.fileScale * 0.16);
         strokePath(0, shown);
       }
     }
@@ -268,7 +268,7 @@ export class FieldBackground {
         const y = yBase
           + Math.sin(u * Math.PI * 2 * waves + phase + lane * 0.4) * amp
           + Math.sin(u * Math.PI * 3.2 - phase * 0.73 + hash(lane)) * amp * 0.3;
-        const color = mix(typeColor(scene, lane + i), LEMON, 0.35);
+        const color = mix(typeColor(scene, lane + i), ACCENT, 0.35);
         const radius = (W < 560 ? 0.9 : 1.2) + scene.speedScale * 1.1 + (i % 3 === 0 ? 0.5 : 0);
         ctx.fillStyle = rgba(color, scene.mode === 'paused' ? 0.25 : 0.55);
         ctx.fillRect(u * W - radius, y - radius, radius * 2, radius * 2);
@@ -282,7 +282,7 @@ export class FieldBackground {
       for (let i = 0; i < count; i++) {
         const x = W * 0.035 + (i % 5) * (W * 0.011);
         const y = H * (0.2 + Math.floor(i / 5) * 0.14);
-        ctx.fillStyle = rgba(i === count - 1 ? LEMON : INK, 0.55);
+        ctx.fillStyle = rgba(i === count - 1 ? ACCENT : INK, 0.55);
         ctx.fillRect(x, y, W < 560 ? 3 : 5, W < 560 ? 3 : 5);
       }
     }
@@ -298,7 +298,7 @@ export class FieldBackground {
 
     // Bottom edge echoes overall progress without becoming a UI bar.
     if (!idle && progress > 0) {
-      ctx.fillStyle = rgba(scene.mode === 'error' ? RUST : LEMON, 0.16);
+      ctx.fillStyle = rgba(scene.mode === 'error' ? RUST : ACCENT, 0.16);
       ctx.fillRect(0, H - Math.max(2, H * 0.006), W * progress, Math.max(2, H * 0.006));
     }
   }

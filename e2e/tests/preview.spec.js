@@ -217,6 +217,10 @@ test('completed files offer stable preview and Save actions with isolated media 
   await imageButton.click();
   const dialog = guest.page.locator('.preview-player');
   await expect(dialog).toBeVisible();
+  const previewLogo = dialog.locator('.preview-titlebar .brand-logo');
+  await expect(previewLogo).toHaveAttribute('src', /^\/assets\/icon-192\.[0-9a-f]+\.png$/);
+  await expect.poll(() => previewLogo.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
+  await expect(dialog.locator('.preview-app-icon')).toHaveCount(0);
   await expect(dialog).toHaveAttribute('data-kind', 'image');
   await expect(dialog).toHaveAttribute('data-status', 'ready', { timeout: 15000 });
   const desktopBox = await dialog.boundingBox();

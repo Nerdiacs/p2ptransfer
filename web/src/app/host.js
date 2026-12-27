@@ -2,6 +2,7 @@
 // session (re-registering its relay room after outages), per-client
 // verification, and concurrent encrypted sessions.
 import { el, clear } from './dom.js';
+import { brandLogo } from './brand.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
 import { setWindowTitle, errorText } from './chrome.js';
@@ -1502,7 +1503,7 @@ export class HostController {
       class: 'metadata-window', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId,
     },
       el('header', { class: 'metadata-window-titlebar' },
-        el('span', { class: 'brand-mark', 'aria-hidden': 'true' }, el('span'), el('span')),
+        brandLogo(),
         title,
         closeBtn,
       ),

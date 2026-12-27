@@ -65,6 +65,15 @@ func main() {
 		die("create output: %v", err)
 	}
 
+	staticURLs, staticAssets, err := buildStaticAssets(*webDir)
+	if err != nil {
+		die("static assets: %v", err)
+	}
+	logoURL, err := requireStaticURL(staticURLs, "icon-192.png")
+	if err != nil {
+		die("static assets: %v", err)
+	}
+
 	worker, err := bundle(*webDir, "worker", "src/workers/analyze.worker.js", api.FormatIIFE, nil, minify)
 	if err != nil {
 		die("worker bundle: %v", err)
@@ -72,6 +81,7 @@ func main() {
 	workerURL := "/assets/" + worker.name
 	defines := map[string]string{
 		"__WORKER_URL__": `"` + workerURL + `"`,
+		"__LOGO_URL__":   `"` + logoURL + `"`,
 		"__BUILD_ID__":   `"` + shortHash(worker.hash+"app") + `"`,
 	}
 	app, err := bundle(*webDir, "app", "src/app.js", api.FormatESModule, defines, minify)
@@ -97,10 +107,6 @@ func main() {
 		die("preview css bundle: %v", err)
 	}
 
-	staticURLs, staticAssets, err := buildStaticAssets(*webDir)
-	if err != nil {
-		die("static assets: %v", err)
-	}
 	webmanifestData, err := buildWebmanifest(*webDir, minify, staticURLs)
 	if err != nil {
 		die("webmanifest: %v", err)
@@ -149,13 +155,7 @@ func main() {
 		if err != nil {
 			die("read %s: %v", page.src, err)
 		}
-		html := strings.NewReplacer(
-			"{{CSS}}", page.css,
-			"{{JS}}", page.js,
-			"{{MANIFEST}}", "/assets/"+webmanifest.name,
-			"{{FAVICON}}", favicon,
-			"{{APPLE_TOUCH_ICON}}", appleTouchIcon,
-		).Replace(string(raw))
+		html := renderHTML(string(raw), page.css, page.js, "/assets/"+webmanifest.name, favicon, appleTouchIcon, logoURL)
 		if missing := placeholderRE.FindString(html); missing != "" {
 			die("%s: unresolved placeholder %s", page.src, missing)
 		}
@@ -365,6 +365,17 @@ func bundleCSS(webDir, entry, name string, minify bool) (asset, error) {
 	base := strings.ToLower(stripExt(out.Path)) + ".css"
 	hash := strings.TrimPrefix(stripExt(out.Path), name+".")
 	return asset{name: base, hash: strings.ToLower(hash), data: out.Contents}, nil
+}
+
+func renderHTML(raw, css, js, manifest, favicon, appleTouchIcon, logo string) string {
+	return strings.NewReplacer(
+		"{{CSS}}", css,
+		"{{JS}}", js,
+		"{{MANIFEST}}", manifest,
+		"{{FAVICON}}", favicon,
+		"{{APPLE_TOUCH_ICON}}", appleTouchIcon,
+		"{{LOGO}}", logo,
+	).Replace(raw)
 }
 
 func minifyHTML(input string) string {
