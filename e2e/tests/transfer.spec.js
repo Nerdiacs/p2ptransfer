@@ -1656,6 +1656,10 @@ test('host adds and removes files while clients stay connected and downloaded fi
   await expect(largeHost).toHaveCount(0);
   await expect(largeGuest).toHaveCount(0, { timeout: 15000 });
   await expect(guest.page.locator('li.transfer-row.is-complete').first()).toBeVisible({ timeout: 30000 });
+  await expect(guest.page.locator('.guest-header')).toBeVisible();
+  await expect(guest.page.locator('.guest-header')).not.toContainText('Disconnected');
+  await expect(guest.page.locator('.terminal-body')).toHaveCount(0);
+  await expect(host.page.locator('.client-row.is-accepted')).toHaveCount(1);
 
   // Add another file; the guest receives it, downloads it, and keeps it after the host removes it.
   await host.page.locator('input[type=file]').setInputFiles(smallPath);
@@ -1686,6 +1690,51 @@ test('host adds and removes files while clients stay connected and downloaded fi
   const relayTranscript = [...hostFrames, ...guestFrames].join('\n');
   expect(relayTranscript.length).toBeGreaterThan(100);
   for (const name of ['first.png', 'large.bin', 'small.bin']) expect(relayTranscript).not.toContain(name);
+  await expectNoConsoleErrors([...host.errors, ...guest.errors]);
+  await host.context.close();
+  await guest.context.close();
+});
+
+test('removing the last active file keeps the client connected for a later file', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const activeBytes = randomBytes(32 * 1024 * 1024 + 11);
+  const activePath = writeFixture(dir, 'active-last.bin', activeBytes);
+  const laterBytes = randomBytes(1536);
+  const laterPath = writeFixture(dir, 'later.bin', laterBytes);
+  const host = await openHost(browser, relay.baseURL);
+  const guest = await openGuest(browser, relay.baseURL);
+
+  await host.page.locator('input[type=file]').setInputFiles(activePath);
+  await host.page.locator('li.file-row', { hasText: 'active-last.bin' }).getByRole('button', { name: 'Send unchanged' }).click();
+  const link = await waitForLink(host.page);
+  await joinAndAccept(host.page, guest.page, link);
+
+  const activeHost = host.page.locator('li.transfer-row', { hasText: 'active-last.bin' });
+  const activeGuest = guest.page.locator('li.transfer-row', { hasText: 'active-last.bin' });
+  await expect(activeGuest.locator('[data-guest-status]')).toHaveText('Available');
+  await clickGuestDownload(guest.page, 'active-last.bin');
+  await expect.poll(() => activeHost.locator('[data-transfer-bar]').evaluate((bar) => Number(bar.value))).toBeGreaterThan(0.005, { timeout: 15000 });
+
+  await activeHost.getByRole('button', { name: 'Remove' }).evaluate((button) => button.click());
+  await expect(activeHost).toHaveCount(0);
+  await expect(activeGuest).toHaveCount(0, { timeout: 15000 });
+  await expect(guest.page.locator('li.transfer-row')).toHaveCount(0);
+  await expect(guest.page.locator('.guest-header')).toBeVisible();
+  await expect(guest.page.locator('.guest-header')).not.toContainText('Disconnected');
+  await expect(guest.page.locator('.terminal-body')).toHaveCount(0);
+  await expect(guest.page.locator('#window-title')).toHaveText('Waiting for files');
+  await expect(host.page.locator('.client-row.is-accepted .client-status')).toHaveText('Connected', { timeout: 15000 });
+
+  await host.page.locator('input[type=file]').setInputFiles(laterPath);
+  await host.page.locator('li.file-row', { hasText: 'later.bin' }).getByRole('button', { name: 'Send unchanged' }).click();
+  const laterGuest = guest.page.locator('li.transfer-row', { hasText: 'later.bin' });
+  await expect(laterGuest).toHaveCount(1, { timeout: 15000 });
+  await expect(laterGuest.locator('[data-guest-status]')).toHaveText('Available');
+  const downloaded = await saveGuestFile(guest.page, 'later.bin');
+  expect(downloaded.data.equals(laterBytes)).toBe(true);
+  await expect(laterGuest.locator('[data-guest-status]')).toHaveText('Saved', { timeout: 30000 });
+  await expect(guest.page.locator('#window-title')).toHaveText('Direct transfer');
+  await expect(guest.page.locator('.terminal-body')).toHaveCount(0);
   await expectNoConsoleErrors([...host.errors, ...guest.errors]);
   await host.context.close();
   await guest.context.close();
