@@ -11,11 +11,11 @@ import {
   DATA_RECORD_BYTES, FRAME_VERSION, CHANNEL_DATA, MAX_DATA_CHUNK, RECORD_DATA, RECORD_NOISE, RECORD_END,
 } from '../core/frames.js';
 import { MerkleAccumulator } from '../core/merkle.js';
+import { validateManifest, validateManifestUpdate, validateManifestTransition } from '../core/manifest.js';
 import {
-  MAX_FILES, MAX_MANIFEST_REV,
-  validateFileStateEntry, validateManifest, validateManifestUpdate,
-  validateManifestTransition,
-} from '../core/manifest.js';
+  isObject, exactKeys, validateResumeState, validateManifestOk, validateManifestUpdateOk,
+  validateStateEntries, validateStateList, validateAck, validateFileDone,
+} from './validation.js';
 import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } from '../core/padding.js';
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
@@ -38,81 +38,8 @@ const RETRY_MAX_MS = 5000;
 const PATH_PROBE_DELAY_MS = 200;
 const PATH_PROBE_ATTEMPTS = 4;
 
-function isObject(v) {
-  return v !== null && typeof v === 'object' && !Array.isArray(v);
-}
-
-function exactKeys(obj, keys) {
-  const own = Object.keys(obj);
-  return own.length === keys.length && keys.every((k) => Object.hasOwn(obj, k));
-}
-
-function uint(v) {
-  return Number.isSafeInteger(v) && v >= 0;
-}
-
 function fail(code) {
   throw new ProtocolError(code);
-}
-
-function validRev(v, min = 1) {
-  return Number.isInteger(v) && v >= min && v <= MAX_MANIFEST_REV;
-}
-
-function validateResumeState(msg) {
-  if (!exactKeys(msg, ['t', 'accepted', 'rev', 'files']) || typeof msg.accepted !== 'boolean'
-    || !validRev(msg.rev, 0) || !Array.isArray(msg.files) || msg.files.length > MAX_FILES) fail('resume_state');
-}
-
-function validateManifestOk(msg) {
-  if (!exactKeys(msg, ['t', 'rev']) || !validRev(msg.rev)) fail('manifest_ok_format');
-}
-
-function validateManifestUpdateOk(msg) {
-  if (!exactKeys(msg, ['t', 'rev', 'files']) || !validRev(msg.rev) || !Array.isArray(msg.files) || msg.files.length > MAX_FILES) {
-    fail('manifest_update_format');
-  }
-}
-
-function validateStateEntries(list) {
-  if (!Array.isArray(list) || list.length > MAX_FILES) fail('resume_files');
-  const seen = new Set();
-  const entries = [];
-  for (const raw of list) {
-    let entry;
-    try {
-      entry = validateFileStateEntry(raw);
-    } catch {
-      fail('resume_files');
-    }
-    if (seen.has(entry.id)) fail('resume_files');
-    seen.add(entry.id);
-    entries.push(entry);
-  }
-  return entries;
-}
-
-function validateStateList(list, manifest) {
-  const entries = validateStateEntries(list);
-  if (entries.length !== manifest.files.length) fail('resume_files');
-  const states = new Map();
-  for (let i = 0; i < entries.length; i += 1) {
-    const entry = entries[i];
-    const meta = manifest.files[i];
-    if (entry.id !== meta.id || entry.bytes > meta.size) fail('resume_files');
-    if (entry.verified && entry.bytes !== meta.size) fail('resume_files');
-    states.set(meta.id, { bytes: entry.verified ? meta.size : entry.bytes, epoch: entry.epoch, verified: entry.verified });
-  }
-  return states;
-}
-
-function validateAck(msg) {
-  if (!exactKeys(msg, ['t', 'fileId', 'epoch', 'next', 'bytes'])) fail('ack_format');
-  if (!uint(msg.fileId) || msg.fileId < 1 || !uint(msg.epoch) || msg.epoch > 0xffffffff || !uint(msg.next) || !uint(msg.bytes)) fail('ack_format');
-}
-
-function validateFileDone(msg) {
-  if (!exactKeys(msg, ['t', 'fileId', 'epoch']) || !uint(msg.fileId) || msg.fileId < 1 || !uint(msg.epoch) || msg.epoch > 0xffffffff) fail('file_done_format');
 }
 
 export class SecureSession {
@@ -164,6 +91,7 @@ export class SecureSession {
     // Host state
     this.manifest = null;
     this.hostFiles = new Map();
+    this.hostHighestFileId = 0;
     this.manifestAccepted = false;
     this.guestFiles = new Map();
     this.guestRev = 0;
@@ -188,6 +116,7 @@ export class SecureSession {
       const meta = list.map((f) => ({ id: f.id, name: f.name, size: f.size, root: f.root }));
       const manifest = validateManifest({ t: 'manifest', rev: opts.revision ?? 1, files: meta });
       this.manifest = manifest;
+      this.hostHighestFileId = manifest.files.reduce((m, f) => Math.max(m, f.id), 0);
       for (const f of list) {
         if (!(f.blob instanceof Blob) || f.blob.size !== f.size) throw new Error('host file mismatch');
         this.hostFiles.set(f.id, f.blob);
@@ -213,8 +142,9 @@ export class SecureSession {
       if (canonical.rev === this.manifest.rev && JSON.stringify(canonical) === JSON.stringify(this.manifest)) return false;
       throw new Error('manifest revision regression');
     }
-    if (this.manifest) validateManifestTransition(this.manifest, canonical, this.manifest.files.reduce((m, f) => Math.max(m, f.id), 0));
+    if (this.manifest) validateManifestTransition(this.manifest, canonical, this.hostHighestFileId);
     this.manifest = canonical;
+    this.hostHighestFileId = Math.max(this.hostHighestFileId, canonical.files.reduce((m, f) => Math.max(m, f.id), 0));
     this.hostFiles = blobs;
     this._onTargetChanged();
     return true;
@@ -1061,9 +991,12 @@ export class SecureSession {
     }
     if (object.fileId !== runner.file.id || object.epoch !== runner.epoch) fail('ack_epoch');
     if (object.next <= runner.acked || object.next > runner.sent) fail('ack_range');
-    if (!Array.isArray(runner.recordLengths) || object.next - runner.acked > runner.recordLengths.length) fail('ack_range');
+    const delta = object.next - runner.acked;
+    const finalAck = runner.endSent && object.next === runner.totalRecords;
+    if (delta !== ACK_EVERY && !(finalAck && delta < ACK_EVERY)) fail('ack_cadence');
+    if (!Array.isArray(runner.recordLengths) || delta > runner.recordLengths.length) fail('ack_range');
     let expectedBytes = runner.ackedBytes;
-    for (let i = 0; i < object.next - runner.acked; i += 1) expectedBytes += runner.recordLengths[i];
+    for (let i = 0; i < delta; i += 1) expectedBytes += runner.recordLengths[i];
     if (object.bytes !== expectedBytes || object.bytes > runner.file.size) fail('ack_bytes');
     runner.ackCount += 1;
     if (runner.ackCount > Math.ceil(runner.totalRecords / ACK_EVERY) + 4) fail('ack_limit');
@@ -1194,7 +1127,10 @@ export class SecureSession {
     let index = 0;
     while (index < total) {
       if (runner.cancelled || t.closed || t !== this.t) return;
-      if (this.pauseRequested) {
+      // Guest ACKs every eight records and after END. Finish the current ACK
+      // batch so a requested pause can drain without deadlocking on a partial
+      // batch that would otherwise never be acknowledged.
+      if (this.pauseRequested && (runner.sent % ACK_EVERY === 0 || runner.endSent)) {
         while (runner.acked < runner.sent) {
           if (runner.cancelled) return;
           await this._waitRunner(runner);
@@ -1222,9 +1158,6 @@ export class SecureSession {
       if (runner.cancelled) return;
       const frame = await encodeDataRecord(key, this.transcriptHash, { fileId: file.id, epoch, counter: runner.sent, kind, data }, (n) => this.pad.take(n));
       if (runner.cancelled) return;
-      // A pause may have been requested while encrypting. Do not send this
-      // frame; the loop will drain and pause (or return after a transport loss).
-      if (this.pauseRequested) continue;
       if (t !== this.t || t.closed || !t.dc || t.dc.readyState !== 'open') {
         this._transportLost(t, 'channel_not_open');
         return;
@@ -1524,7 +1457,8 @@ export class SecureSession {
       if (!st.sink) {
         try {
           st.sink = await this.createFileSink(file.id, file.size);
-          if (!st.sink || typeof st.sink.append !== 'function' || typeof st.sink.commit !== 'function' || typeof st.sink.discard !== 'function') {
+          if (!st.sink || typeof st.sink.append !== 'function' || typeof st.sink.flush !== 'function'
+            || typeof st.sink.commit !== 'function' || typeof st.sink.discard !== 'function') {
             throw new Error('invalid_sink');
           }
         } catch (err) {
@@ -1552,6 +1486,9 @@ export class SecureSession {
       if (!st.sink) {
         try {
           st.sink = await this.createFileSink(file.id, file.size);
+          if (!st.sink || typeof st.sink.flush !== 'function' || typeof st.sink.commit !== 'function' || typeof st.sink.discard !== 'function') {
+            throw new Error('invalid_sink');
+          }
         } catch (err) {
           this._storageFailure();
           return;
@@ -1592,6 +1529,7 @@ export class SecureSession {
       // Data is complete, but only END commits the file.
     }
     if (st.recordCount % ACK_EVERY === 0) {
+      if (st.sink && !(await this._flushStorage(st))) return;
       await this._queueControl(t, { t: 'ack', fileId: file.id, epoch, next: st.recordCount, bytes: st.bytes });
       if (t.closed || t !== this.t || this.ended) return;
       this._guestProgress(file, st);
@@ -1617,6 +1555,17 @@ export class SecureSession {
   _discardRemovedFiles() {
     for (const entry of this.removedFiles.values()) this._discardRetired(entry);
     this.removedFiles.clear();
+  }
+
+  async _flushStorage(st) {
+    if (!st?.sink) return true;
+    try {
+      await st.sink.flush();
+      return true;
+    } catch {
+      this._storageFailure();
+      return false;
+    }
   }
 
   _storageFailure() {

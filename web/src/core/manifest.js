@@ -46,6 +46,29 @@ function truncateUtf8(text, maxBytes) {
   return out;
 }
 
+function truncateName(text) {
+  if (utf8Length(text) <= MAX_NAME_BYTES) return text;
+  const dot = text.lastIndexOf('.');
+  let ext = dot > 0 ? text.slice(dot) : '';
+  if (utf8Length(ext) > EXT_MAX_BYTES) ext = '';
+  const base = ext ? text.slice(0, dot) : text;
+  const cut = truncateUtf8(base, MAX_NAME_BYTES - utf8Length(ext)).replace(/[. ]+$/g, '');
+  return (cut || 'file') + ext;
+}
+
+function isReservedName(text) {
+  const firstDot = text.indexOf('.');
+  return RESERVED.test(firstDot === -1 ? text : text.slice(0, firstDot));
+}
+
+function boundName(text) {
+  let name = truncateName(text.trim().replace(/[. ]+$/g, ''));
+  // Truncation can expose a reserved stem (CONxxxxxx.txt becomes CON.txt).
+  // Reserve room for the escaping prefix and truncate again if necessary.
+  if (isReservedName(name)) name = truncateName(`_${name}`);
+  return name.trim().replace(/[. ]+$/g, '');
+}
+
 // Canonical, cross-platform-safe basename. Hosts and guests both apply this;
 // the guest rejects manifests whose names are not already canonical.
 export function sanitizeFilename(input) {
@@ -58,19 +81,8 @@ export function sanitizeFilename(input) {
   name = name.replace(/[<>:"|?*]/g, '_');
   name = name.trim().replace(/[. ]+$/g, '');
   if (name === '' || name === '.' || name === '..') return 'file';
-  const firstDot = name.indexOf('.');
-  const stem = firstDot === -1 ? name : name.slice(0, firstDot);
-  if (RESERVED.test(stem)) name = `_${name}`;
-  if (utf8Length(name) > MAX_NAME_BYTES) {
-    const dot = name.lastIndexOf('.');
-    let ext = dot > 0 ? name.slice(dot) : '';
-    if (utf8Length(ext) > EXT_MAX_BYTES) ext = '';
-    const base = ext ? name.slice(0, dot) : name;
-    const cut = truncateUtf8(base, MAX_NAME_BYTES - utf8Length(ext)).replace(/[. ]+$/g, '');
-    name = (cut || 'file') + ext;
-  }
-  name = name.trim().replace(/[. ]+$/g, '');
-  if (name === '' || name === '.' || name === '..') return 'file';
+  name = boundName(name);
+  if (!name || name === '.' || name === '..') return 'file';
   return name;
 }
 

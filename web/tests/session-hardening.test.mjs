@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateIdentity, deriveConnection } from '../src/core/crypto.js';
+import { generateIdentity, deriveConnection, deriveFileKey } from '../src/core/crypto.js';
 import { randomBytes, randomId, b64uEncode } from '../src/core/encoding.js';
+import { encodeDataRecord, RECORD_DATA, RECORD_NOISE } from '../src/core/frames.js';
 import { computeMerkleRoot, rootToB64 } from '../src/core/merkle.js';
 import { SecureSession } from '../src/protocol/session.js';
 
@@ -144,21 +145,35 @@ test('host ACK and file_done validation is strict and stateful', async () => {
   const t = fakeTransport();
   s.t = t;
   const runner = {
-    file: { id: 1, size: 3 }, epoch: 0, sent: 2, acked: 0, bytes: 0, ackedBytes: 0,
-    recordLengths: [2, 1], totalRecords: 2, endSent: false, ackCount: 0, waiters: new Set(),
+    file: { id: 1, size: 9 }, epoch: 0, sent: 9, acked: 0, bytes: 0, ackedBytes: 0,
+    recordLengths: Array(9).fill(1), totalRecords: 9, endSent: false, ackCount: 0, waiters: new Set(),
     fileDoneResolved: false, resolveFileDone() {}, cancelled: false,
   };
   t.runner = runner;
   assert.throws(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 0, bytes: 0 }), /ack_range/);
-  assert.throws(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 1, bytes: 1 }), /ack_bytes/);
-  assert.doesNotThrow(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 1, bytes: 2 }));
-  assert.equal(runner.acked, 1);
-  assert.equal(runner.bytes, 2);
+  assert.throws(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 1, bytes: 1 }), /ack_cadence/);
+  assert.throws(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 8, bytes: 7 }), /ack_bytes/);
+  assert.doesNotThrow(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 8, bytes: 8 }));
+  assert.equal(runner.acked, 8);
+  assert.equal(runner.bytes, 8);
   assert.throws(() => s._handleFileDone(t, { t: 'file_done', fileId: 1, epoch: 0 }), /file_done_state/);
-  assert.doesNotThrow(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 2, bytes: 3 }));
+  assert.throws(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 9, bytes: 9 }), /ack_cadence/);
   runner.endSent = true;
-  runner.bytes = 3;
+  assert.doesNotThrow(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 9, bytes: 9 }));
+  runner.bytes = 9;
   assert.doesNotThrow(() => s._handleFileDone(t, { t: 'file_done', fileId: 1, epoch: 0 }));
+});
+
+test('host manifest updates remember ids that were removed from the current snapshot', async () => {
+  const s = await hostSession();
+  const root = rootToB64(await computeMerkleRoot(new Blob([new Uint8Array([1, 2, 3, 4])])));
+  const make = (id, name = `${id}.bin`) => ({ id, name, size: 4, root, blob: new Blob([new Uint8Array([1, 2, 3, 4])]) });
+  assert.equal(s.updateFiles({ t: 'manifest', rev: 2, files: [{ id: 1, name: 'a.bin', size: 4, root }, { id: 9, name: '9.bin', size: 4, root }] }, [make(1, 'a.bin'), make(9)]), true);
+  assert.equal(s.updateFiles({ t: 'manifest', rev: 3, files: [{ id: 1, name: 'a.bin', size: 4, root }] }, [make(1, 'a.bin')]), true);
+  assert.throws(
+    () => s.updateFiles({ t: 'manifest', rev: 4, files: [{ id: 1, name: 'a.bin', size: 4, root }, { id: 8, name: '8.bin', size: 4, root }] }, [make(1, 'a.bin'), make(8)]),
+    /manifest_reuse/,
+  );
 });
 
 test('guest rejects replayed transport IDs and out-of-state pause controls', async () => {
@@ -191,4 +206,49 @@ test('untrusted signaling cannot replace a healthy authenticated transport', asy
   host.t = ht;
   host.handleSignal({ t: 'request_offer' });
   assert.equal(host.t, ht);
+});
+
+test('guest flushes staged bytes before acknowledging each record batch', async () => {
+  const { guestConn } = await pair('g');
+  let releaseFlush;
+  const controls = [];
+  const root = rootToB64(await computeMerkleRoot(new Blob([new Uint8Array([7])])));
+  const s = new SecureSession({ role: 'g', connection: guestConn, iceServers: [], sendSignal: () => true, onEvent: () => {} });
+  const t = fakeTransport('g');
+  s.t = t;
+  s.manifestState = 'accepted';
+  s.manifest = { t: 'manifest', rev: 1, files: [{ id: 1, name: 'a.bin', size: 200000, root }] };
+  s.guestFiles = new Map([[1, s._newGuestFileState(s.manifest.files[0])]]);
+  s._queueControl = async (_transport, control) => { controls.push(control); return true; };
+  let flushCalls = 0;
+  let markFlush;
+  const flushStarted = new Promise((resolve) => { markFlush = resolve; });
+  s.createFileSink = async () => ({
+    async append() {},
+    async flush() { flushCalls += 1; markFlush(); await new Promise((resolve) => { releaseFlush = resolve; }); },
+    async commit() { return new Blob([]); },
+    async discard() {},
+  });
+  const key = await deriveFileKey(s.masterKey, s.transcriptHash, 1, 0);
+  const pad = (length) => new Uint8Array(length);
+  for (let counter = 0; counter < 7; counter += 1) {
+    const frame = await encodeDataRecord(key, s.transcriptHash, {
+      fileId: 1, epoch: 0, counter, kind: counter === 0 ? RECORD_DATA : RECORD_NOISE,
+      data: counter === 0 ? new Uint8Array([7]) : new Uint8Array(0),
+    }, pad);
+    await s._onDataFrame(t, frame);
+  }
+  const finalFrame = await encodeDataRecord(key, s.transcriptHash, {
+    fileId: 1, epoch: 0, counter: 7, kind: RECORD_NOISE, data: new Uint8Array(0),
+  }, pad);
+  const pending = s._onDataFrame(t, finalFrame);
+  await flushStarted;
+  assert.equal(flushCalls, 1);
+  assert.equal(controls.length, 0, 'no ACK may be queued while the durable flush is pending');
+  releaseFlush();
+  await pending;
+  assert.equal(controls.length, 1);
+  assert.equal(controls[0].t, 'ack');
+  assert.equal(controls[0].next, 8);
+  assert.equal(controls[0].bytes, 1);
 });

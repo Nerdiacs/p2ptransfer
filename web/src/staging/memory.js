@@ -13,6 +13,9 @@ export function createMemoryFileSink(size) {
       parts.push(chunk);
       bytes += chunk.length;
     },
+    async flush() {
+      if (closed) throw new Error('sink_closed');
+    },
     async commit() {
       if (closed) throw new Error('sink_closed');
       closed = true;

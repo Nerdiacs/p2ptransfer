@@ -5,6 +5,7 @@ import {
   SPECTRUM_BANDS, spectrumRanges, spectrumLevels, normalizeSpectrumLevels, smoothSpectrumLevels,
 } from '../src/preview/spectrum.js';
 import { createMemoryFileSink } from '../src/staging/memory.js';
+import { OpfsFileSink } from '../src/staging/store.js';
 import { HostController } from '../src/app/host.js';
 import { GuestController } from '../src/app/guest.js';
 
@@ -110,6 +111,7 @@ test('memory staging sink preserves authenticated chunks and verifies size', asy
   const sink = createMemoryFileSink(5);
   await sink.append(new Uint8Array([1, 2]));
   await sink.append(new Uint8Array([3, 4, 5]));
+  await sink.flush();
   const blob = await sink.commit();
   assert.equal(blob.size, 5);
   assert.deepEqual(Array.from(new Uint8Array(await blob.arrayBuffer())), [1, 2, 3, 4, 5]);
@@ -117,4 +119,36 @@ test('memory staging sink preserves authenticated chunks and verifies size', asy
   const overflow = createMemoryFileSink(2);
   await assert.rejects(() => overflow.append(new Uint8Array([1, 2, 3])), /sink_overflow/);
   await overflow.discard();
+});
+
+test('OPFS staging buffers records and writes only at flush boundaries', async () => {
+  const writes = [];
+  let closed = false;
+  const handle = {
+    async createWritable() {
+      return {
+        async write(chunk) { writes.push(Array.from(chunk)); },
+        async close() { closed = true; },
+        async abort() {},
+      };
+    },
+    async getFile() {
+      return new Blob(writes.map((chunk) => new Uint8Array(chunk)));
+    },
+  };
+  const store = {
+    dir: { async getFileHandle() { return handle; } },
+    async removeFile() {},
+  };
+  const sink = new OpfsFileSink(store, 1, 5);
+  await sink.open();
+  await sink.append(new Uint8Array([1, 2]));
+  await sink.append(new Uint8Array([3, 4, 5]));
+  assert.equal(writes.length, 0, 'append may buffer without a storage write');
+  await sink.flush();
+  assert.deepEqual(writes, [[1, 2, 3, 4, 5]]);
+  const blob = await sink.commit();
+  assert.equal(closed, true);
+  assert.equal(blob.size, 5);
+  assert.deepEqual(Array.from(new Uint8Array(await blob.arrayBuffer())), [1, 2, 3, 4, 5]);
 });

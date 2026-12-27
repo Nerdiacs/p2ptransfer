@@ -1,5 +1,6 @@
 // Session-scoped receiver staging. Only authenticated plaintext file bytes are
 // written here; names, manifests, keys and SAS never reach this module.
+import { bytesToHex, randomBytes } from '../core/encoding.js';
 
 export class StorageError extends Error {
   constructor(code, cause) {
@@ -11,14 +12,6 @@ export class StorageError extends Error {
 }
 
 const STAGE_ROOT = 'p2ptransfer-staging';
-
-function randomId() {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  let out = '';
-  for (const b of bytes) out += b.toString(16).padStart(2, '0');
-  return out;
-}
 
 function lockName(sessionId) {
   return `p2ptransfer-staging-${sessionId}`;
@@ -63,7 +56,7 @@ async function cleanupStale(stageRoot, ownId) {
   }
 }
 
-class OpfsFileSink {
+export class OpfsFileSink {
   constructor(store, fileId, size) {
     this.store = store;
     this.size = size;
@@ -71,6 +64,8 @@ class OpfsFileSink {
     this.handle = null;
     this.writable = null;
     this.offset = 0;
+    this.buffer = [];
+    this.bufferedBytes = 0;
     this.closed = false;
     this.broken = false;
     this.committed = false;
@@ -90,18 +85,37 @@ class OpfsFileSink {
     if (this.closed || this.broken || !this.writable) throw new StorageError('storage_state');
     if (!(chunk instanceof Uint8Array)) throw new StorageError('storage_chunk');
     if (this.offset + chunk.length > this.size) throw new StorageError('storage_overflow');
+    this.buffer.push(chunk);
+    this.bufferedBytes += chunk.length;
+    this.offset += chunk.length;
+  }
+
+  async flush() {
+    if (this.closed || this.broken || !this.writable) throw new StorageError('storage_state');
+    if (this.bufferedBytes === 0) return;
+    const parts = this.buffer;
+    const data = new Uint8Array(this.bufferedBytes);
+    let pos = 0;
+    for (const part of parts) {
+      data.set(part, pos);
+      pos += part.length;
+    }
     try {
-      await this.writable.write(chunk);
-      this.offset += chunk.length;
+      await this.writable.write(data);
     } catch (err) {
       this.broken = true;
+      this.buffer = [];
+      this.bufferedBytes = 0;
       throw new StorageError('storage_write', err);
     }
+    this.buffer = [];
+    this.bufferedBytes = 0;
   }
 
   async commit() {
     if (this.closed || this.broken || !this.writable) throw new StorageError('storage_state');
     try {
+      await this.flush();
       await this.writable.close();
       this.writable = null;
       const file = await this.handle.getFile();
@@ -121,6 +135,8 @@ class OpfsFileSink {
   async discard() {
     if (this.closed && !this.committed) return;
     this.closed = true;
+    this.buffer = [];
+    this.bufferedBytes = 0;
     const writable = this.writable;
     this.writable = null;
     if (writable) {
@@ -169,7 +185,7 @@ class StagingStore {
 export async function openStagingStore() {
   const storage = typeof navigator !== 'undefined' ? navigator.storage : null;
   if (!storage || typeof storage.getDirectory !== 'function') throw new StorageError('unavailable');
-  const id = `s-${randomId()}`;
+  const id = `s-${bytesToHex(randomBytes(16))}`;
   let releaseLock = () => Promise.resolve();
   try {
     releaseLock = await acquireSessionLock(id);

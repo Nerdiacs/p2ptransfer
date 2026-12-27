@@ -168,6 +168,12 @@ test('filename sanitizer handles traversal, controls, reserved names and byte li
   for (const [input, expected] of cases) assert.equal(sanitizeFilename(input), expected, input);
   assert.equal(Buffer.byteLength(sanitizeFilename('😀'.repeat(60) + '.png')), Buffer.byteLength('😀'.repeat(49) + '.png'));
   assert.ok(Buffer.byteLength(sanitizeFilename('x'.repeat(300) + '.jpeg')) <= 200);
+  assert.ok(Buffer.byteLength(sanitizeFilename('_' + 'a'.repeat(300) + '.txt')) <= 200);
+  for (const input of ['CON' + 'x'.repeat(300) + '.txt', 'NUL' + 'x'.repeat(300) + '.png']) {
+    const name = sanitizeFilename(input);
+    assert.ok(Buffer.byteLength(name) <= 200);
+    assert.ok(!/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name));
+  }
 });
 
 test('manifest validation rejects non-canonical and malformed data', () => {
