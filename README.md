@@ -49,7 +49,7 @@ Release deployments can use [docker/compose.yaml](docker/compose.yaml) (GHCR `:l
 docker compose -f docker/compose.yaml up -d
 ```
 
-Published releases and images are described in [docs/releasing.md](docs/releasing.md).
+The example binds HTTP to `127.0.0.1:8080` for a local TLS proxy. [docker/nginx.example.conf](docker/nginx.example.conf) terminates TLS, redirects HTTP, forwards WebSocket upgrades and overwrites `X-Forwarded-For`; replace its example hostname and certificate paths before installing it. Published releases and images are described in [docs/releasing.md](docs/releasing.md).
 
 Open `http://localhost:8080/send`, add files and share the link. Without `P2PTRANSFER_STUN_URL`, built-in STUN is off and browsers use host candidates (works on localhost/LAN). For Internet deployments set the public STUN URL, publish UDP 3478 and allow it in the firewall; the binary binds UDP 3478 internally (map a different external port and name it in the URL). The HTTP/TLS proxy does not carry STUN. There is no TURN fallback: blocked direct hole punching cannot start a transfer.
 
@@ -74,8 +74,8 @@ All settings are env vars; defaults are safe for local use.
 
 ### Production checklist
 
-- Serve over HTTPS (TLS proxy or cert/key vars); Web Crypto requires a secure context.
-- Set `P2PTRANSFER_PUBLIC_ORIGINS` to exact HTTPS origin(s); keep `P2PTRANSFER_TRUST_PROXY` off unless the proxy strips incoming `X-Forwarded-For`.
+- Serve over HTTPS (TLS proxy or cert/key vars); Web Crypto requires a secure context. [docker/nginx.example.conf](docker/nginx.example.conf) is a starting template for a host nginx proxy.
+- Set `P2PTRANSFER_PUBLIC_ORIGINS` to exact HTTPS origin(s). Enable `P2PTRANSFER_TRUST_PROXY` only when the HTTP port is loopback-only and the proxy overwrites incoming `X-Forwarded-For`, as the nginx template does.
 - Set a stable random `P2PTRANSFER_SESSION_SECRET`; relay state is never restored after restart.
 - Configure `P2PTRANSFER_STUN_URL` and publish UDP 3478/firewall for cross-NAT connectivity; no TURN fallback.
 - Supply legal pages if required; landing/privacy copy discloses what the relay sees.

@@ -5,7 +5,8 @@ services:
     image: ghcr.io/nerdiacs/p2ptransfer:latest
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      # HTTP is loopback-only for docker/nginx.example.conf or another local TLS proxy.
+      - "127.0.0.1:8080:8080"
       - "3478:3478/udp"
     read_only: true
     cap_drop:
@@ -19,6 +20,8 @@ services:
     environment:
       # Must match the browser-facing origin(s), comma-separated, for WebSocket Origin checks.
       P2PTRANSFER_PUBLIC_ORIGINS: ${P2PTRANSFER_PUBLIC_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
+      # The HTTP port is loopback-only and nginx.example.conf overwrites X-Forwarded-For.
+      P2PTRANSFER_TRUST_PROXY: ${P2PTRANSFER_TRUST_PROXY:-true}
       # base64url(32 random bytes). If empty, an ephemeral secret is generated on each start.
       P2PTRANSFER_SESSION_SECRET: ${P2PTRANSFER_SESSION_SECRET:-}
       # Public URL for the built-in STUN Binding service (UDP port 3478 inside the container).
