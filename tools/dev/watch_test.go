@@ -7,6 +7,7 @@ import (
 )
 
 func TestClassify(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		path string
 		want changeKind
@@ -39,6 +40,7 @@ func TestClassify(t *testing.T) {
 }
 
 func TestScanAndChanged(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	write := func(name, body string) {
 		t.Helper()

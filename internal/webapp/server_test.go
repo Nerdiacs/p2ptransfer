@@ -64,6 +64,7 @@ func get(t *testing.T, url string) (*http.Response, string) {
 }
 
 func TestSecurityHeadersAndRoutes(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t, "")
 	for _, path := range []string{"/", "/send", "/t/AAAAAAAAAAAAAAAAAAAAAA", "/api/config"} {
 		res, body := get(t, ts.URL+path)
@@ -102,6 +103,7 @@ func TestSecurityHeadersAndRoutes(t *testing.T) {
 }
 
 func TestHTMLUsesHashedAssetsAndNoInlineScripts(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t, "")
 	for _, path := range []string{"/", "/send"} {
 		_, body := get(t, ts.URL+path)
@@ -153,6 +155,7 @@ func linkHref(t *testing.T, body, rel string) string {
 }
 
 func TestPWAManifestAndIcons(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t, "")
 	_, landing := get(t, ts.URL+"/")
 	for _, rel := range []string{"manifest", "icon", "apple-touch-icon"} {
@@ -239,6 +242,7 @@ func TestPWAManifestAndIcons(t *testing.T) {
 }
 
 func TestAssetServingAndTraversal(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t, "")
 	_, landing := get(t, ts.URL+"/")
 	start := strings.Index(landing, `src="/assets/`)
@@ -267,6 +271,7 @@ func TestAssetServingAndTraversal(t *testing.T) {
 }
 
 func TestConfigEndpoint(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t, "")
 	_, body := get(t, ts.URL+"/api/config")
 	var cfg struct {
@@ -295,6 +300,7 @@ func TestConfigEndpoint(t *testing.T) {
 }
 
 func TestOptionalLegalPages(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
@@ -343,6 +349,7 @@ func TestOptionalLegalPages(t *testing.T) {
 }
 
 func TestEmptyLegalFilesAreIgnored(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "privacy.en.txt"), []byte("  \n\t"), 0o644); err != nil {
 		t.Fatal(err)
@@ -358,6 +365,7 @@ func TestEmptyLegalFilesAreIgnored(t *testing.T) {
 }
 
 func TestInvalidLegalDirFailsStartup(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{SessionSecret: bytes.Repeat([]byte{1}, 32), LegalDir: filepath.Join(t.TempDir(), "missing")}
 	hub := signaling.NewHub(cfg)
 	defer hub.Close()
@@ -367,6 +375,7 @@ func TestInvalidLegalDirFailsStartup(t *testing.T) {
 }
 
 func TestMethodsAndHealth(t *testing.T) {
+	t.Parallel()
 	ts := newTestServer(t, "")
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/send", strings.NewReader("x"))
 	res, err := http.DefaultClient.Do(req)
@@ -395,6 +404,7 @@ func TestMethodsAndHealth(t *testing.T) {
 }
 
 func TestTurnRESTCredentialsAreShortLived(t *testing.T) {
+	t.Parallel()
 	cfg := config.Config{
 		SessionSecret: bytes.Repeat([]byte{2}, 32),
 		PendingTTL:    2 * time.Minute, SessionTTL: 12 * time.Hour,

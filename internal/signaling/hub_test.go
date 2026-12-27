@@ -191,6 +191,7 @@ func waitForClients(t *testing.T, h *Hub, want int) {
 }
 
 func TestMultiplePendingAndPerClientDecisions(t *testing.T) {
+	t.Parallel()
 	_, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
@@ -226,6 +227,7 @@ func TestMultiplePendingAndPerClientDecisions(t *testing.T) {
 }
 
 func TestAcceptedMultiClientSignalingIsolation(t *testing.T) {
+	t.Parallel()
 	_, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
@@ -246,6 +248,7 @@ func TestAcceptedMultiClientSignalingIsolation(t *testing.T) {
 }
 
 func TestMaxClientsAndSlotRemoval(t *testing.T) {
+	t.Parallel()
 	_, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
@@ -268,6 +271,7 @@ func TestMaxClientsAndSlotRemoval(t *testing.T) {
 }
 
 func TestPendingGuestDisconnectAndTimeoutKeepRoom(t *testing.T) {
+	t.Parallel()
 	_, _, base := newTestServer(t, func(c *config.Config) { c.PendingTTL = 100 * time.Millisecond })
 	host := dial(t, base)
 	room := createRoom(t, host)
@@ -294,6 +298,7 @@ func TestPendingGuestDisconnectAndTimeoutKeepRoom(t *testing.T) {
 }
 
 func TestHostCloseRemovesEverything(t *testing.T) {
+	t.Parallel()
 	hub, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
@@ -321,6 +326,7 @@ func TestHostCloseRemovesEverything(t *testing.T) {
 }
 
 func TestHostSocketDisconnectRemovesEverything(t *testing.T) {
+	t.Parallel()
 	hub, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
@@ -338,6 +344,7 @@ func TestHostSocketDisconnectRemovesEverything(t *testing.T) {
 }
 
 func TestGuestResumeAndHostAuthority(t *testing.T) {
+	t.Parallel()
 	hub, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
@@ -391,6 +398,7 @@ func TestGuestResumeAndHostAuthority(t *testing.T) {
 }
 
 func TestResumeRejectsForgedAndRoleTickets(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	_, _, base := newTestServer(t, nil)
 	secret := cfg.SessionSecret
@@ -409,6 +417,7 @@ func TestResumeRejectsForgedAndRoleTickets(t *testing.T) {
 }
 
 func TestVersionValidationAndMalformedMessages(t *testing.T) {
+	t.Parallel()
 	_, _, base := newTestServer(t, nil)
 	c := dial(t, base)
 	writeJSON(t, c, map[string]any{"type": "create"})
@@ -445,6 +454,7 @@ func TestVersionValidationAndMalformedMessages(t *testing.T) {
 }
 
 func TestSignalingSizeAndRoleEnforcement(t *testing.T) {
+	t.Parallel()
 	_, _, base := newTestServer(t, nil)
 	host := dial(t, base)
 	room := createRoom(t, host)
@@ -460,6 +470,7 @@ func TestSignalingSizeAndRoleEnforcement(t *testing.T) {
 }
 
 func TestTicketIssueVerifyAndTamper(t *testing.T) {
+	t.Parallel()
 	secret := bytes.Repeat([]byte{9}, 32)
 	now := time.Unix(1_700_000_000, 0)
 	exp := now.Add(time.Minute)
@@ -489,6 +500,7 @@ func TestTicketIssueVerifyAndTamper(t *testing.T) {
 }
 
 func TestRateLimiter(t *testing.T) {
+	t.Parallel()
 	l := newRateLimiter(1, 2)
 	t0 := time.Unix(100, 0)
 	first, second := l.allow("a", t0), l.allow("a", t0)
@@ -511,6 +523,7 @@ func TestRateLimiter(t *testing.T) {
 }
 
 func TestOriginChecks(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig()
 	cfg.PublicOrigins = []string{"https://send.example"}
 	hub := NewHub(cfg)
@@ -539,6 +552,7 @@ func TestOriginChecks(t *testing.T) {
 }
 
 func TestDefaultOriginIsSameHost(t *testing.T) {
+	t.Parallel()
 	h := NewHub(testConfig())
 	defer h.Close()
 	req := httptest.NewRequest(http.MethodGet, "http://relay.example/ws", nil)

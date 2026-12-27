@@ -9,6 +9,7 @@ import (
 )
 
 func TestPathContains(t *testing.T) {
+	t.Parallel()
 	base := t.TempDir()
 	web := filepath.Join(base, "web")
 	for _, tc := range []struct {
@@ -29,6 +30,7 @@ func TestPathContains(t *testing.T) {
 }
 
 func TestModeMinifies(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		mode   string
 		minify bool
@@ -46,6 +48,7 @@ func TestModeMinifies(t *testing.T) {
 }
 
 func TestMinifyHTML(t *testing.T) {
+	t.Parallel()
 	in := "<!-- remove -->\n<p>keep  text</p>\n"
 	if got := minifyHTML(in); got != "<p>keep text</p>" {
 		t.Fatalf("minifyHTML() = %q", got)
@@ -53,6 +56,7 @@ func TestMinifyHTML(t *testing.T) {
 }
 
 func TestHashedAssetUsesContentHash(t *testing.T) {
+	t.Parallel()
 	first := hashedAsset("icon-192", ".png", []byte("one"))
 	second := hashedAsset("icon-192", ".png", []byte("two"))
 	if first.name == second.name || first.name != "icon-192."+first.hash+".png" {
@@ -67,6 +71,7 @@ func TestHashedAssetUsesContentHash(t *testing.T) {
 }
 
 func TestReplaceAssetRefsReportsMissing(t *testing.T) {
+	t.Parallel()
 	got, missing := replaceAssetRefs(
 		`{"ok":"{{ASSET:icon-192.png}}","bad":"{{ASSET:nope.png}}"}`,
 		map[string]string{"icon-192.png": "/assets/icon-192.abcdef123456.png"},
@@ -80,6 +85,7 @@ func TestReplaceAssetRefsReportsMissing(t *testing.T) {
 }
 
 func TestBuildWebmanifestValidatesReplacedJSON(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "site.webmanifest"),
 		[]byte(`{"icons":[{"src":"{{ASSET:icon-192.png}}"}]}`), 0o644); err != nil {

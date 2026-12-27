@@ -12,6 +12,7 @@ import (
 )
 
 func TestCommittedIconsMatchSourceLogo(t *testing.T) {
+	t.Parallel()
 	source := filepath.Join("..", "..", "assets", "logo_fullsize.png")
 	if _, err := os.Stat(source); os.IsNotExist(err) {
 		t.Skip("icon source is outside this module checkout")
@@ -43,6 +44,7 @@ func TestCommittedIconsMatchSourceLogo(t *testing.T) {
 }
 
 func TestContentBoundsIgnoresTransparentMargins(t *testing.T) {
+	t.Parallel()
 	img := image.NewNRGBA(image.Rect(0, 0, 8, 6))
 	for y := 2; y < 5; y++ {
 		for x := 3; x < 7; x++ {
@@ -62,6 +64,7 @@ func TestContentBoundsIgnoresTransparentMargins(t *testing.T) {
 }
 
 func TestContentBoundsRejectsEmptyImage(t *testing.T) {
+	t.Parallel()
 	img := image.NewNRGBA(image.Rect(0, 0, 4, 4))
 	if _, err := contentBounds(img); err == nil {
 		t.Fatal("expected an error for a fully transparent image")
@@ -69,6 +72,7 @@ func TestContentBoundsRejectsEmptyImage(t *testing.T) {
 }
 
 func TestAxisSamplesStayInBounds(t *testing.T) {
+	t.Parallel()
 	for _, src := range []int{1, 2, 17, 1582, 2048} {
 		for _, dst := range []int{1, 3, 16, 48, 157, 512} {
 			for j, samples := range axisSamples(src, dst) {
@@ -88,6 +92,7 @@ func TestAxisSamplesStayInBounds(t *testing.T) {
 }
 
 func TestResizePreservesPremultipliedEdges(t *testing.T) {
+	t.Parallel()
 	src := image.NewRGBA(image.Rect(0, 0, 2, 1))
 	src.SetRGBA(0, 0, color.RGBA{R: 255, G: 255, B: 255, A: 255})
 	dst := resizeRGBA(src, 4, 1)
@@ -105,6 +110,7 @@ func TestResizePreservesPremultipliedEdges(t *testing.T) {
 }
 
 func TestGenerateWritesCompleteIconSet(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	sourcePath := filepath.Join(dir, "logo.png")
 	source := image.NewNRGBA(image.Rect(0, 0, 32, 32))

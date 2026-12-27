@@ -9,9 +9,14 @@ VERSION ?= dev
 DOCKER ?= docker
 GO_TEST_IMAGE ?= golang:1.27.3-bookworm
 NODE_TEST_IMAGE ?= node:26-bookworm-slim
+JOBS ?= $(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)
+E2E_WORKERS ?= $(JOBS)
+GO_TEST_PARALLEL := -p $(JOBS) -parallel $(JOBS)
 GO_DOCKER := $(DOCKER) run --rm -v "$(CURDIR)":/src -w /src -e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE)
 MINIFY_DOCKER := $(DOCKER) run --rm -v "$(CURDIR)":/src -w /src/tools/minify -e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE)
 ICONS_DOCKER := $(DOCKER) run --rm -v "$(CURDIR)":/src -w /src/tools/icons -e CGO_ENABLED=0 -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE)
+# Also used inline so parallel test goals do not wait on a prerequisite job.
+DOCKER_CHECK = command -v $(DOCKER) >/dev/null 2>&1 || { echo "error: Docker is required for this target (found no '$(DOCKER)' on PATH)."; exit 1; }
 
 DIST_DIR := dist
 DEV_DIR := $(DIST_DIR)/dev
@@ -26,7 +31,8 @@ FEATURE_DIRS := assets cmd/p2pft internal/config internal/signaling internal/web
 	web/src/bg web/src/net web/src/workers web/src/pwa web/tests web/static tools/minify tools/dev tools/icons e2e docs
 
 .DEFAULT_GOAL := all
-.PHONY: all help build release dev assets assets-dev assets-release icons run test e2e check check-docs clean check-docker
+.PHONY: all help build release dev assets assets-dev assets-release icons run test test-all test-go test-go-devserver \
+	test-node test-minify test-icons test-dev-tools e2e check check-docs clean check-docker
 
 all: help build
 
@@ -38,12 +44,13 @@ help: ## Show this help and build the Docker image when invoked without a target
 	@printf '\nRunning "make" with no target prints this help, then builds dist/release and $(IMAGE) with Docker.\n'
 
 check-docker:
-	@command -v $(DOCKER) >/dev/null 2>&1 || { echo "error: Docker is required for this target (found no '$(DOCKER)' on PATH)."; exit 1; }
+	@$(DOCKER_CHECK)
 
 icons: check-docker ## Regenerate favicon, Apple and Android icons from assets/logo_fullsize.png
 	$(ICONS_DOCKER) go run . -src ../../assets/logo_fullsize.png -out ../../web/static/pwa
 
-assets-release: check-docker ## Build release web assets into dist/release/web
+assets-release: ## Build release web assets into dist/release/web
+	@$(DOCKER_CHECK)
 	$(MINIFY_DOCKER) go run . -web ../../web -mode release -out ../../$(RELEASE_WEB)
 
 assets-dev: check-docker ## Build dev web assets into dist/dev/web
@@ -74,17 +81,44 @@ check-docs: ## Verify SECURITY.md and every feature folder's AGENTS.md exist and
 	@for d in $(FEATURE_DIRS); do test -s "$$d/AGENTS.md" || { echo "missing $$d/AGENTS.md"; exit 1; }; done
 	@echo "docs: SECURITY.md and $(words $(FEATURE_DIRS)) feature guides present"
 
-test: check-docker check-docs assets-release ## Run Go, dev tool, minify and Node unit tests inside Docker containers
-	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race ./...
-	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race -tags dev ./internal/devserver
-	$(DOCKER) run --rm -v "$(CURDIR)/tools/minify":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test ./...
-	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src/tools/icons -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test ./...
-	$(DOCKER) run --rm -v "$(CURDIR)/tools/dev":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) go test -race ./...
-	$(DOCKER) run --rm -v "$(CURDIR)/web":/web:ro -w /web $(NODE_TEST_IMAGE) node --test tests/*.test.mjs
+test: check-docker check-docs ## Run Go, dev tool, minify and Node unit tests in parallel inside Docker containers
+	@$(MAKE) --no-print-directory --output-sync=target -j$(JOBS) test-all
+
+test-all: test-go test-go-devserver test-minify test-icons test-dev-tools test-node
+
+test-go: assets-release
+	@$(DOCKER_CHECK)
+	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go test -race $(GO_TEST_PARALLEL) ./...
+
+test-go-devserver:
+	@$(DOCKER_CHECK)
+	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go test -race -tags dev $(GO_TEST_PARALLEL) ./internal/devserver
+
+test-minify:
+	@$(DOCKER_CHECK)
+	$(DOCKER) run --rm -v "$(CURDIR)/tools/minify":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go test $(GO_TEST_PARALLEL) ./...
+
+test-icons:
+	@$(DOCKER_CHECK)
+	$(DOCKER) run --rm -v "$(CURDIR)":/src:ro -w /src/tools/icons -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go test $(GO_TEST_PARALLEL) ./...
+
+test-dev-tools:
+	@$(DOCKER_CHECK)
+	$(DOCKER) run --rm -v "$(CURDIR)/tools/dev":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go test -race $(GO_TEST_PARALLEL) ./...
+
+test-node:
+	@$(DOCKER_CHECK)
+	$(DOCKER) run --rm -v "$(CURDIR)/web":/web:ro -w /web $(NODE_TEST_IMAGE) \
+		node --test --test-concurrency=$(JOBS) tests/*.test.mjs
 
 e2e: check-docker release ## Build and run browser end-to-end tests (Playwright image) in Docker
 	$(DOCKER) build -f e2e/Dockerfile -t $(E2E_IMAGE) .
-	$(DOCKER) run --rm --init --ipc=host $(E2E_IMAGE)
+	$(DOCKER) run --rm --init --ipc=host -e P2PFT_E2E_WORKERS=$(E2E_WORKERS) $(E2E_IMAGE)
 
 check: test e2e ## Run documentation guard, unit tests and browser end-to-end tests
 

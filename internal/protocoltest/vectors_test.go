@@ -81,6 +81,7 @@ func hkdf32(t *testing.T, secret, salt []byte, info string, n int) []byte {
 }
 
 func TestProtocolVectorsWithGoStdlib(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile("../../web/tests/vectors/protocol-vectors.json")
 	if err != nil {
 		t.Fatal(err)
