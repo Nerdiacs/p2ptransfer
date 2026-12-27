@@ -1376,9 +1376,9 @@ export class SecureSession {
     if (!file) return false;
     const st = this.guestFiles.get(fileId);
     if (!st || st.verified) return false;
-    if (st.requested) return true;
     const t = this.t;
     if (!t || t.closed || !t.authenticated) return false;
+    if (st.requested) return true;
     st.requested = true;
     void this._queueControl(t, { t: 'file_request', fileId });
     return true;

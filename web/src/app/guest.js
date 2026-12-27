@@ -70,7 +70,6 @@ export class GuestController {
     this.session = null;
     this.manifest = null;
     this.fileStates = new Map();
-    this.downloadPreparations = new Set();
     this.retainedFiles = new Map();
     this.downloadedFiles = new Set();
     this.saver = new FileSaver({
@@ -212,42 +211,42 @@ export class GuestController {
   }
 
   async startDownload(fileId) {
-    if (this.destroyed || this.downloadPreparations.has(fileId)) return;
+    if (this.destroyed) return;
     const file = this.manifest?.files.find((f) => f.id === fileId);
     const fs = this.fileStates.get(fileId);
     if (!file || !fs || fs.status !== 'available' || !this.session || !this.transportOnline) return;
     const session = this.session;
-    this.downloadPreparations.add(fileId);
+    const reset = () => {
+      if (this.fileStates.get(fileId) !== fs) return;
+      fs.status = 'available';
+      this.syncGuestFileRow(fileId);
+    };
     fs.status = 'preparing';
     this.syncGuestFileRow(fileId);
+    let destination;
     try {
       // Ask for the destination now, while the click still carries user
       // activation. Browsers without the picker start transfer only and keep
       // the manual Save step because native downloads need a fresh gesture.
-      const destination = await this.saver.prepare(fileId);
-      if (destination.status === 'cancelled') {
-        if (this.fileStates.get(fileId) === fs) fs.status = 'available';
-        this.syncGuestFileRow(fileId);
-        return;
-      }
-      if (this.destroyed || this.session !== session || this.fileStates.get(fileId) !== fs
-        || !this.manifest?.files.some((f) => f.id === fileId) || !this.transportOnline) {
-        this.saver.forget(fileId);
-        if (this.fileStates.get(fileId) === fs) fs.status = 'available';
-        this.syncGuestFileRow(fileId);
-        return;
-      }
-      if (!session.requestFile(fileId)) {
-        this.saver.forget(fileId);
-        fs.status = 'available';
-        this.syncGuestFileRow(fileId);
-        return;
-      }
-      fs.status = 'requested';
-      this.syncGuestFileRow(fileId);
-    } finally {
-      this.downloadPreparations.delete(fileId);
+      destination = await this.saver.prepare(fileId);
+    } catch {
+      this.saver.forget(fileId);
+      reset();
+      return;
     }
+    if (destination.status === 'cancelled') {
+      reset();
+      return;
+    }
+    if (this.destroyed || this.session !== session || this.fileStates.get(fileId) !== fs
+      || !this.manifest?.files.some((f) => f.id === fileId) || !this.transportOnline
+      || !session.requestFile(fileId)) {
+      this.saver.forget(fileId);
+      reset();
+      return;
+    }
+    fs.status = 'requested';
+    this.syncGuestFileRow(fileId);
   }
 
   onFileAction(fileId) {
@@ -567,7 +566,6 @@ export class GuestController {
     const session = this.session;
     this.player.close(false);
     this.saver.forgetPrepared();
-    this.downloadPreparations.clear();
     this.session = null;
     this.sessionTicket = null;
     this.clearReconnectTimer();
@@ -682,7 +680,6 @@ export class GuestController {
             this.session?.releaseRemovedFile(fileId);
             this.saver.forget(fileId);
           }
-          this.downloadPreparations.delete(fileId);
           this.fileStates.delete(fileId);
         }
         const nextStates = new Map();
@@ -803,7 +800,6 @@ export class GuestController {
     this.retainedFiles.clear();
     this.downloadedFiles.clear();
     this.saver.forgetPrepared();
-    this.downloadPreparations.clear();
     if (session) session.dispose();
     this.dropRelay();
     this.transportOnline = false;

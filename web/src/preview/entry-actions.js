@@ -17,7 +17,7 @@ function applyFileAction(button, view) {
   const requested = Boolean(view?.requested);
   const percent = Math.round(Math.max(0, Math.min(1, view?.ratio || 0)) * 100);
   button.disabled = saving || requested || (!ready && !view?.canDownload);
-  button.classList.toggle('btn-save-ready', ready);
+  button.classList.toggle('btn-save-ready', ready || (!requested && Boolean(view?.canDownload)));
   button.classList.toggle('is-saving', saving || requested);
   button.classList.toggle('is-saved', status === 'saved');
   button.classList.toggle('is-error', status === 'error');

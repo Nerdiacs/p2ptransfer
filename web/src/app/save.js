@@ -9,7 +9,7 @@ function aborted(signal) {
   return Boolean(signal && signal.aborted);
 }
 
-export function hasSaveDestinationPicker() {
+function hasSaveDestinationPicker() {
   return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
 }
 
