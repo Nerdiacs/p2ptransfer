@@ -6,11 +6,20 @@ import { t } from '../i18n/index.js';
 import { buildPreviewItems, previewNeighbor } from './catalog.js';
 import {
   FRAME_URL, FRAME_INIT, FRAME_LOAD, FRAME_PLAY, FRAME_PAUSE, FRAME_SEEK, FRAME_EVENT,
-  EVENT_LOADED, EVENT_META, EVENT_STATE, EVENT_ERROR,
+  EVENT_LOADED, EVENT_META, EVENT_STATE, EVENT_SPECTRUM, EVENT_ERROR,
 } from './protocol.js';
+import { SPECTRUM_BANDS, normalizeSpectrumLevels, smoothSpectrumLevels } from './spectrum.js';
 
 const LOAD_TIMEOUT_MS = 30000;
 const SEEK_STEPS = 1000;
+
+let motionQuery = null;
+
+function reducedMotion() {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  if (!motionQuery) motionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  return motionQuery.matches;
+}
 
 function formatClock(value) {
   if (!Number.isFinite(value) || value < 0) return '--:--';
@@ -58,6 +67,11 @@ export class PreviewPlayer {
     this.scrubTime = 0;
     this.opener = null;
     this.restoreFocus = null;
+    this.bars = [];
+    this.spectrumLevels = new Array(SPECTRUM_BANDS).fill(0);
+    this.spectrumTargets = new Array(SPECTRUM_BANDS).fill(0);
+    this.spectrumFrame = 0;
+    this.spectrumAt = 0;
     this.onKeydown = (ev) => this._handleKeydown(ev);
   }
 
@@ -104,6 +118,7 @@ export class PreviewPlayer {
     if (!this.isOpen) return;
     this.isOpen = false;
     this._clearLoadTimer();
+    this._resetSpectrum();
     this.loadId += 1;
     document.removeEventListener('keydown', this.onKeydown, true);
     this._closePort();
@@ -111,6 +126,7 @@ export class PreviewPlayer {
       this.overlay.remove();
       this.overlay = null;
     }
+    this.bars = [];
     const opener = this.opener;
     const restore = this.restoreFocus;
     this.opener = null;
@@ -152,8 +168,9 @@ export class PreviewPlayer {
       el('span', { class: 'preview-icon preview-icon-next', 'aria-hidden': 'true' }),
     );
     const bars = [];
-    for (let i = 0; i < 18; i += 1) bars.push(el('span', { class: 'preview-music-bar' }));
+    for (let i = 0; i < SPECTRUM_BANDS; i += 1) bars.push(el('span', { class: 'preview-music-bar' }));
     const music = el('div', { class: 'preview-music', 'aria-hidden': 'true' }, ...bars);
+    music.style.setProperty('--spectrum-bars', String(SPECTRUM_BANDS));
     const message = el('p', { class: 'preview-message', role: 'status', 'aria-live': 'polite' });
     const frame = el('iframe', {
       class: 'preview-frame',
@@ -211,6 +228,7 @@ export class PreviewPlayer {
     this.player = player;
     this.frame = frame;
     this.stage = stage;
+    this.bars = bars;
     this.message = message;
     this.title = title;
     this.position = position;
@@ -338,6 +356,12 @@ export class PreviewPlayer {
         this._sync();
         return;
       }
+      case EVENT_SPECTRUM:
+        if (this.status !== 'ready' || this.current?.kind !== 'audio' || !this.playing) return;
+        if (reducedMotion()) return;
+        this.spectrumTargets = normalizeSpectrumLevels(message.bands, SPECTRUM_BANDS);
+        this._startSpectrum();
+        return;
       case EVENT_ERROR:
       default:
         this._fail();
@@ -353,6 +377,7 @@ export class PreviewPlayer {
     this.seekable = false;
     this.scrubbing = false;
     this._clearLoadTimer();
+    this._resetSpectrum();
     this._sync();
     this._repairFocus();
   }
@@ -361,6 +386,7 @@ export class PreviewPlayer {
 
   _startItem(item, autoplay) {
     this.loadId += 1; // invalidate events from the old item immediately
+    this._resetSpectrum();
     this.current = item;
     this.currentBlob = item.blob;
     this.status = 'loading';
@@ -472,6 +498,43 @@ export class PreviewPlayer {
     }
   }
 
+  // --------------------------------------------------------------- spectrum
+
+  _applySpectrum() {
+    for (let i = 0; i < this.bars.length; i += 1) {
+      this.bars[i].style.setProperty('--level', (this.spectrumLevels[i] || 0).toFixed(3));
+    }
+  }
+
+  _resetSpectrum() {
+    if (this.spectrumFrame) {
+      cancelAnimationFrame(this.spectrumFrame);
+      this.spectrumFrame = 0;
+    }
+    this.spectrumAt = 0;
+    this.spectrumLevels.fill(0);
+    this.spectrumTargets.fill(0);
+    this._applySpectrum();
+  }
+
+  _startSpectrum() {
+    if (this.spectrumFrame || !this.isOpen || this.current?.kind !== 'audio' || reducedMotion()) return;
+    const tick = (now) => {
+      this.spectrumFrame = 0;
+      if (!this.isOpen || this.current?.kind !== 'audio') return;
+      const elapsed = this.spectrumAt ? now - this.spectrumAt : 16;
+      this.spectrumAt = now;
+      this.spectrumLevels = smoothSpectrumLevels(this.spectrumLevels, this.spectrumTargets, Math.min(elapsed, 100));
+      this._applySpectrum();
+      if (this.spectrumLevels.some((level) => level > 0.001) || this.spectrumTargets.some((level) => level > 0)) {
+        this.spectrumFrame = requestAnimationFrame(tick);
+      } else {
+        this.spectrumAt = 0;
+      }
+    };
+    this.spectrumFrame = requestAnimationFrame(tick);
+  }
+
   // ---------------------------------------------------------------- render
 
   _sync() {
@@ -509,6 +572,14 @@ export class PreviewPlayer {
     this.playBtn.title = playLabel;
 
     const audio = kind === 'audio';
+    if (!audio || this.status !== 'ready') {
+      if (this.spectrumFrame || this.spectrumLevels.some((level) => level > 0) || this.spectrumTargets.some((level) => level > 0)) {
+        this._resetSpectrum();
+      }
+    } else if (!this.playing) {
+      this.spectrumTargets.fill(0);
+      if (this.spectrumFrame || this.spectrumLevels.some((level) => level > 0)) this._startSpectrum();
+    }
     this.timeline.hidden = !audio && kind !== 'video';
     this.message.hidden = this.status === 'ready';
     this.message.textContent = this.status === 'error' ? t('preview.unavailable') : t('preview.loading');

@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { previewKind, isPreviewKind, buildPreviewItems, previewNeighbor } from '../src/preview/catalog.js';
+import {
+  SPECTRUM_BANDS, spectrumRanges, spectrumLevels, normalizeSpectrumLevels, smoothSpectrumLevels,
+} from '../src/preview/spectrum.js';
 import { createMemoryFileSink } from '../src/staging/memory.js';
 import { HostController } from '../src/app/host.js';
 import { GuestController } from '../src/app/guest.js';
@@ -42,6 +45,55 @@ test('preview neighbor clamps at both ends and ignores unknown current ids', () 
   assert.equal(previewNeighbor(items, 5, -1).id, 2);
   assert.equal(previewNeighbor(items, 8, 1), null);
   assert.equal(previewNeighbor(items, 99, 1), null);
+});
+
+test('spectrum bands split the audible range logarithmically into valid FFT ranges', () => {
+  const ranges = spectrumRanges(48000, 2048, SPECTRUM_BANDS);
+  assert.equal(ranges.length, SPECTRUM_BANDS);
+  let previousStart = 0;
+  for (const range of ranges) {
+    assert.equal(Number.isInteger(range.start), true);
+    assert.equal(Number.isInteger(range.end), true);
+    assert.ok(range.start >= 1);
+    assert.ok(range.end > range.start);
+    assert.ok(range.end <= 1024);
+    assert.ok(range.start >= previousStart);
+    previousStart = range.start;
+  }
+  assert.ok(ranges[0].start <= 3, 'lowest band starts near 40 Hz');
+  assert.ok(ranges.at(-1).end >= 680, 'highest band reaches about 16 kHz');
+  assert.deepEqual(spectrumRanges(0, 2048, SPECTRUM_BANDS), []);
+  assert.deepEqual(spectrumRanges(48000, 2000, SPECTRUM_BANDS), []);
+});
+
+test('spectrum levels put low and high tones in the expected bands', () => {
+  const ranges = spectrumRanges(48000, 2048, SPECTRUM_BANDS);
+  const low = new Uint8Array(1024);
+  for (let bin = ranges[1].start; bin < ranges[1].end; bin += 1) low[bin] = 240;
+  const lowLevels = spectrumLevels(low, ranges);
+  assert.ok(lowLevels[1] > 0.7);
+  assert.ok(lowLevels.at(-1) < 0.01);
+
+  const high = new Uint8Array(1024);
+  for (let bin = ranges.at(-2).start; bin < ranges.at(-2).end; bin += 1) high[bin] = 240;
+  const highLevels = spectrumLevels(high, ranges);
+  assert.ok(highLevels.at(-2) > 0.7);
+  assert.ok(highLevels[0] < 0.01);
+  assert.deepEqual(spectrumLevels(null, ranges), new Array(SPECTRUM_BANDS).fill(0));
+});
+
+test('spectrum runner input is validated and parent smoothing attacks faster than it releases', () => {
+  assert.deepEqual(normalizeSpectrumLevels(['0.5', -1, 4, Number.NaN, 'x'], 5), [0.5, 0, 1, 0, 0]);
+  assert.deepEqual(normalizeSpectrumLevels(null, 3), [0, 0, 0]);
+
+  const start = [0, 0];
+  const target = [1, 1];
+  const attacked = smoothSpectrumLevels(start, target, 50, 2);
+  const released = smoothSpectrumLevels(target, start, 50, 2);
+  assert.ok(attacked[0] > 0.7);
+  assert.ok(released[0] > 0.7);
+  assert.ok(attacked[0] > 1 - released[0]);
+  assert.deepEqual(smoothSpectrumLevels([0, 0], [0, 0], 10, 2), [0, 0]);
 });
 
 test('controllers expose the preview and lifecycle contract used by file rows', () => {

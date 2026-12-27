@@ -138,6 +138,38 @@ async function sendFiles(host, files) {
   return waitForLink(host.page);
 }
 
+async function spectrumLevels(page) {
+  return page.locator('.preview-music-bar').evaluateAll((bars) =>
+    bars.map((bar) => Number(bar.style.getPropertyValue('--level') || 0)));
+}
+
+async function spectrumLayout(page) {
+  return page.evaluate(() => {
+    const stage = document.querySelector('.preview-stage').getBoundingClientRect();
+    const musicNode = document.querySelector('.preview-music');
+    const music = musicNode.getBoundingClientRect();
+    const style = getComputedStyle(musicNode);
+    const bars = Array.from(document.querySelectorAll('.preview-music-bar'));
+    const rects = bars.map((bar) => bar.getBoundingClientRect());
+    const padding = {
+      top: parseFloat(style.paddingTop),
+      bottom: parseFloat(style.paddingBottom),
+    };
+    const gaps = rects.slice(1).map((rect, index) => rect.left - rects[index].right);
+    return {
+      stage: { left: stage.left, top: stage.top, width: stage.width, height: stage.height },
+      music: { left: music.left, top: music.top, right: music.right, width: music.width, height: music.height },
+      contentHeight: music.height - padding.top - padding.bottom,
+      firstLeft: rects[0].left,
+      lastRight: rects.at(-1).right,
+      barWidths: bars.map((bar) => bar.offsetWidth),
+      barHeights: bars.map((bar) => bar.offsetHeight),
+      gaps,
+      animation: getComputedStyle(bars[0]).animationName,
+    };
+  });
+}
+
 async function acceptClient(host, guest, link) {
   await joinAsGuest(host.page, guest.page, link);
   await host.page.locator('.client-row.is-pending').last().getByRole('button', { name: 'Accept', exact: true }).click();
@@ -261,6 +293,28 @@ test('completed files offer stable preview and Save actions with isolated media 
     const audio = document.querySelector('audio');
     return Boolean(audio && !audio.paused);
   }), { timeout: 10000 }).toBe(true);
+  await expect.poll(async () => Math.max(...(await spectrumLevels(guest.page)).slice(0, 10)), { timeout: 10000 })
+    .toBeGreaterThan(0.25);
+  const playingLevels = await spectrumLevels(guest.page);
+  const lowTone = Math.max(...playingLevels.slice(0, 10));
+  const highTone = Math.max(...playingLevels.slice(12));
+  expect(lowTone).toBeGreaterThan(0.25);
+  expect(lowTone).toBeGreaterThan(highTone + 0.2);
+  expect(highTone).toBeLessThan(0.15);
+  const layout = await spectrumLayout(guest.page);
+  expect(Math.abs(layout.music.left - layout.stage.left)).toBeLessThan(1);
+  expect(Math.abs(layout.music.top - layout.stage.top)).toBeLessThan(1);
+  expect(Math.abs(layout.music.width - layout.stage.width)).toBeLessThan(1);
+  expect(Math.abs(layout.music.height - layout.stage.height)).toBeLessThan(1);
+  expect(layout.animation).toBe('none');
+  expect(layout.barWidths).toHaveLength(18);
+  expect(layout.firstLeft).toBeGreaterThanOrEqual(layout.music.left);
+  expect(layout.lastRight).toBeLessThanOrEqual(layout.music.right);
+  expect(layout.lastRight - layout.firstLeft).toBeGreaterThan(layout.stage.width * 0.8);
+  expect(Math.max(...layout.barWidths) - Math.min(...layout.barWidths)).toBeLessThan(1.1);
+  expect(Math.max(...layout.gaps) - Math.min(...layout.gaps)).toBeLessThan(0.6);
+  expect(Math.min(...layout.barHeights)).toBeGreaterThan(layout.contentHeight - 2);
+  expect(Math.max(...layout.barHeights)).toBeLessThan(layout.contentHeight + 2);
   await seek.evaluate((node) => {
     node.value = '500';
     node.dispatchEvent(new Event('input', { bubbles: true }));
@@ -271,9 +325,11 @@ test('completed files offer stable preview and Save actions with isolated media 
   await play.click();
   await expect(dialog).toHaveAttribute('data-playing', 'false');
   await expect.poll(() => frame.evaluate(() => Boolean(document.querySelector('audio')?.paused)), { timeout: 10000 }).toBe(true);
+  await expect.poll(async () => Math.max(...(await spectrumLevels(guest.page))), { timeout: 5000 }).toBeLessThan(0.01);
   await guest.page.locator('.preview-prev').click();
   await expect(dialog).toHaveAttribute('data-kind', 'image');
   await expect(dialog).toHaveAttribute('data-status', 'ready', { timeout: 15000 });
+  await expect.poll(async () => Math.max(...(await spectrumLevels(guest.page)))).toBe(0);
   await expect(play).toBeDisabled();
   await guest.page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -341,6 +397,52 @@ test('completed files offer stable preview and Save actions with isolated media 
   await guest.context.close();
 });
 
+test('audio preview still plays with idle bars when the analyzer cannot start', async ({ browser, relay }, testInfo) => {
+  const dir = testInfo.outputPath('preview-analyzer-fallback');
+  fs.mkdirSync(dir, { recursive: true });
+  const audioPath = path.join(dir, 'tone.wav');
+  fs.writeFileSync(audioPath, validWav());
+
+  const host = await openHost(browser, relay.baseURL);
+  await host.page.locator('input[type=file]').setInputFiles(audioPath);
+  const acceptAll = host.page.getByRole('button', { name: 'Accept all' });
+  await acceptAll.waitFor({ state: 'visible' });
+  while (await acceptAll.isDisabled()) await host.page.waitForTimeout(25);
+  await acceptAll.click();
+  const link = await waitForLink(host.page);
+
+  const guest = await openPage(browser, relay.baseURL);
+  await guest.context.addInitScript(() => {
+    class BlockedAudioContext {
+      constructor() { this.state = 'suspended'; }
+      resume() { return Promise.reject(new Error('analyzer blocked')); }
+      close() { return Promise.resolve(); }
+    }
+    Object.defineProperty(window, 'AudioContext', { value: BlockedAudioContext, configurable: true });
+    Object.defineProperty(window, 'webkitAudioContext', { value: BlockedAudioContext, configurable: true });
+  });
+  await acceptClient(host, guest, link);
+  await guest.page.getByRole('button', { name: 'Accept & receive' }).click();
+  await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  await guest.page.locator('.preview-open:not(:disabled)').click();
+  const dialog = guest.page.locator('.preview-player');
+  await expect(dialog).toHaveAttribute('data-status', 'ready', { timeout: 15000 });
+  await expect(dialog).toHaveAttribute('data-kind', 'audio');
+  await guest.page.locator('.preview-play').click();
+  await expect(dialog).toHaveAttribute('data-playing', 'true');
+  const frame = guest.page.frames().find((candidate) => new URL(candidate.url()).pathname === '/preview');
+  expect(frame).toBeTruthy();
+  await expect.poll(() => frame.evaluate(() => {
+    const audio = document.querySelector('audio');
+    return audio ? audio.currentTime : 0;
+  }), { timeout: 10000 }).toBeGreaterThan(0.2);
+  await guest.page.waitForTimeout(250);
+  expect(Math.max(...(await spectrumLevels(guest.page)))).toBe(0);
+  await expectNoConsoleErrors([...host.errors, ...guest.errors]);
+  await host.context.close();
+  await guest.context.close();
+});
+
 test('storage write failure stops cleanly without exposing a partial file', async ({ browser, relay }, testInfo) => {
   const dir = testInfo.outputPath('preview-storage');
   fs.mkdirSync(dir, { recursive: true });
@@ -396,9 +498,11 @@ test('preview fills phones and tablets and survives orientation changes', async 
   const png = validPng(20, 16);
   const imagePath = path.join(dir, 'portrait.png');
   fs.writeFileSync(imagePath, png);
+  const audioPath = path.join(dir, 'tone.wav');
+  fs.writeFileSync(audioPath, validWav());
 
   const host = await openHost(browser, relay.baseURL);
-  await host.page.locator('input[type=file]').setInputFiles(imagePath);
+  await host.page.locator('input[type=file]').setInputFiles([imagePath, audioPath]);
   const acceptAll = host.page.getByRole('button', { name: 'Accept all' });
   await acceptAll.waitFor({ state: 'visible' });
   while (await acceptAll.isDisabled()) await host.page.waitForTimeout(25);
@@ -411,9 +515,10 @@ test('preview fills phones and tablets and survives orientation changes', async 
   await acceptClient(host, guest, link);
   await guest.page.getByRole('button', { name: 'Accept & receive' }).click();
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
-  await guest.page.locator('.preview-open:not(:disabled)').click();
+  await guest.page.locator('li.transfer-row', { hasText: 'tone.wav' }).locator('.preview-open:not(:disabled)').click();
   const dialog = guest.page.locator('.preview-player');
   await expect(dialog).toHaveAttribute('data-status', 'ready', { timeout: 15000 });
+  await expect(dialog).toHaveAttribute('data-kind', 'audio');
 
   const fill = async (width, height) => {
     await guest.page.setViewportSize({ width, height });
@@ -432,6 +537,16 @@ test('preview fills phones and tablets and survives orientation changes', async 
     expect(metrics.controls.bottom).toBeLessThanOrEqual(height + 0.5);
     expect(metrics.close.right).toBeLessThanOrEqual(width + 0.5);
     expect(metrics.stage).toBeGreaterThan(80);
+    const visualizer = await spectrumLayout(guest.page);
+    expect(Math.abs(visualizer.music.width - visualizer.stage.width)).toBeLessThan(1);
+    expect(Math.abs(visualizer.music.height - visualizer.stage.height)).toBeLessThan(1);
+    expect(visualizer.firstLeft).toBeGreaterThanOrEqual(visualizer.music.left);
+    expect(visualizer.lastRight).toBeLessThanOrEqual(visualizer.music.right);
+    expect(visualizer.lastRight - visualizer.firstLeft).toBeGreaterThan(visualizer.stage.width * 0.75);
+    expect(Math.max(...visualizer.barWidths) - Math.min(...visualizer.barWidths)).toBeLessThan(1.1);
+    expect(Math.max(...visualizer.gaps) - Math.min(...visualizer.gaps)).toBeLessThan(0.6);
+    expect(Math.min(...visualizer.barHeights)).toBeGreaterThan(visualizer.contentHeight - 2);
+    expect(Math.max(...visualizer.barHeights)).toBeLessThan(visualizer.contentHeight + 2);
   };
 
   await fill(768, 1024); // tablet portrait

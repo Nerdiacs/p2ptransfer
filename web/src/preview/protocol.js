@@ -11,4 +11,5 @@ export const FRAME_EVENT = 'p2ptransfer-preview/event';
 export const EVENT_LOADED = 'loaded';
 export const EVENT_META = 'meta';
 export const EVENT_STATE = 'state';
+export const EVENT_SPECTRUM = 'spectrum';
 export const EVENT_ERROR = 'error';
