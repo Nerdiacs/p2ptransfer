@@ -5,3 +5,5 @@ Normative documentation; code and docs must change together. `copy-style.md` is 
 - `metadata-stripping.md`: boolean per-file/global policy, locked acceptance, categories/report, allowlist rebuild and display-data retention, per-format behavior for images/audio/containers, failure table, limits. Must stay exact with `web/src/strip/*` and worker gating.
 - `AGENTS.md` in each feature folder is the AI-maintained map (purpose/files/invariants/tests/update rule); update it on every change to that folder. `make check-docs` checks existence for tracked folders.
 - Do not add marketing claims that contradict threat-model residuals. Keep README/config table synchronized with actual env vars.
+
+- Limit updates: docs record 256 GiB per file / 512 GiB per manifest, per-type signaling caps, host/guest control budgets, stale host command errors, encoded signal rejection, throttled STUN cleanup, staging Web Locks requirement, disabled HTTP error logger and HEIF parser work bounds.

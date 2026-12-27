@@ -61,7 +61,7 @@ Report categories remain `location`, `device`, `dates`, `author`, `software`, an
 
 ### HEIF/AVIF (`web/src/strip/heif.js`)
 
-- Parses ISOBMFF image containers (`ftyp` + `meta` + `mdat`/`idat`) with bounded item tables; unknown top-level/meta boxes, multiple `mdat` boxes, unknown item construction methods and external data references fail closed.
+- Parses ISOBMFF image containers (`ftyp` + `meta` + `mdat`/`idat`) with bounded item tables; `iloc` validates field widths, caps total extents and rejects zero-width extent fields before iteration; unknown top-level/meta boxes, multiple `mdat` boxes, unknown item construction methods and external data references fail closed.
 - Removes Exif items, XMP/metadata `mime`/URI items and `thmb` thumbnail items, updates `iinf`, `iref`, `iloc` and primary item validation, and compacts `mdat`/`idat` so removed item bytes are gone. Keeps image item payloads and codec properties.
 
 ### MP3 (`web/src/strip/mp3.js`)
