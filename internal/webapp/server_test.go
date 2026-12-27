@@ -19,6 +19,7 @@ import (
 
 	"p2pft/internal/config"
 	"p2pft/internal/signaling"
+	"p2pft/internal/stats"
 )
 
 func newTestServer(t *testing.T, legalDir string) *httptest.Server {
@@ -35,7 +36,7 @@ func newTestServer(t *testing.T, legalDir string) *httptest.Server {
 		MaxRooms:       10,
 		MaxConnections: 20,
 	}
-	hub := signaling.NewHub(cfg)
+	hub := signaling.NewHub(cfg, nil)
 	srv, err := New(cfg, hub)
 	if err != nil {
 		hub.Close()
@@ -66,7 +67,7 @@ func get(t *testing.T, url string) (*http.Response, string) {
 func TestSecurityHeadersAndRoutes(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t, "")
-	for _, path := range []string{"/", "/send", "/t/AAAAAAAAAAAAAAAAAAAAAA", "/api/config"} {
+	for _, path := range []string{"/", "/send", "/t/AAAAAAAAAAAAAAAAAAAAAA", "/api/config", "/api/stats"} {
 		res, body := get(t, ts.URL+path)
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("%s: status %d", path, res.StatusCode)
@@ -287,6 +288,7 @@ func TestConfigEndpoint(t *testing.T) {
 			Privacy bool `json:"privacy"`
 			Imprint bool `json:"imprint"`
 		} `json:"legal"`
+		Stats bool `json:"stats"`
 	}
 	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 		t.Fatal(err)
@@ -296,6 +298,9 @@ func TestConfigEndpoint(t *testing.T) {
 	}
 	if cfg.Legal.Privacy || cfg.Legal.Imprint {
 		t.Fatal("legal pages should be hidden when no files exist")
+	}
+	if cfg.Stats {
+		t.Fatal("stats should be disabled without P2PFT_STATS_FILE")
 	}
 }
 
@@ -367,7 +372,7 @@ func TestEmptyLegalFilesAreIgnored(t *testing.T) {
 func TestInvalidLegalDirFailsStartup(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{SessionSecret: bytes.Repeat([]byte{1}, 32), LegalDir: filepath.Join(t.TempDir(), "missing")}
-	hub := signaling.NewHub(cfg)
+	hub := signaling.NewHub(cfg, nil)
 	defer hub.Close()
 	if _, err := New(cfg, hub); err == nil {
 		t.Fatal("expected missing legal dir to fail")
@@ -403,6 +408,57 @@ func TestMethodsAndHealth(t *testing.T) {
 	}
 }
 
+func TestStatsEndpoint(t *testing.T) {
+	t.Parallel()
+	// Disabled by default: no counts are exposed.
+	ts := newTestServer(t, "")
+	_, body := get(t, ts.URL+"/api/stats")
+	if body != `{"enabled":false}` {
+		t.Fatalf("disabled stats body = %s", body)
+	}
+
+	cfg := config.Config{
+		SessionSecret:  bytes.Repeat([]byte{2}, 32),
+		PendingTTL:     2 * time.Minute,
+		SessionTTL:     12 * time.Hour,
+		MaxRooms:       10,
+		MaxConnections: 20,
+	}
+	store, err := stats.Open(filepath.Join(t.TempDir(), "stats"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub := signaling.NewHub(cfg, store)
+	srv, err := New(cfg, hub)
+	if err != nil {
+		hub.Close()
+		t.Fatal(err)
+	}
+	ts2 := httptest.NewServer(srv.Handler())
+	t.Cleanup(func() {
+		ts2.Close()
+		hub.Close()
+	})
+	_, body = get(t, ts2.URL+"/api/stats")
+	if body != `{"enabled":true,"completedTransfers":"0","activeSessions":"0"}` {
+		t.Fatalf("initial stats body = %s", body)
+	}
+	_, cfgBody := get(t, ts2.URL+"/api/config")
+	if !strings.Contains(cfgBody, `"stats":true`) {
+		t.Fatalf("config did not expose stats enablement: %s", cfgBody)
+	}
+	if err := store.Increment(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Increment(); err != nil {
+		t.Fatal(err)
+	}
+	_, body = get(t, ts2.URL+"/api/stats")
+	if body != `{"enabled":true,"completedTransfers":"2","activeSessions":"0"}` {
+		t.Fatalf("updated stats body = %s", body)
+	}
+}
+
 func TestTurnRESTCredentialsAreShortLived(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{
@@ -413,7 +469,7 @@ func TestTurnRESTCredentialsAreShortLived(t *testing.T) {
 		TurnSecret: "turn-shared-secret-value",
 		TurnTTL:    20 * time.Minute,
 	}
-	hub := signaling.NewHub(cfg)
+	hub := signaling.NewHub(cfg, nil)
 	srv, err := New(cfg, hub)
 	if err != nil {
 		t.Fatal(err)

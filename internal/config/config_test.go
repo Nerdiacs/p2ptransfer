@@ -10,6 +10,7 @@ var envKeys = []string{
 	"P2PFT_LISTEN", "P2PFT_PUBLIC_ORIGINS", "P2PFT_LEGAL_DIR", "P2PFT_ICE_SERVERS", "P2PFT_SESSION_SECRET",
 	"P2PFT_PENDING_TTL", "P2PFT_SESSION_TTL", "P2PFT_TRUST_PROXY", "P2PFT_TLS_CERT",
 	"P2PFT_TLS_KEY", "P2PFT_TURN_URLS", "P2PFT_TURN_SECRET", "P2PFT_TURN_TTL", "P2PFT_MAX_ROOMS", "P2PFT_MAX_CONNECTIONS",
+	"P2PFT_STATS_FILE",
 }
 
 func clearEnv(t *testing.T) {
@@ -31,8 +32,8 @@ func TestDefaults(t *testing.T) {
 	if len(cfg.SessionSecret) != 32 || cfg.SecretFromEnv {
 		t.Fatal("expected generated 32-byte secret not from env")
 	}
-	if cfg.ICEServers == nil || len(cfg.ICEServers) != 0 || len(cfg.PublicOrigins) != 0 {
-		t.Fatalf("expected empty slices, got ice=%v origins=%v", cfg.ICEServers, cfg.PublicOrigins)
+	if cfg.ICEServers == nil || len(cfg.ICEServers) != 0 || len(cfg.PublicOrigins) != 0 || cfg.StatsFile != "" {
+		t.Fatalf("expected empty slices and disabled stats, got ice=%v origins=%v stats=%q", cfg.ICEServers, cfg.PublicOrigins, cfg.StatsFile)
 	}
 	cfg2, _ := LoadFromEnv()
 	if string(cfg2.SessionSecret) == string(cfg.SessionSecret) {
@@ -49,6 +50,7 @@ func TestValidEnvironment(t *testing.T) {
 	t.Setenv("P2PFT_TRUST_PROXY", "true")
 	t.Setenv("P2PFT_MAX_ROOMS", "12")
 	t.Setenv("P2PFT_MAX_CONNECTIONS", "34")
+	t.Setenv("P2PFT_STATS_FILE", " /var/lib/p2pft/stats ")
 	t.Setenv("P2PFT_SESSION_SECRET", strings.Repeat("A", 43))
 	t.Setenv("P2PFT_TLS_CERT", "/cert.pem")
 	t.Setenv("P2PFT_TLS_KEY", "/key.pem")
@@ -65,6 +67,9 @@ func TestValidEnvironment(t *testing.T) {
 	}
 	if len(cfg.ICEServers) != 2 || cfg.PendingTTL != 30*time.Second || cfg.SessionTTL != time.Hour {
 		t.Fatalf("unexpected ice/ttl: %+v", cfg)
+	}
+	if cfg.StatsFile != "/var/lib/p2pft/stats" {
+		t.Fatalf("stats file not trimmed: %q", cfg.StatsFile)
 	}
 }
 

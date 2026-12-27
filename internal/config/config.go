@@ -36,6 +36,7 @@ type Config struct {
 	TurnTTL        time.Duration
 	MaxRooms       int
 	MaxConnections int
+	StatsFile      string
 	SecretFromEnv  bool
 }
 
@@ -54,6 +55,7 @@ func LoadFromEnv() (Config, error) {
 		SessionTTL:     12 * time.Hour,
 		TurnTTL:        1 * time.Hour,
 		LegalDir:       strings.TrimSpace(os.Getenv("P2PFT_LEGAL_DIR")),
+		StatsFile:      strings.TrimSpace(os.Getenv("P2PFT_STATS_FILE")),
 		TLSCert:        strings.TrimSpace(os.Getenv("P2PFT_TLS_CERT")),
 		TLSKey:         strings.TrimSpace(os.Getenv("P2PFT_TLS_KEY")),
 		MaxRooms:       5000,

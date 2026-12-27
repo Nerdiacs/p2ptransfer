@@ -26,7 +26,7 @@ RELEASE_WEB := $(RELEASE_DIR)/web
 DEV_BIN := $(DEV_DIR)/p2pft
 RELEASE_BIN := $(RELEASE_DIR)/p2pft
 
-FEATURE_DIRS := assets cmd/p2pft internal/config internal/signaling internal/webapp internal/devserver \
+FEATURE_DIRS := assets cmd/p2pft internal/config internal/signaling internal/stats internal/webapp internal/devserver \
 	internal/protocoltest web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
 	web/src/bg web/src/net web/src/workers web/src/pwa web/tests web/static tools/minify tools/dev tools/icons e2e docs
 

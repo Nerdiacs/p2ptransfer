@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/coder/websocket"
 
 	"p2pft/internal/config"
+	"p2pft/internal/stats"
 )
 
 func testConfig() config.Config {
@@ -27,12 +29,16 @@ func testConfig() config.Config {
 }
 
 func newTestServer(t *testing.T, mutate func(*config.Config)) (*Hub, *httptest.Server, string) {
+	return newTestServerWithStats(t, mutate, nil)
+}
+
+func newTestServerWithStats(t *testing.T, mutate func(*config.Config), store *stats.Store) (*Hub, *httptest.Server, string) {
 	t.Helper()
 	cfg := testConfig()
 	if mutate != nil {
 		mutate(&cfg)
 	}
-	hub := NewHub(cfg)
+	hub := NewHub(cfg, store)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", hub.HandleWS)
 	srv := httptest.NewServer(mux)
@@ -469,6 +475,145 @@ func TestSignalingSizeAndRoleEnforcement(t *testing.T) {
 	_ = other
 }
 
+func TestStatsTracksCompletedSessionsOnceAndLiveSessions(t *testing.T) {
+	t.Parallel()
+	store, err := stats.Open(filepath.Join(t.TempDir(), "stats"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, _, base := newTestServerWithStats(t, nil, store)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	guest, id := joinRequest(t, base, room, testPub(41), host)
+
+	// Pending slots are not live sessions.
+	if completed, active := hub.Stats(); completed != 0 || active != 0 {
+		t.Fatalf("pending stats = (%d, %d), want (0, 0)", completed, active)
+	}
+	acceptClientAndGuest(t, host, guest, id)
+	if completed, active := hub.Stats(); completed != 0 || active != 1 {
+		t.Fatalf("accepted stats = (%d, %d), want (0, 1)", completed, active)
+	}
+	writeJSON(t, host, map[string]any{"type": "complete", "client": id})
+	writeJSON(t, host, map[string]any{"type": "complete", "client": id})
+	// A signal round trip proves both duplicate reports were processed.
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": "after-complete"})
+	if got := expectType(t, guest, "signal"); got["data"] != "after-complete" {
+		t.Fatalf("unexpected signal: %v", got)
+	}
+	if completed, active := hub.Stats(); completed != 1 || active != 1 {
+		t.Fatalf("after duplicate complete stats = (%d, %d), want (1, 1)", completed, active)
+	}
+	if store.Value() != 1 {
+		t.Fatalf("persisted value = %d, want 1", store.Value())
+	}
+
+	// Offline accepted slots keep their session for resume but are not live.
+	if err := guest.Close(websocket.StatusNormalClosure, "reconnect"); err != nil {
+		t.Fatal(err)
+	}
+	expectType(t, host, "peer_offline")
+	if completed, active := hub.Stats(); completed != 1 || active != 0 {
+		t.Fatalf("offline stats = (%d, %d), want (1, 0)", completed, active)
+	}
+}
+
+func TestStatsResumeDoesNotRecountAndRemovalFreesActivity(t *testing.T) {
+	t.Parallel()
+	store, err := stats.Open(filepath.Join(t.TempDir(), "stats"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, _, base := newTestServerWithStats(t, nil, store)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	guest, id := joinRequest(t, base, room, testPub(42), host)
+	ticket := acceptClientAndGuest(t, host, guest, id)
+	writeJSON(t, host, map[string]any{"type": "complete", "client": id})
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": "synced"})
+	expectType(t, guest, "signal")
+	if completed, active := hub.Stats(); completed != 1 || active != 1 {
+		t.Fatalf("after complete stats = (%d, %d), want (1, 1)", completed, active)
+	}
+	if err := guest.Close(websocket.StatusNormalClosure, "reconnect"); err != nil {
+		t.Fatal(err)
+	}
+	expectType(t, host, "peer_offline")
+	guest2 := dial(t, base)
+	writeJSON(t, guest2, map[string]any{"type": "resume", "ticket": ticket})
+	expectType(t, guest2, "resumed")
+	expectType(t, host, "peer_online")
+	if completed, active := hub.Stats(); completed != 1 || active != 1 {
+		t.Fatalf("after resume stats = (%d, %d), want (1, 1)", completed, active)
+	}
+	writeJSON(t, host, map[string]any{"type": "complete", "client": id})
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": "after-resume"})
+	expectType(t, guest2, "signal")
+	if completed, active := hub.Stats(); completed != 1 || active != 1 {
+		t.Fatalf("duplicate after resume stats = (%d, %d), want (1, 1)", completed, active)
+	}
+	writeJSON(t, host, map[string]any{"type": "remove", "client": id})
+	expectClosed(t, guest2, "removed")
+	if completed, active := hub.Stats(); completed != 1 || active != 0 {
+		t.Fatalf("after removal stats = (%d, %d), want (1, 0)", completed, active)
+	}
+}
+
+func TestStatsRejectsPendingUnknownAndGuestReports(t *testing.T) {
+	t.Parallel()
+	store, err := stats.Open(filepath.Join(t.TempDir(), "stats"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub, _, base := newTestServerWithStats(t, nil, store)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	guest, id := joinRequest(t, base, room, testPub(43), host)
+
+	// Pending slots are not completed transfers and the invalid report closes the host room.
+	writeJSON(t, host, map[string]any{"type": "complete", "client": id})
+	expectClosed(t, host, "bad_message")
+	expectClosed(t, guest, "host_left")
+
+	host2 := dial(t, base)
+	room2 := createRoom(t, host2)
+	guest2, id2 := joinRequest(t, base, room2, testPub(44), host2)
+	acceptClientAndGuest(t, host2, guest2, id2)
+
+	// Only the host may report completion.
+	writeJSON(t, guest2, map[string]any{"type": "complete", "client": id2})
+	expectClosed(t, guest2, "bad_message")
+	expectType(t, host2, "peer_offline")
+	if completed, active := hub.Stats(); completed != 0 || active != 0 {
+		t.Fatalf("after guest report stats = (%d, %d), want (0, 0)", completed, active)
+	}
+
+	// Unknown client ids and extra fields are malformed.
+	for _, extra := range []map[string]any{
+		{"client": "AAAAAAAAAAAAAAAAAAAAAA"},
+		{"data": "extra"},
+		{"v": 2},
+	} {
+		host3 := dial(t, base)
+		room3 := createRoom(t, host3)
+		guest3, id3 := joinRequest(t, base, room3, testPub(45), host3)
+		acceptClientAndGuest(t, host3, guest3, id3)
+		msg := map[string]any{"type": "complete"}
+		for k, v := range extra {
+			msg[k] = v
+		}
+		if _, ok := extra["client"]; !ok {
+			msg["client"] = id3
+		}
+		writeJSON(t, host3, msg)
+		expectClosed(t, host3, "bad_message")
+		expectClosed(t, guest3, "host_left")
+	}
+	if completed, _ := hub.Stats(); completed != 0 {
+		t.Fatalf("invalid reports incremented count to %d", completed)
+	}
+}
+
 func TestTicketIssueVerifyAndTamper(t *testing.T) {
 	t.Parallel()
 	secret := bytes.Repeat([]byte{9}, 32)
@@ -526,7 +671,7 @@ func TestOriginChecks(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig()
 	cfg.PublicOrigins = []string{"https://send.example"}
-	hub := NewHub(cfg)
+	hub := NewHub(cfg, nil)
 	defer hub.Close()
 	for _, origin := range []string{"", "https://evil.example", "null", "https://send.example/path", "ftp://send.example"} {
 		req := httptest.NewRequest(http.MethodGet, "http://relay.example/ws", nil)
@@ -553,7 +698,7 @@ func TestOriginChecks(t *testing.T) {
 
 func TestDefaultOriginIsSameHost(t *testing.T) {
 	t.Parallel()
-	h := NewHub(testConfig())
+	h := NewHub(testConfig(), nil)
 	defer h.Close()
 	req := httptest.NewRequest(http.MethodGet, "http://relay.example/ws", nil)
 	req.Header.Set("Origin", "http://relay.example")

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -189,6 +190,7 @@ func (s *Server) apiConfigBytes() ([]byte, error) {
 		PendingTTL int64              `json:"pendingTtl"`
 		SessionTTL int64              `json:"sessionTtl"`
 		Legal      apiLegalFlags      `json:"legal"`
+		Stats      bool               `json:"stats"`
 	}{
 		ICEServers: ice,
 		MaxClients: config.MaxClientsPerRoom,
@@ -198,8 +200,29 @@ func (s *Server) apiConfigBytes() ([]byte, error) {
 			Privacy: len(s.legal["privacy"]) > 0,
 			Imprint: len(s.legal["imprint"]) > 0,
 		},
+		Stats: s.hub.StatsEnabled(),
 	}
 	return json.Marshal(api)
+}
+
+type apiStats struct {
+	Enabled            bool   `json:"enabled"`
+	CompletedTransfers string `json:"completedTransfers,omitempty"`
+	ActiveSessions     string `json:"activeSessions,omitempty"`
+}
+
+// apiStatsBytes exposes only aggregate counters. Numbers are decimal strings
+// so values above JavaScript's safe integer range survive JSON transport.
+func (s *Server) apiStatsBytes() ([]byte, error) {
+	if !s.hub.StatsEnabled() {
+		return json.Marshal(apiStats{Enabled: false})
+	}
+	completed, active := s.hub.Stats()
+	return json.Marshal(apiStats{
+		Enabled:            true,
+		CompletedTransfers: strconv.FormatUint(completed, 10),
+		ActiveSessions:     strconv.Itoa(active),
+	})
 }
 
 // Handler returns the fully wrapped HTTP handler.
@@ -239,6 +262,14 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	case r.URL.Path == "/api/config":
 		body, err := s.apiConfigBytes()
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_, _ = w.Write(body)
+	case r.URL.Path == "/api/stats":
+		body, err := s.apiStatsBytes()
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return

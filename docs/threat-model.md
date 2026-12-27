@@ -15,7 +15,7 @@ This document is normative for security reviews. `SECURITY.md` lists the concret
 |---|---|---|---|
 | Host browser | Trusted endpoint | Files, keys, guest IP (P2P), all local state | - |
 | Guest browser | Trusted endpoint | Received files after auth, keys, host IP (P2P) | - |
-| Go relay | **Untrusted for content** | IPs, room ID, guest public key, SDP/ICE, timing, sizes of control frames, ticket, connection presence | Host public key (URL fragment), shared secret, verification code, manifest, filenames, file bytes, hashes, decryption keys |
+| Go relay | **Untrusted for content** | IPs, room ID, guest public key, SDP/ICE, timing, sizes of control frames, ticket, connection presence; with stats enabled, one completion report per accepted session and aggregate live/completed counters | Host public key (URL fragment), shared secret, verification code, manifest, filenames, file bytes, hashes, decryption keys, file counts |
 | STUN server | Untrusted | Requester public IP/port and timing | File content/keys |
 | TURN server (optional) | Untrusted, sees traffic volume | IPs, timing, encrypted DTLS/app-layer frames (all data records are fixed size; padding/noise encrypted) | Plaintext, manifest, keys |
 | Network observer | Untrusted | Encrypted WebSocket and WebRTC traffic, traffic volumes/timing | Payload content; exact size is obscured within padding bounds |
@@ -33,6 +33,7 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 - All file bytes, manifests, names, roots, sizes, and transfer control travel only inside AES-256-GCM frames on the browser-to-browser DataChannel.
 - The relay route table has no upload/form/file endpoint. WebSocket signal data is capped at 64 KiB and only routed to the opposite role.
 - Host public key stays in the URL fragment. Verification code is derived locally and never sent.
+- The optional completion counter stores only one aggregate decimal uint64. The host reports `complete` for an accepted client only after `SecureSession` emits `complete` (all files verified and `file_done` acknowledged) and only when `/api/config` reports `stats:true`; there is no file count, name, size, hash, or per-file event in the report or the persisted file. With stats disabled no completion report is sent.
 - E2E test captures all relay WebSocket frames and asserts absence of filename, metadata secrets, verification code, and public key.
 
 ### T2. Malicious relay substitutes keys or injects data
@@ -87,6 +88,12 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 - Security headers include no-referrer, nosniff, frame denial, COOP/CORP, restrictive Permissions-Policy, no-store HTML/API, immutable hashed assets, HSTS only over TLS.
 - Web Crypto requires a secure context: HTTPS or localhost. Serving over plain HTTP on a LAN is unsupported for real use.
 
+### T10. Aggregate usage counters
+- The only persistent relay state is an opt-in single decimal integer in `P2PFT_STATS_FILE` with mode `0600`, written by atomic rename and fsynced. It contains no identifiers, timestamps, per-event records, or file facts. An unconfigured path (`P2PFT_STATS_FILE` empty) disables stats and hides the landing display.
+- The relay counts at most once per accepted client session: duplicate `complete` reports, retries and guest resumes do not increment again. Pending, rejected, removed, or offline slots are never counted as completed. The live count is derived under the hub mutex from accepted slots with both host and guest sockets attached and is never persisted.
+- Residual risks: a malicious or scripted host can inflate the public count by creating and completing sessions; the numbers are best-effort aggregate usage indicators, not unique people, proof of byte transfer, or billing data. Both counts are public, reveal coarse current load and completion timing, and may be scraped. Operators must protect/back up or intentionally reset the stats file; losing it resets the completed count to zero. The browser trusts its own `SecureSession` completion state before reporting, so a compromised web origin can lie, consistent with the server-serves-JavaScript caveat.
+- Counters are never logged. Display formatting uses `Intl.NumberFormat` for the active locale (English comma grouping, German dot grouping); values travel as decimal strings and are parsed with `BigInt` to avoid JavaScript precision loss above `2^53 - 1`.
+
 ## Non-goals / residual risks
 
 - **No network anonymity.** P2P reveals IPs to the peer, relay, STUN, and optional TURN. **Tor is not supported:** Tor Browser cannot tunnel WebRTC UDP through Tor; enabling WebRTC can leak the real IP. A future Tor-safe mode would need an E2E-encrypted relay over WebSocket through an onion service (not P2P), with relay-visible traffic analysis.
@@ -96,5 +103,5 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 - **No multi-file archive or folder support;** files are sequential top-level downloads. Multiple downloads may prompt the browser.
 - **Multiple clients share one link while the host is active.** Up to 20 clients can receive files concurrently; the host must approve each one and sees each client's IP through its P2P connection. Clients do not learn other clients' identities from the relay, but each client downloads a full independent encrypted copy. Closing the host page ends the link and all sessions.
 - **Compromised endpoints, browser 0-days, malicious extensions, and a malicious code publisher** are out of scope cryptographically.
-- **The relay can deny service, correlate connections, and observe signaling metadata.** It cannot read content if endpoints and served code are honest.
+- **The relay can deny service, correlate connections, and observe signaling metadata.** It cannot read content if endpoints and served code are honest. With stats enabled it also sees coarse aggregate completion timing and current live-session counts; the counts are not unique users and can be inflated.
 - **ICE/TURN availability:** without a configured STUN/TURN service, only LAN/localhost candidates may connect. Operators choosing third-party STUN/TURN reveal user IPs to those parties.

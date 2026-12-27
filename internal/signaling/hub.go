@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	"p2pft/internal/config"
+	"p2pft/internal/stats"
 )
 
 const (
@@ -48,15 +49,18 @@ type roomClient struct {
 }
 
 type session struct {
-	id   string
-	room *room
-	rc   *roomClient
+	id      string
+	room    *room
+	rc      *roomClient
+	counted bool
 }
 
-// Hub owns all in-memory rooms, sessions, and connections. No data is persisted.
+// Hub owns all in-memory rooms, sessions, and connections. Optional aggregate
+// completed-transfer counts are persisted by the injected stats store.
 type Hub struct {
 	cfg    config.Config
 	secret []byte
+	stats  *stats.Store
 
 	mu       sync.Mutex
 	rooms    map[string]*room
@@ -73,10 +77,11 @@ type Hub struct {
 }
 
 // NewHub creates a hub and starts its expiry/rate-limit cleanup loop.
-func NewHub(cfg config.Config) *Hub {
+func NewHub(cfg config.Config, store *stats.Store) *Hub {
 	h := &Hub{
 		cfg:           cfg,
 		secret:        cfg.SessionSecret,
+		stats:         store,
 		rooms:         make(map[string]*room),
 		sessions:      make(map[string]*session),
 		clients:       make(map[*client]struct{}),
@@ -302,7 +307,15 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 	}
 
 	h.mu.Lock()
-	defer h.mu.Unlock()
+	countCompletion := false
+	defer func() {
+		h.mu.Unlock()
+		// Persistence must not hold the hub mutex. Duplicate reports are filtered
+		// by the per-session counted flag while the lock is held.
+		if countCompletion && h.stats != nil {
+			_ = h.stats.Increment()
+		}
+	}()
 	now := h.now()
 
 	if c.role == "" {
@@ -416,6 +429,20 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			h.closeRoomLocked(r, "host_left")
 			h.finishLocked(c, "closed", "closed")
 			return false
+
+		case "complete":
+			if !validID(m.Client) || m.V != 0 || m.Room != "" || m.Pub != "" || m.Data != "" || m.Ticket != "" || m.Accept != nil {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			rc := r.clients[m.Client]
+			if rc == nil || !rc.accepted || rc.sess == nil {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			if !rc.sess.counted {
+				rc.sess.counted = true
+				countCompletion = true
+			}
+			return true
 
 		case "signal":
 			if !validID(m.Client) || m.Data == "" || len(m.Data) > maxSignalBytes {
@@ -583,6 +610,33 @@ func (h *Hub) finishLocked(c *client, typ, reason string) {
 	// still flushes the final JSON frame and completes the close handshake.
 	delete(h.clients, c)
 	c.sendAndClose(serverMsg{Type: typ, Reason: reason}, websocket.StatusNormalClosure, reason)
+}
+
+// StatsEnabled reports whether an aggregate stats store is configured.
+func (h *Hub) StatsEnabled() bool {
+	return h != nil && h.stats != nil
+}
+
+// Stats returns the persisted aggregate completed-transfer count and the
+// current number of live accepted sessions (host attached, accepted slot,
+// guest socket attached). Pending and offline slots are excluded.
+func (h *Hub) Stats() (completed uint64, active int) {
+	h.mu.Lock()
+	for _, r := range h.rooms {
+		if r.host == nil {
+			continue
+		}
+		for _, rc := range r.clients {
+			if rc.accepted && rc.sess != nil && rc.guest != nil {
+				active++
+			}
+		}
+	}
+	h.mu.Unlock()
+	if h.stats != nil {
+		completed = h.stats.Value()
+	}
+	return completed, active
 }
 
 func secondsUntil(t, now time.Time) int64 {

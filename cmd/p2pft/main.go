@@ -14,6 +14,7 @@ import (
 	"p2pft/internal/config"
 	"p2pft/internal/devserver"
 	"p2pft/internal/signaling"
+	"p2pft/internal/stats"
 	"p2pft/internal/webapp"
 )
 
@@ -33,7 +34,12 @@ func main() {
 	if !cfg.SecretFromEnv {
 		logger.Warn("P2PFT_SESSION_SECRET is not set; using an ephemeral secret (reconnect tickets expire on restart)")
 	}
-	hub := signaling.NewHub(cfg)
+	store, err := stats.Open(cfg.StatsFile)
+	if err != nil {
+		logger.Error("initialize stats file", "err", err)
+		os.Exit(1)
+	}
+	hub := signaling.NewHub(cfg, store)
 	app, err := webapp.New(cfg, hub)
 	if err != nil {
 		logger.Error("initialize web app", "err", err)
