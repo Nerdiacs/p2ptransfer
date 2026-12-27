@@ -4,7 +4,7 @@ import { legalPages } from './config.js';
 
 export function initChrome(config) {
   bindLanguageButtons(document);
-  const renderLegal = () => {
+  const renderFooter = () => {
     const lang = getLocale();
     const links = legalPages(config, lang);
     for (const container of document.querySelectorAll('[data-legal-links]')) {
@@ -20,10 +20,9 @@ export function initChrome(config) {
         container.append(a);
       });
     }
-    for (const note of document.querySelectorAll('[data-legal-note]')) note.hidden = links.length > 0;
   };
-  renderLegal();
-  onLocaleChange(renderLegal);
+  renderFooter();
+  onLocaleChange(renderFooter);
 }
 
 export function setWindowTitle(text) {

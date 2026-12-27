@@ -107,7 +107,6 @@ type legalFooter struct {
 	Note      string
 	Source    string
 	SourceURL string
-	LegalNote string
 	Links     []legalFooterLink
 }
 
@@ -122,19 +121,16 @@ var legalTitles = map[string]map[string]string{
 }
 
 var legalFooterCopy = map[string]struct {
-	Note      string
-	Source    string
-	LegalNote string
+	Note   string
+	Source string
 }{
 	"en": {
-		Note:      "Open protocol. No tracking. Browser-native cryptography.",
-		Source:    "Source Code",
-		LegalNote: "Legal information is provided by this deployment’s operator.",
+		Note:   "Open protocol. No tracking. Browser-native cryptography.",
+		Source: "Source Code",
 	},
 	"de": {
-		Note:      "Offenes Protokoll. Kein Tracking. Kryptografie direkt aus dem Browser.",
-		Source:    "Quellcode",
-		LegalNote: "Rechtliche Angaben stellt der Betreiber dieser Installation bereit.",
+		Note:   "Offenes Protokoll. Kein Tracking. Kryptografie direkt aus dem Browser.",
+		Source: "Quellcode",
 	},
 }
 
@@ -463,7 +459,6 @@ func (s *Server) serveLegal(w http.ResponseWriter, r *http.Request, page string)
 			Note:      footerCopy.Note,
 			Source:    footerCopy.Source,
 			SourceURL: sourceCodeURL,
-			LegalNote: footerCopy.LegalNote,
 			Links:     links,
 		},
 	}
@@ -500,13 +495,7 @@ var legalTemplate = template.Must(template.New("legal-page").Parse(`<!doctype ht
 <span class="footer-note">{{.Footer.Note}}</span>
 <span class="footer-source-wrap"><a class="footer-link footer-source" href="{{.Footer.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.Footer.Source}}</a>.</span>
 </div>
-<div class="footer-legal">
-{{- if .Footer.Links}}
 <span class="footer-links">{{range $i, $link := .Footer.Links}}{{if $i}}<span class="footer-sep">·</span>{{end}}<a class="footer-link" href="{{$link.Href}}">{{$link.Label}}</a>{{end}}</span>
-{{- else}}
-<span class="footer-legal-note">{{.Footer.LegalNote}}</span>
-{{- end}}
-</div>
 </footer>
 </body>
 </html>

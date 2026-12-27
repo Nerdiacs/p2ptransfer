@@ -1,4 +1,4 @@
-import { initI18n, onLocaleChange, t, getLocale } from './i18n/index.js';
+import { initI18n, onLocaleChange, getLocale } from './i18n/index.js';
 import { loadConfig, loadStats } from './app/config.js';
 import { initChrome } from './app/chrome.js';
 import { formatCount } from './app/format.js';
@@ -14,7 +14,6 @@ async function boot() {
   const completedNode = document.querySelector('[data-stat-completed]');
   const activeNode = document.querySelector('[data-stat-active]');
   const liveCell = document.querySelector('[data-live-cell]');
-  const liveHelpNode = document.querySelector('[data-stat-live-help]');
   let stats = null;
   let statsTimer = null;
   let statsLoading = false;
@@ -45,24 +44,23 @@ async function boot() {
     setStatValue(completedNode, completed);
     setStatValue(activeNode, active);
     liveCell?.classList.toggle('is-zero', activeZero);
-    if (liveHelpNode) liveHelpNode.textContent = t(activeZero ? 'landing.liveZero' : 'landing.liveHelp');
     statsPanel.hidden = false;
+  };
+
+  const applyStats = (next) => {
+    if (disposed) return;
+    stats = next;
+    renderStats();
+    if (!stats) stopStatsTimer();
   };
 
   const refreshStats = async () => {
     if (statsLoading || disposed) return;
     statsLoading = true;
     try {
-      const next = await loadStats();
-      if (disposed) return;
-      stats = next;
-      renderStats();
-      if (!stats) stopStatsTimer();
+      applyStats(await loadStats());
     } catch {
-      if (disposed) return;
-      stats = null;
-      renderStats();
-      stopStatsTimer();
+      applyStats(null);
     } finally {
       statsLoading = false;
     }
@@ -100,7 +98,6 @@ async function boot() {
   if (disposed) return;
   let config = { legal: { privacy: false, imprint: false } };
   if (configResult.status === 'fulfilled') config = configResult.value;
-  renderStats();
   startStatsTimer();
   bg = new FieldBackground(document.getElementById('bg'));
   // Static idle composition: no animation timer runs on the landing page.

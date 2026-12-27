@@ -211,9 +211,12 @@ func TestHTMLUsesHashedAssetsAndNoInlineScripts(t *testing.T) {
 		}
 		noteAt := strings.Index(body, `class="footer-note"`)
 		sourceAt := strings.Index(body, `class="footer-source-wrap"`)
-		legalAt := strings.Index(body, `class="footer-legal"`)
+		legalAt := strings.Index(body, `class="footer-links"`)
 		if noteAt < 0 || sourceAt <= noteAt || legalAt <= sourceAt {
 			t.Errorf("%s footer order changed: note=%d source=%d legal=%d", path, noteAt, sourceAt, legalAt)
+		}
+		if strings.Contains(body, "Legal information is provided") {
+			t.Errorf("%s contains removed footer legal fallback", path)
 		}
 		if !strings.Contains(body, `data-i18n="footer.note"`) || !strings.Contains(body, `Open protocol. No tracking. Browser-native cryptography.`) {
 			t.Errorf("%s missing shared footer tagline", path)
