@@ -30,18 +30,15 @@ FEATURE_DIRS := .github assets cmd/p2ptransfer docker internal/approute internal
 	internal/protocoltest internal/stun web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
 	web/src/bg web/src/net web/src/workers web/src/pwa web/src/preview web/src/staging web/tests web/static tools/minify tools/dev tools/icons tools/release e2e docs
 
-.DEFAULT_GOAL := all
-.PHONY: all help build release dev assets assets-dev assets-release icons run test test-all test-go test-go-devserver \
+.DEFAULT_GOAL := help
+.PHONY: help build release dev assets assets-dev assets-release icons run test test-all test-go test-go-devserver \
 	test-node test-minify test-icons test-dev-tools test-release-tool e2e check check-docs clean check-docker
 
-all: help build
-
-help: ## Show this help and build the Docker image when invoked without a target
+help: ## Show this help
 	@printf 'P2PTransfer - local commands (no Go, Node or browser needed on this machine)\n\n'
 	@printf 'Usage: make [target]\n\n'
 	@printf 'Targets:\n'
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
-	@printf '\nRunning "make" with no target prints this help, then builds dist/release and $(IMAGE) with Docker.\n'
 
 check-docker:
 	@$(DOCKER_CHECK)

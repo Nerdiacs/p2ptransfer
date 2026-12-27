@@ -18,7 +18,7 @@ Read [docs/threat-model.md](docs/threat-model.md) for honest limits: no accounts
 Requires **GNU Make and Docker** (no local Go/Node/browser needed).
 
 ```sh
-make            # help + Docker production build (dist/release and image)
+make            # print this help
 make release    # minified web assets + static binary into dist/release
 make dev        # readable dev assets + static binary into dist/dev
 make icons      # regenerate favicon/app icons from assets/logo_fullsize.png
