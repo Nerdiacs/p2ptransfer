@@ -106,6 +106,8 @@ test('brand chrome uses the generated logo artwork instead of the CSS mark', asy
   await expect(appLogo).toHaveAttribute('src', logoSrc);
   await expect.poll(() => appLogo.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
 
+  await page.getByRole('button', { name: 'I understand - choose files' }).click();
+  await expect(page.locator('.key-setup-panel')).toBeVisible();
   await page.locator('.titlebar-close').click();
   await expect(page.locator('.xp-dialog .brand-logo')).toHaveAttribute('src', logoSrc);
   await expect(page.locator('.xp-dialog .brand-mark')).toHaveCount(0);
@@ -337,9 +339,8 @@ test('file drops on the disclaimer are blocked until acknowledged', async ({ pag
 
 test('added files require share acceptance, support accept all/deny, and accept drops anywhere', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
-  const png = buildPng();
-  const firstPath = writeFixture(dir, 'first.png', png);
-  const secondPath = writeFixture(dir, 'second.png', png);
+  const firstPath = writeFixture(dir, 'first.png', buildPng({ author: 'Alice One' }));
+  const secondPath = writeFixture(dir, 'second.png', buildPng({ author: 'Alice Two' }));
   const host = await openHost(browser, relay.baseURL);
   await expect(host.page.getByRole('heading', { name: 'Clients' })).toBeVisible();
   await expect(host.page.locator('.count-badge')).toHaveText('0 / 20');
@@ -372,11 +373,12 @@ test('added files require share acceptance, support accept all/deny, and accept 
   expect(await waitForLink(host.page)).toBe(link);
 
   // Drop a file outside the dropzone; it still has to be accepted before joining the manifest.
+  const droppedPng = buildPng({ author: 'Alice Dropped' });
   await host.page.evaluate((bytes) => {
     const dt = new DataTransfer();
     dt.items.add(new File([new Uint8Array(bytes)], 'dropped.png', { type: 'image/png' }));
     document.querySelector('main').dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
-  }, Array.from(png));
+  }, Array.from(droppedPng));
   const dropped = host.page.locator('li.file-row', { hasText: 'dropped.png' });
   await expect(dropped).toBeVisible();
   await expect(dropped).toHaveClass(/is-pending/);
@@ -1107,9 +1109,8 @@ test('window close shows an XP confirmation dialog only on active pages; acknowl
 
 test('desktop host keeps slots stable and paginates files using available height', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
-  const png = buildPng();
   const paths = [];
-  for (let i = 1; i <= 12; i++) paths.push(writeFixture(dir, `page-${i}.png`, png));
+  for (let i = 1; i <= 12; i++) paths.push(writeFixture(dir, `page-${i}.png`, buildPng({ author: `Alice ${i}` })));
   const host = await openHost(browser, relay.baseURL);
   await host.page.setViewportSize({ width: 1440, height: 900 });
   await host.page.waitForTimeout(120);
@@ -1148,8 +1149,8 @@ test('desktop host keeps slots stable and paginates files using available height
 
 test('manifest edits replace a pending guest manifest before consent', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
-  const firstPath = writeFixture(dir, 'pending-first.png', buildPng());
-  const secondPath = writeFixture(dir, 'pending-second.png', buildPng());
+  const firstPath = writeFixture(dir, 'pending-first.png', buildPng({ author: 'Alice First' }));
+  const secondPath = writeFixture(dir, 'pending-second.png', buildPng({ author: 'Alice Second' }));
   const host = await openHost(browser, relay.baseURL);
   const guest = await openGuest(browser, relay.baseURL);
   await host.page.locator('input[type=file]').setInputFiles(firstPath);

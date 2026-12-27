@@ -144,11 +144,11 @@ export function pngChunk(type, data) {
   const tb = ascii(type);
   return cat(u32(d.length), tb, d, u32(crc32(Uint8Array.from([...tb, ...d]))));
 }
-export function buildPng({ tiff = sampleExif(true), extra = true, criticalUnknown = false } = {}) {
+export function buildPng({ tiff = sampleExif(true), extra = true, criticalUnknown = false, author = 'Alice Example' } = {}) {
   const ihdr = [0, 0, 0, 4, 0, 0, 0, 4, 8, 6, 0, 0, 0];
   const parts = [[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], pngChunk('IHDR', ihdr)];
   if (extra) {
-    parts.push(pngChunk('tEXt', [...ascii('Author\0Alice Example')]));
+    parts.push(pngChunk('tEXt', [...ascii(`Author\0${author}`)]));
     parts.push(pngChunk('tEXt', [...ascii('Software\0Editor 9')]));
     parts.push(pngChunk('zTXt', [...ascii('Comment\0'), 0, 0, 1, 2, 3]));
     parts.push(pngChunk('tEXt', [...ascii('Location\0Berlin')]));
