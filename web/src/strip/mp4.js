@@ -5,7 +5,7 @@
 import { addEntry, newReport } from './report.js';
 import { reportTag } from './tags.js';
 import {
-  concatBytes, fail, fourcc, slice, startsWithAscii, u32be, u64be, writeU32be, writeU64be,
+  concatBytes, fail, fourcc, slice, u32be, u64be, writeU32be, writeU64be,
 } from './util.js';
 
 function malformed(code = 'mp4_malformed') { fail(code); }

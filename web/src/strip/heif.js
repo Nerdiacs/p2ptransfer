@@ -167,18 +167,6 @@ function readVar(bytes, pos, size, code) {
   return { value: v, pos: pos + size };
 }
 
-function writeVar(bytes, pos, size, value, code) {
-  if (size === 0) { if (value !== 0) malformed(code); return pos; }
-  if (size > 8 || value < 0 || !Number.isSafeInteger(value)) malformed(code);
-  let x = value;
-  for (let i = size - 1; i >= 0; i--) {
-    if (x > 255) { /* handled by loop */ }
-    bytes[pos + i] = x & 0xff;
-    x = Math.floor(x / 256);
-  }
-  if (x !== 0) malformed(code);
-  return pos + size;
-}
 
 function parseIloc(bytes, box) {
   const data = bytes.subarray(box.dataStart, box.end);

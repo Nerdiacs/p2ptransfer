@@ -3,7 +3,7 @@ Synchronous, DOM-free metadata parsers/sanitizers used by the analysis worker an
 - `report.js`: `CATEGORIES`, `newReport`, `addEntry` (aggregates by id+category+removed), `addNote`, `mergeReport`. Entry IDs map to `meta.*` i18n keys; note codes map to `app.note.*`.
 - `util.js`: bounds-checked endian/varint/string/slice/concat helpers; throw stable lowercase error codes.
 - `tags.js`: shared tag-key classification/reporting for audio/video/comment metadata.
-- `index.js`: content-based `detectFormat` (magic bytes/brands/subtypes), extension table (`extensionMatches`), `SUPPORTED_FORMATS`, `MAX_INSPECT_BYTES=256 MiB`, `processFormat(bytes, format, stripBool)` dispatching all sanitizers. Extension never chooses a sanitizer.
+- `index.js`: content-based `detectFormat` (magic bytes/brands/subtypes), extension table (`extensionMatches`), `MAX_INSPECT_BYTES=256 MiB`, `processFormat(bytes, format, stripBool)` dispatching all sanitizers through the processor map. Extension never chooses a sanitizer.
 - `exif.js`: strict TIFF/EXIF parser + allowlist rewriter used by JPEG/PNG/WebP. Boolean `strip`: false returns original bytes after analysis; true rebuilds IFD0/Exif with technical tags only (GPS/GPS IFD, sensitive fields, MakerNote/thumbnail/unknown/IPTC/XMP dropped). Malformed throws `exif_malformed`.
 - `jpeg.js`: marker/scan parser preserving structural/JFIF/ICC/Adobe segments; drops COM/XMP/IPTC/unknown APPn/JFXX when stripping; EXIF via `processTiff`; malformed `jpeg_malformed`.
 - `png.js`: validates signature/chunk bounds/CRCs/IHDR/IDAT/IEND; keeps critical+display chunks; drops text/eXIf/time/signature/unknown ancillary; unknown critical fails closed `png_unknown_critical`.

@@ -2,7 +2,7 @@
 // copied verbatim; text, comment, ID3 and XMP metadata chunks are dropped.
 import { addEntry, newReport } from './report.js';
 import { reportTag } from './tags.js';
-import { concatBytes, fail, fourcc, u16be, u32be, writeU32be } from './util.js';
+import { concatBytes, fail, fourcc, u32be, writeU32be } from './util.js';
 
 const SAFE_IDS = new Set(['COMM', 'SSND', 'FVER', 'MARK', 'INST']);
 
@@ -32,14 +32,6 @@ function parseChunks(bytes) {
   return { form, chunks };
 }
 
-function makeChunk(id, data) {
-  const pad = data.length & 1;
-  const out = new Uint8Array(8 + data.length + pad);
-  for (let i = 0; i < 4; i++) out[i] = id.charCodeAt(i) & 0xff;
-  writeU32be(out, 4, data.length);
-  out.set(data, 8);
-  return out;
-}
 
 /**
  * @param {Uint8Array} bytes

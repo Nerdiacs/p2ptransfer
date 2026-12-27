@@ -17,10 +17,6 @@ import { processAvi } from './avi.js';
 
 export const MAX_INSPECT_BYTES = 256 * 1024 * 1024;
 
-export const SUPPORTED_FORMATS = Object.freeze([
-  'jpeg', 'png', 'webp', 'gif', 'tiff', 'heif', 'mp3', 'wav', 'aiff', 'flac', 'ogg', 'mp4', 'matroska', 'avi',
-]);
-
 function ascii4(b, o) {
   if (o + 4 > b.length) return '';
   return String.fromCharCode(b[o], b[o + 1], b[o + 2], b[o + 3]);
@@ -109,27 +105,16 @@ export function extensionMatches(format, filename) {
   return Boolean(set && set.has(ext));
 }
 
-export function isSupportedFormat(format) {
-  return SUPPORTED_FORMATS.includes(format);
-}
+const PROCESSORS = new Map([
+  ['jpeg', processJpeg], ['png', processPng], ['webp', processWebp], ['gif', processGif],
+  ['tiff', processTiffFile], ['heif', processHeif], ['mp3', processMp3], ['wav', processWav],
+  ['aiff', processAiff], ['flac', processFlac], ['ogg', processOgg], ['mp4', processMp4],
+  ['matroska', processMkv], ['avi', processAvi],
+]);
 
 /** @param {Uint8Array} bytes @param {string} format @param {boolean} strip */
 export function processFormat(bytes, format, strip) {
-  switch (format) {
-    case 'jpeg': return processJpeg(bytes, strip);
-    case 'png': return processPng(bytes, strip);
-    case 'webp': return processWebp(bytes, strip);
-    case 'gif': return processGif(bytes, strip);
-    case 'tiff': return processTiffFile(bytes, strip);
-    case 'heif': return processHeif(bytes, strip);
-    case 'mp3': return processMp3(bytes, strip);
-    case 'wav': return processWav(bytes, strip);
-    case 'aiff': return processAiff(bytes, strip);
-    case 'flac': return processFlac(bytes, strip);
-    case 'ogg': return processOgg(bytes, strip);
-    case 'mp4': return processMp4(bytes, strip);
-    case 'matroska': return processMkv(bytes, strip);
-    case 'avi': return processAvi(bytes, strip);
-    default: throw new Error('unknown_format');
-  }
+  const processor = PROCESSORS.get(format);
+  if (!processor) throw new Error('unknown_format');
+  return processor(bytes, strip);
 }

@@ -4,7 +4,7 @@
 import { addEntry, newReport } from './report.js';
 import { reportTag } from './tags.js';
 import {
-  concatBytes, fail, fourcc, startsWithAscii, u32le, u64le, writeU32le, writeU64le,
+  fail, fourcc, startsWithAscii, u32le, u64le, writeU32le, writeU64le,
 } from './util.js';
 
 const SAFE_IDS = new Set(['fmt ', 'data', 'fact', 'JUNK', 'PEAK', 'cue ', 'smpl']);

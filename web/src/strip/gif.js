@@ -2,7 +2,7 @@
 // and graphic control extensions are copied byte-for-byte. Comment, XMP,
 // plain-text and unknown extension blocks are dropped when stripping.
 import { addEntry, newReport } from './report.js';
-import { concatBytes, fail, slice, startsWithAscii, u16le } from './util.js';
+import { concatBytes, fail, startsWithAscii } from './util.js';
 
 const SIG87 = 'GIF87a';
 const SIG89 = 'GIF89a';

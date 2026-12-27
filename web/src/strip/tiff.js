@@ -4,7 +4,7 @@
 import { addEntry, newReport } from './report.js';
 import { classifyExifTag } from './exif.js';
 import {
-  align, concatBytes, fail, slice, u16be, u32be, u32le, writeU16be, writeU32be, writeU32le,
+  align, fail, writeU16be, writeU16le, writeU32be, writeU32le,
 } from './util.js';
 
 function malformed(code = 'tiff_malformed') { fail(code); }
@@ -269,7 +269,6 @@ export function processTiffFile(bytes, strip) {
     cursor += seg.end - seg.start;
   }
   const output = new Uint8Array(cursor);
-  const writeU16le = (buf, pos, v) => { buf[pos] = v & 0xff; buf[pos + 1] = (v >>> 8) & 0xff; };
   const writeU16 = (buf, pos, v) => le ? writeU16le(buf, pos, v) : writeU16be(buf, pos, v);
   const writeU32 = (buf, pos, v) => le ? writeU32le(buf, pos, v) : writeU32be(buf, pos, v);
   // Header.

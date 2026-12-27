@@ -1,5 +1,4 @@
 export default {
-  'meta.htmlLang': 'en',
   'brand.name': 'P2PTransfer',
   'brand.home': 'P2PTransfer home',
   'nav.language': 'Language',
@@ -204,12 +203,6 @@ export default {
   'app.fileTransferring': 'Transferring',
   'app.fileProgressLabel': 'Progress for {file}',
 
-  'app.meta.location': 'Location',
-  'app.meta.device': 'Device',
-  'app.meta.dates': 'Dates',
-  'app.meta.author': 'Author',
-  'app.meta.software': 'Software',
-  'app.meta.embedded': 'Embedded',
 
   'meta.exif.gps': 'GPS location',
   'meta.exif.make': 'Camera / phone make',

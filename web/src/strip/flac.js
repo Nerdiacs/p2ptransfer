@@ -2,7 +2,7 @@
 // comments, pictures, application data, cue sheets and padding are removed.
 import { addEntry, newReport } from './report.js';
 import { reportTag } from './tags.js';
-import { concatBytes, fail, slice, u32le, u32be, writeU32be, decodeUtf8 } from './util.js';
+import { concatBytes, fail, slice, u32le, u32be, decodeUtf8 } from './util.js';
 
 function malformed(code = 'flac_malformed') { fail(code); }
 

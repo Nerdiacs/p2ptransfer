@@ -86,10 +86,6 @@ function parseSegments(bytes) {
   return parts;
 }
 
-function appendReport(dst, src) {
-  mergeReport(dst, src);
-}
-
 /**
  * @param {Uint8Array} bytes
  * @param {boolean} strip true = strip all descriptive metadata, false = keep original
@@ -132,7 +128,7 @@ export function processJpeg(bytes, strip) {
       if (startsWith(payload, EXIF_PREFIX)) {
         const tiffBytes = payload.subarray(EXIF_PREFIX.length);
         const result = processTiff(tiffBytes, stripping);
-        appendReport(report, result.report);
+        mergeReport(report, result.report);
         if (!stripping) {
           out.push(part.raw);
         } else {

@@ -3,7 +3,7 @@
 // copied byte-for-byte and RIFF/LIST sizes are rebuilt.
 import { addEntry, newReport } from './report.js';
 import { reportTag } from './tags.js';
-import { concatBytes, fail, fourcc, u32le, writeU32le, decodeUtf8 } from './util.js';
+import { concatBytes, fail, fourcc, u32le, writeU32le } from './util.js';
 
 function malformed(code = 'avi_malformed') { fail(code); }
 

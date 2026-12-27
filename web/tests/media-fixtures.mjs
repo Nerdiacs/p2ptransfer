@@ -325,13 +325,9 @@ export function buildOggVorbis() {
 export function buildOggOpus() {
   const serial = 0x22345678;
   const p0 = cat(ascii('OpusHead'), zeros(11));
-  const p1 = cat(ascii('OpusTags'), u32(8, true), ascii('Editor 9'), u32(2, true),
-    u32(17, true), ascii('ARTIST=Alice Ex'), u32(19, true), ascii('COMMENT=private og'));
-  // Correct comment framing: lengths are exact.
   const comment = (c) => cat(u32(c.length, true), ascii(c));
-  const c1 = comment('ARTIST=Alice Ex'), c2 = comment('COMMENT=private og');
-  const tags = cat(ascii('OpusTags'), u32(8, true), ascii('Editor 9'), u32(2, true), c1, c2);
-  void p1;
+  const tags = cat(ascii('OpusTags'), u32(8, true), ascii('Editor 9'), u32(2, true),
+    comment('ARTIST=Alice Ex'), comment('COMMENT=private og'));
   const audio = [7, 8, 9];
   return cat(
     oggPage(serial, 0, 0x02, 0, [p0]),
