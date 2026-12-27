@@ -81,8 +81,9 @@ button { color: inherit; }
 
 /* ---------------------------------------------------------- XP surfaces */
 .xp-panel {
+  --panel-pad: clamp(12px, 1.5vw, 18px);
   border-radius: var(--radius);
-  padding: clamp(12px, 1.5vw, 18px);
+  padding: var(--panel-pad);
   background: var(--surface-2);
 }
 .xp-window {
@@ -351,13 +352,14 @@ button { color: inherit; }
 .action-preparing { color: var(--muted); }
 .files-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .client-panel { display: flex; flex-direction: column; min-height: 0; height: 100%; overflow: hidden; }
+.files-panel, .client-panel { padding-bottom: 0; }
 .files-head, .client-head { flex: 0 0 auto; align-items: center; margin-bottom: 4px; min-height: 38px; }
 .files-head-copy { flex: 1 1 auto; min-width: 0; }
 .files-head .section-label { margin: 0 0 2px; }
 .panel-sub { margin: 0; color: var(--faint); font-size: 0.84rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .client-head h2 { margin: 0; }
 .paged-viewport { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding-right: 2px; }
-.pager { flex: 0 0 auto; min-height: 32px; margin-top: 4px; padding-top: 4px; border-top: 1px solid #303b2b; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.pager { flex: 0 0 auto; min-height: 32px; margin-top: 4px; padding: 4px 0; border-top: 1px solid #303b2b; display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
 .pager-label { color: var(--muted); font-size: 0.82rem; white-space: nowrap; }
 .pager .pager-btn { min-height: 28px; padding: 0.18rem 0.55rem; font-size: 0.82rem; }
 
@@ -631,7 +633,7 @@ button { color: inherit; }
   .action-slot { flex: none; height: auto; }
   .action-slot .dropzone { min-height: 68px; height: auto; }
   .action-bar { min-height: 60px; overflow: visible; }
-  .files-panel, .client-panel { height: auto; overflow: visible; }
+  .files-panel, .client-panel { height: auto; overflow: visible; padding-bottom: var(--panel-pad); }
   .client-panel { margin-top: 12px; }
   .paged-viewport { overflow: visible; padding-right: 0; }
   .pager { display: none; }
