@@ -598,6 +598,40 @@ test('a closed pending request cannot become a host client after derivation star
   assert.equal(host.pendingTokens.size, 0);
 });
 
+test('host file removal updates the manifest without disposing the accepted session', () => {
+  const host = Object.create(HostController.prototype);
+  host.destroyed = false;
+  host.files = [];
+  host.manifestRev = 1;
+  host.sharedManifest = {
+    t: 'manifest', rev: 1, files: [{ id: 1, name: 'last.bin', size: 4, root: 'root' }],
+  };
+  const updates = [];
+  let disposed = 0;
+  const session = {
+    manifestAccepted: true, completed: false,
+    updateFiles(manifest, items) { updates.push({ manifest, items }); return true; },
+    dispose() { disposed += 1; },
+  };
+  const client = {
+    accepted: true, status: 'transfer', transportOnline: true, session,
+    fileStates: new Map([[1, { status: 'queued', bytes: 0 }]]),
+    progress: { fileId: 0, size: 0, bytes: 0, totalBytes: 0, totalSize: 0 },
+  };
+  host.clients = new Map([['client', client]]);
+  host.clientFileTotals = () => ({ sent: 0, total: 0, done: 0, totalFiles: 0 });
+  host.previewItems = () => [];
+  host.player = { refresh: () => {} };
+
+  host.syncSharedManifest();
+  assert.equal(updates.length, 1);
+  assert.equal(updates[0].manifest.rev, 2);
+  assert.deepEqual(updates[0].manifest.files, []);
+  assert.equal(client.session, session);
+  assert.equal(client.status, 'connecting');
+  assert.equal(disposed, 0);
+});
+
 test('guest relay loss preserves a live direct transport until that transport closes', () => {
   const guest = Object.create(GuestController.prototype);
   guest.destroyed = false;
@@ -629,4 +663,55 @@ test('guest relay loss preserves a live direct transport until that transport cl
   assert.equal(finished.length, 1);
   assert.equal(finished[0].bodyKey, 'app.hostEnded');
   assert.equal(disposed, 0);
+});
+
+test('guest manifest removal stays connected and terminal events cannot overwrite an ending', () => {
+  const guest = Object.create(GuestController.prototype);
+  guest.destroyed = false;
+  guest.terminal = null;
+  guest.hostGone = false;
+  guest.phase = 'transfer';
+  guest.transportOnline = true;
+  guest.peerOnline = true;
+  guest.wsOnline = true;
+  guest.manifest = {
+    t: 'manifest', rev: 1,
+    files: [{ id: 1, name: 'a.bin', size: 8, root: 'root' }],
+  };
+  guest.fileStates = new Map([[1, { status: 'receiving', bytes: 4, blob: null }]]);
+  guest.downloadedFiles = new Set();
+  guest.retainedFiles = new Map();
+  guest.downloadPreparations = new Set();
+  const released = [];
+  const retained = [];
+  guest.session = {
+    releaseRemovedFile(id) { released.push(id); },
+    retainRemovedFile(id) { retained.push(id); },
+  };
+  const forgotten = [];
+  guest.saver = { isSaving: () => false, forget(id) { forgotten.push(id); } };
+  guest.player = { refresh: () => {} };
+  guest.render = () => {};
+  guest.updateBg = () => {};
+  guest.updateProgressUI = () => {};
+  const finished = [];
+  guest.finishTerminal = (detail) => { finished.push(detail); guest.terminal = detail; };
+
+  guest.onSessionEvent('manifest-update', {
+    manifest: { t: 'manifest', rev: 2, files: [] }, added: [], removed: [1],
+  });
+  assert.equal(finished.length, 0);
+  assert.equal(guest.phase, 'transfer');
+  assert.equal(guest.transportOnline, true);
+  assert.equal(guest.session !== null, true);
+  assert.deepEqual(released, [1]);
+  assert.deepEqual(retained, []);
+  assert.deepEqual(forgotten, [1]);
+
+  guest.hostGone = true;
+  guest.terminal = { titleKey: 'app.fatalTitle', bodyKey: 'app.fatalReason', vars: {}, isError: true };
+  guest.phase = 'ended';
+  guest.onSessionEvent('transport', { state: 'offline' });
+  assert.equal(finished.length, 0);
+  assert.equal(guest.terminal.titleKey, 'app.fatalTitle');
 });

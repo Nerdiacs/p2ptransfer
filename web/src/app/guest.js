@@ -627,7 +627,8 @@ export class GuestController {
   // ------------------------------------------------------------ session events
 
   onSessionEvent(type, detail = {}) {
-    if (this.destroyed) return;
+    if (this.destroyed || this.terminal || this.phase === 'ended'
+      || this.phase === 'closed' || this.phase === 'storage') return;
     switch (type) {
       case 'transport':
         this.transportOnline = detail.state === 'online';
