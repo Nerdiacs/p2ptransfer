@@ -273,7 +273,7 @@ export class SecureSession {
 
   _completeSyncedIfDone() {
     if (!this.manifestAccepted || this.guestRev !== this.manifest.rev) return false;
-    if (!this._allListedFilesVerified()) {
+    if (!this._allFilesVerified()) {
       this.completed = false;
       return false;
     }
@@ -282,12 +282,23 @@ export class SecureSession {
     this.pendingResume = false;
     this.resumeSent = false;
     this._emitHostProgress(null, null);
-    this._maybeMarkComplete();
-    return this.completed;
+    return this._maybeMarkComplete();
   }
 
-  _allListedFilesVerified() {
+  _allFilesVerified() {
     return this.manifest.files.every((f) => this.guestFiles.get(f.id)?.verified === true);
+  }
+
+  _markComplete(ready) {
+    if (!ready) {
+      this.completed = false;
+      return false;
+    }
+    if (!this.completed) {
+      this.completed = true;
+      this.emit('complete', {});
+    }
+    return true;
   }
 
   _noteVerifiedStates(states) {
@@ -300,16 +311,8 @@ export class SecureSession {
   }
 
   _maybeMarkComplete() {
-    if (!this.manifestAccepted || this.guestRev !== this.manifest.rev) return false;
-    if (!this.everVerifiedFile || !this._allListedFilesVerified()) {
-      this.completed = false;
-      return false;
-    }
-    if (!this.completed) {
-      this.completed = true;
-      this.emit('complete', {});
-    }
-    return true;
+    const synced = this.manifestAccepted && this.guestRev === this.manifest.rev;
+    return this._markComplete(synced && this.everVerifiedFile && this._allFilesVerified());
   }
 
   emit(type, detail = {}) {
@@ -1456,12 +1459,7 @@ export class SecureSession {
     if (this.ended || t.closed || t !== this.t) return;
     await this._queueControl(t, { t: 'manifest_update_ok', rev: next.rev, files: stateList });
     if (this.ended) return;
-    if (!this._allGuestFilesVerified() || !this.everVerifiedFile) {
-      this.completed = false;
-    } else if (!this.completed) {
-      this.completed = true;
-      this.emit('complete', {});
-    }
+    this._markComplete(this.everVerifiedFile && this._allFilesVerified());
   }
 
   async _buildResumeState() {
@@ -1600,18 +1598,11 @@ export class SecureSession {
     }
   }
 
-  _allGuestFilesVerified() {
-    return this.manifest.files.every((f) => this.guestFiles.get(f.id)?.verified === true);
-  }
-
   _announceGuestFile(file, st) {
     this.emit('file-ready', { fileId: file.id, name: file.name, blob: st.blob });
     this._guestProgress(file, st);
     this.everVerifiedFile = true;
-    if (!this.completed && this._allGuestFilesVerified()) {
-      this.completed = true;
-      this.emit('complete', {});
-    }
+    this._markComplete(this._allFilesVerified());
   }
 
   _discardUnverifiedSinks() {

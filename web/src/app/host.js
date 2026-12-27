@@ -450,7 +450,7 @@ export class HostController {
         c.status = c.transportOnline ? 'transfer' : 'connecting';
       } else if (c.status === 'connecting' && items.length > 0 && c.session?.manifestAccepted) {
         c.status = 'transfer';
-      } else if (items.length === 0 && c.session && !c.session.completed && (c.status === 'transfer' || c.status === 'connecting')) {
+      } else if (items.length === 0 && c.status === 'transfer' && c.session && !c.session.completed) {
         c.status = 'connecting';
       }
       if (c.session) {
@@ -1210,7 +1210,7 @@ export class HostController {
 
   clientProgressText(c) {
     if (this.sharedFiles.length === 0 && ['connecting', 'transfer', 'paused'].includes(c.status)) {
-      return t('app.clientWaitingFiles');
+      return t('app.waitingFilesTitle');
     }
     return t('app.clientSynced', this.clientSynced(c));
   }

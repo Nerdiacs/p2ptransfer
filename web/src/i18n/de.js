@@ -151,7 +151,6 @@ export default {
   'app.clientEnded': 'Verlassen',
   'app.clientError': 'Gestoppt',
   'app.clientSynced': '{done} von {total} Dateien synchronisiert',
-  'app.clientWaitingFiles': 'Warte auf Dateien',
   'app.clientProgressLabel': 'Fortschritt für {name}',
   'app.filesReadyHint': 'Angenommene Dateien werden an Clients übertragen und Listenänderungen automatisch gesendet.',
   'app.prevPage': 'Zurück',
