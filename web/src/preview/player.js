@@ -29,7 +29,6 @@ export class PreviewPlayer {
     this.frame = null;
     this.port = null;
     this.frameReady = false;
-    this.frameTitle = '';
     this.stage = null;
     this.message = null;
     this.title = null;

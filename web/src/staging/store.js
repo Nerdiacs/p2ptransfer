@@ -66,7 +66,6 @@ async function cleanupStale(stageRoot, ownId) {
 class OpfsFileSink {
   constructor(store, fileId, size) {
     this.store = store;
-    this.fileId = fileId;
     this.size = size;
     this.name = `f-${fileId}.bin`;
     this.handle = null;

@@ -164,7 +164,6 @@ export default {
   'app.completeHostTitle': 'Transfer complete',
   'app.completeGuestTitle': 'All files received',
   'app.completeGuestBody': 'Integrity checks passed. Save the verified files below.',
-  'app.download': 'Save file',
   'app.downloadAll': 'Save all files',
   'app.save': 'Save',
   'app.saveFile': 'Save file',

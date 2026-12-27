@@ -492,7 +492,7 @@ export class GuestController {
         this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: 'app.fatalBody', vars: { code: detail.code || 'unknown' }, isError: true });
         return;
       case 'storage-error':
-        this.handleStorageError(detail.code || 'storage_error');
+        this.handleStorageError();
         return;
       default:
         return;
@@ -556,7 +556,7 @@ export class GuestController {
     this.updateProgressUI();
   }
 
-  handleStorageError(code) {
+  handleStorageError() {
     if (this.terminal || this.phase === 'ended') return;
     const session = this.session;
     this.session = null;
@@ -566,7 +566,6 @@ export class GuestController {
     this.dropRelay();
     this.transportOnline = false;
     this.peerOnline = false;
-    this.storageError = code;
     this.phase = 'storage';
     this.render();
     this.updateBg();
@@ -799,7 +798,6 @@ export class GuestController {
     const ready = status === 'ready' && fs?.blob instanceof Blob;
     const row = el('li', { class: `file-row transfer-row${ready ? ' is-complete' : ''}`, dataset: { guestId: file.id } },
       el('div', { class: 'file-top' },
-        previewAction({ id: file.id, name: file.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
         el('div', { class: 'file-info' },
           el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
           el('div', { class: 'file-name-wrap' },
@@ -809,11 +807,14 @@ export class GuestController {
         ),
         el('div', { class: 'file-row-end' },
           el('span', { class: `file-state state-${status}`, 'data-guest-state': file.id, text: this.fileLabel(status) }),
-          saveAction({
-            id: file.id, name: file.name, ready,
-            state: this.saver.get(file.id),
-            onSave: (id) => { void this.saver.save(id); },
-          }),
+          el('div', { class: 'file-row-buttons' },
+            previewAction({ id: file.id, name: file.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
+            saveAction({
+              id: file.id, name: file.name, ready,
+              state: this.saver.get(file.id),
+              onSave: (id) => { void this.saver.save(id); },
+            }),
+          ),
         ),
       ),
       withProgress

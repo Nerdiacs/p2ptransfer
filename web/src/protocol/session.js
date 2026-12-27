@@ -976,14 +976,14 @@ export class SecureSession {
             throw new Error('invalid_sink');
           }
         } catch (err) {
-          this._storageFailure(err);
+          this._storageFailure();
           return;
         }
       }
       try {
         await st.sink.append(rec.data);
       } catch (err) {
-        this._storageFailure(err);
+        this._storageFailure();
         return;
       }
       st.bytes += rec.data.length;
@@ -1000,7 +1000,7 @@ export class SecureSession {
         try {
           st.sink = await this.createFileSink(file.id, file.size);
         } catch (err) {
-          this._storageFailure(err);
+          this._storageFailure();
           return;
         }
       }
@@ -1008,11 +1008,11 @@ export class SecureSession {
       try {
         blob = await st.sink.commit();
       } catch (err) {
-        this._storageFailure(err);
+        this._storageFailure();
         return;
       }
       if (!(blob instanceof Blob) || blob.size !== file.size) {
-        this._storageFailure(new Error('invalid_staged_file'));
+        this._storageFailure();
         return;
       }
       st.sink = null;
@@ -1062,7 +1062,7 @@ export class SecureSession {
     }
   }
 
-  _storageFailure(err) {
+  _storageFailure() {
     if (this.ended) return;
     this.ended = true;
     this._cancelRetry();
@@ -1070,8 +1070,7 @@ export class SecureSession {
     if (t) this._cancelRunner(t);
     this._discardUnverifiedSinks();
     this._teardownTransport(t);
-    const code = err && typeof err.code === 'string' && /^storage_[a-z_]{1,24}$/.test(err.code) ? err.code : 'storage_error';
-    this.emit('storage-error', { code });
+    this.emit('storage-error');
   }
 
   // ------------------------------------------------------- control / lifecycle

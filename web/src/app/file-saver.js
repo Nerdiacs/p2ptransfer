@@ -1,4 +1,4 @@
-// Shared Save-operation state for host and guest rows.
+// Guest-only Save-operation state for verified file rows.
 import { saveBlobFile } from './save.js';
 import { updateSaveAction } from '../preview/entry-actions.js';
 

@@ -1,5 +1,5 @@
-// Shared row affordances: an always-reserved left preview slot and a right
-// Save button. Geometry stays fixed while transfer states change.
+// Shared row affordances: an always-reserved preview slot and a Save button,
+// grouped on the right side of file entries. Hosts use preview only.
 import { el } from '../app/dom.js';
 import { t } from '../i18n/index.js';
 import { previewKind } from './catalog.js';

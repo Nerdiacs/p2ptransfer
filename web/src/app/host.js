@@ -5,7 +5,6 @@ import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
 import { setWindowTitle, errorText } from './chrome.js';
-import { FileSaver } from './file-saver.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
@@ -16,7 +15,7 @@ import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { sanitizeFilename } from '../core/manifest.js';
 import { SecureSession } from '../protocol/session.js';
 import { PreviewPlayer } from '../preview/player.js';
-import { previewAction, saveAction } from '../preview/entry-actions.js';
+import { previewAction } from '../preview/entry-actions.js';
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EDITABLE = new Set(['idle', 'waiting']);
 
@@ -91,14 +90,6 @@ export class HostController {
     this.clientSeq = 0;
     this.transferFiles = [];
     this.transferLocked = false;
-    this.saver = new FileSaver({
-      root: this.root,
-      lookup: (fileId) => {
-        const f = this.transferFiles.find((x) => x.id === fileId);
-        if (!f || !(f.blob instanceof Blob)) return null;
-        return { name: f.name, blob: f.blob };
-      },
-    });
     this.player = new PreviewPlayer();
     this.speed = new SpeedMeter();
     this.destroyed = false;
@@ -203,7 +194,6 @@ export class HostController {
     if (this.destroyed) return;
     this.destroyed = true;
     this.player.close(false);
-    this.saver.clear();
     this.roomAttempt += 1;
     for (const c of this.clients.values()) {
       try { c.session?.dispose(); } catch { /* ignore */ }
@@ -811,7 +801,6 @@ export class HostController {
       this.transferFiles = [];
       this.speed.reset();
       this.player.refresh([]);
-      this.saver.clear();
     }
     this.render();
     this.updateBg();
@@ -851,7 +840,6 @@ export class HostController {
     }
     if (!this.transferLocked) {
       this.transferLocked = true;
-      this.saver.clear();
       this.transferFiles = items.map(({ id, name, size, blob }) => ({ id, name, size, blob }));
     }
     c.session = session;
@@ -994,7 +982,6 @@ export class HostController {
     this.transferFiles = [];
     this.speed.reset();
     this.player.close(false);
-    this.saver.clear();
     this.phase = 'ended';
     this.terminal = { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', isError: false };
     this.notice = null;
@@ -1433,7 +1420,6 @@ export class HostController {
       const ready = f.blob instanceof Blob;
       list.append(el('li', { class: 'file-row transfer-row', dataset: { transferId: f.id } },
         el('div', { class: 'file-top' },
-          previewAction({ id: f.id, name: f.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
           el('div', { class: 'file-info' },
             el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
             el('div', { class: 'file-name-wrap' },
@@ -1443,11 +1429,9 @@ export class HostController {
           ),
           el('div', { class: 'file-row-end' },
             el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
-            saveAction({
-              id: f.id, name: f.name, ready,
-              state: this.saver.get(f.id),
-              onSave: (id) => { void this.saver.save(id); },
-            }),
+            el('div', { class: 'file-row-buttons' },
+              previewAction({ id: f.id, name: f.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
+            ),
           ),
         ),
       ));

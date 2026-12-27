@@ -146,7 +146,6 @@ function load({ blob, kind: nextKind, loadId }) {
   if (isVideo) {
     node.playsInline = true;
     node.setAttribute('playsinline', '');
-    node.controls = false;
     node.disablePictureInPicture = true;
     node.disableRemotePlayback = true;
   }

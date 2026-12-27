@@ -157,7 +157,8 @@ async function guestGeometry(page) {
       previewWidth: preview.width,
       saveRight: box.right - save.right,
       saveWidth: save.width,
-      previewBeforeBadge: preview.left <= badge.left,
+      previewAfterBadge: preview.left >= badge.right,
+      previewOnRight: preview.left >= box.left + box.width / 2,
     };
   }));
 }
@@ -170,12 +171,17 @@ test('completed files offer stable preview and Save actions with isolated media 
   const link = await sendFiles(host, files.paths);
   await acceptClient(host, guest, link);
 
-  // The host has accepted the file set and can preview/save immediately.
+  // The host has accepted the file set: preview is available immediately, but the host never gets a Save action.
   await expect(host.page.locator('.transfer-row')).toHaveCount(3, { timeout: 20000 });
-  await expect(host.page.locator('.btn-save-ready')).toHaveCount(3);
-  await expect(host.page.locator('.btn-save-ready:disabled')).toHaveCount(0);
+  await expect(host.page.locator('.btn-save')).toHaveCount(0);
   await expect(host.page.locator('.preview-open:not(:disabled)')).toHaveCount(2);
   const hostPreview = host.page.locator('li.transfer-row', { hasText: 'photo.png' }).getByRole('button', { name: /Preview photo\.png/ });
+  const hostButtonSide = await host.page.locator('li.transfer-row', { hasText: 'photo.png' }).evaluate((row) => {
+    const info = row.querySelector('.file-info').getBoundingClientRect();
+    const preview = row.querySelector('.entry-preview-slot').getBoundingClientRect();
+    return { previewOnRight: preview.left >= info.right };
+  });
+  expect(hostButtonSide.previewOnRight).toBe(true);
   await hostPreview.click();
   await expect(host.page.locator('.preview-player')).toHaveAttribute('data-kind', 'image');
   await expect(host.page.locator('.preview-player')).toHaveAttribute('data-status', 'ready', { timeout: 15000 });
@@ -189,7 +195,7 @@ test('completed files offer stable preview and Save actions with isolated media 
   await expect(guest.page.locator('.preview-open:disabled')).toHaveCount(2);
   await expect(guest.page.locator('li.transfer-row', { hasText: 'scan.tiff' }).locator('.preview-open')).toHaveCount(0);
   const before = await guestGeometry(guest.page);
-  expect(before.every((row) => row.previewBeforeBadge)).toBe(true);
+  expect(before.every((row) => row.previewAfterBadge && row.previewOnRight)).toBe(true);
 
   await guest.page.getByRole('button', { name: 'Accept & receive' }).click();
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });

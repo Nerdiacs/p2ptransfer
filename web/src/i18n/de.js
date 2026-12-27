@@ -164,7 +164,6 @@ export default {
   'app.completeHostTitle': 'Übertragung abgeschlossen',
   'app.completeGuestTitle': 'Alle Dateien empfangen',
   'app.completeGuestBody': 'Integritätsprüfungen bestanden. Die geprüften Dateien unten speichern.',
-  'app.download': 'Datei speichern',
   'app.downloadAll': 'Alle Dateien speichern',
   'app.save': 'Speichern',
   'app.saveFile': 'Datei speichern',
