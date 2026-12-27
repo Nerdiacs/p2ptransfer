@@ -1568,16 +1568,18 @@ export class HostController {
 
   renderTerminal() {
     const term = this.terminal || { titleKey: 'app.endedTitle', bodyKey: 'app.endedBody', isError: false };
-    this.screen(this.renderWorkspace(
-      el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
-        el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '✓' }),
-        el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars || {}) }),
-        el('div', { class: 'actions actions-center' },
-          el('a', { class: 'btn btn-primary', href: '/send', text: t('app.newTransfer') }),
-          el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
+    this.screen(
+      el('div', { class: 'host-center' },
+        el('div', { class: `xp-panel complete-card${term.isError ? ' is-error' : ''}` },
+          el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: term.isError ? '!' : '✓' }),
+          el('p', { class: 'terminal-body', text: t(term.bodyKey, term.vars || {}) }),
+          el('div', { class: 'actions actions-center' },
+            el('a', { class: 'btn btn-primary', href: '/send', text: t('app.newTransfer') }),
+            el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
+          ),
         ),
       ),
-    ));
+    );
   }
 
   renderLinkSlot() {

@@ -477,8 +477,8 @@ button { color: inherit; }
 .host-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
 .guest-layout { position: relative; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .guest-main { min-width: 0; min-height: 0; flex: 1 1 auto; display: flex; flex-direction: column; gap: 12px; }
-.guest-center { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; }
-.guest-center > .xp-panel { width: min(100%, 760px); max-height: 100%; overflow: auto; }
+.guest-center, .host-center { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; }
+.guest-center > .xp-panel, .host-center > .xp-panel { width: min(100%, 760px); max-height: 100%; overflow: auto; }
 .host-toast { position: absolute; z-index: 8; top: 8px; left: 50%; transform: translateX(-50%); width: min(92%, 720px); pointer-events: none; }
 .host-toast .callout { margin: 0; background: #1b1a12; box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55); }
 .link-slot { flex: 0 0 88px; height: 88px; min-height: 0; overflow: hidden; padding: 9px 13px; display: flex; flex-direction: column; gap: 3px; }
@@ -1035,8 +1035,8 @@ body.metadata-window-open { overflow: hidden; }
   .host-main { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
   .guest-layout { display: block; min-height: 0; }
   .guest-main { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-  .guest-center { display: block; }
-  .guest-center > .xp-panel { width: auto; max-height: none; overflow: visible; }
+  .guest-center, .host-center { display: block; }
+  .guest-center > .xp-panel, .host-center > .xp-panel { width: auto; max-height: none; overflow: visible; }
   .setup-stage { min-height: 55vh; }
   .setup-stage > .key-setup-panel { max-height: none; overflow: visible; }
   .guest-session-panel { padding: 15px 16px; }

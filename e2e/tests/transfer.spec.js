@@ -869,6 +869,14 @@ test('guest keeps verified files savable after the host ends without showing a c
 
   host.page.once('dialog', (dialog) => dialog.accept());
   await host.page.getByRole('button', { name: 'End session' }).click();
+  await expect(host.page.locator('h1')).toHaveText('Session ended');
+  await expect(host.page.locator('.terminal-body')).toContainText('This transfer is no longer active.');
+  await expect(host.page.locator('.host-layout')).toHaveCount(0);
+  await expect(host.page.locator('.client-panel')).toHaveCount(0);
+  const hostScreenBox = await host.page.locator('.screen.host-screen').boundingBox();
+  const hostCardBox = await host.page.locator('.complete-card').boundingBox();
+  expect(Math.abs((hostCardBox.x + hostCardBox.width / 2) - (hostScreenBox.x + hostScreenBox.width / 2))).toBeLessThan(2);
+  expect(Math.abs((hostCardBox.y + hostCardBox.height / 2) - (hostScreenBox.y + hostScreenBox.height / 2))).toBeLessThan(12);
   await expect(guest.page.locator('.callout-warn')).toContainText('This session has ended. Verified files can still be saved.', { timeout: 30000 });
   await expect(guest.page.locator('.guest-header')).toContainText('Disconnected');
   await expect(row).toBeVisible();
