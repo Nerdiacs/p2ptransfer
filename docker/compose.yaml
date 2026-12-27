@@ -13,10 +13,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-    # The image is scratch-based. Mount a writable /tmp only for the optional
-    # aggregate stats counter; it is ephemeral and resets with the container.
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=1m
+    # Named volume for the optional aggregate stats counter; it persists across
+    # container recreation. See the top-level volumes section below.
+    volumes:
+      - p2ptransfer-data:/var/lib/p2ptransfer
     environment:
       # Must match the browser-facing origin(s), comma-separated, for WebSocket Origin checks.
       P2PTRANSFER_PUBLIC_ORIGINS: ${P2PTRANSFER_PUBLIC_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
@@ -29,8 +29,13 @@ services:
       P2PTRANSFER_PENDING_TTL: ${P2PTRANSFER_PENDING_TTL:-2m}
       # Guest resume-ticket lifetime; active sessions and invite links do not expire while the host stays open.
       P2PTRANSFER_SESSION_TTL: ${P2PTRANSFER_SESSION_TTL:-12h}
+      # Aggregate completed-transfer counter on the persistent volume.
+      P2PTRANSFER_STATS_FILE: /var/lib/p2ptransfer/stats
     # To add legal pages, mount a directory containing privacy.en.txt/privacy.de.txt/imprint.*.txt:
     # volumes:
     #   - ./legal:/legal:ro
     # environment: P2PTRANSFER_LEGAL_DIR: /legal
     # For production, terminate TLS with a reverse proxy and use https:// origins, or mount TLS cert/key.
+
+volumes:
+  p2ptransfer-data:

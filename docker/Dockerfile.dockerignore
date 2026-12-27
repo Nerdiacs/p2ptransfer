@@ -1,7 +1,13 @@
-# The runtime image contains only the prebuilt static binary.
+# The runtime image contains the prebuilt static binary and the empty state
+# directory template for the optional named volume.
 *
 !dist/
 dist/*
 !dist/release/
 dist/release/*
 !dist/release/p2ptransfer
+!docker/
+docker/*
+!docker/state/
+docker/state/*
+!docker/state/.keep
