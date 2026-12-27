@@ -92,12 +92,50 @@ type asset struct {
 	contentType string
 }
 
+const sourceCodeURL = "https://github.com/Nerdiacs/p2ptransfer"
+
 type legalPageData struct {
-	Title string
-	Lang  string
-	CSS   string
-	Body  string
-	Back  string
+	Title  string
+	Lang   string
+	CSS    string
+	Body   string
+	Back   string
+	Footer legalFooter
+}
+
+type legalFooter struct {
+	Note      string
+	Source    string
+	SourceURL string
+	LegalNote string
+	Links     []legalFooterLink
+}
+
+type legalFooterLink struct {
+	Href  string
+	Label string
+}
+
+var legalTitles = map[string]map[string]string{
+	"privacy": {"en": "Privacy", "de": "Datenschutz"},
+	"imprint": {"en": "Imprint", "de": "Impressum"},
+}
+
+var legalFooterCopy = map[string]struct {
+	Note      string
+	Source    string
+	LegalNote string
+}{
+	"en": {
+		Note:      "Open protocol. No tracking. Browser-native cryptography.",
+		Source:    "Source Code",
+		LegalNote: "Legal information is provided by this deployment’s operator.",
+	},
+	"de": {
+		Note:      "Offenes Protokoll. Kein Tracking. Kryptografie direkt aus dem Browser.",
+		Source:    "Quellcode",
+		LegalNote: "Rechtliche Angaben stellt der Betreiber dieser Installation bereit.",
+	},
 }
 
 // New loads embedded assets and optional legal text files.
@@ -403,16 +441,31 @@ func (s *Server) serveLegal(w http.ResponseWriter, r *http.Request, page string)
 		http.NotFound(w, r)
 		return
 	}
-	titles := map[string]map[string]string{
-		"privacy": {"en": "Privacy", "de": "Datenschutz"},
-		"imprint": {"en": "Imprint", "de": "Impressum"},
+	links := make([]legalFooterLink, 0, 2)
+	for _, p := range []string{"privacy", "imprint"} {
+		if len(s.legal[p]) == 0 {
+			continue
+		}
+		label := legalTitles[p][lang]
+		if label == "" {
+			label = legalTitles[p]["en"]
+		}
+		links = append(links, legalFooterLink{Href: "/" + p + "?lang=" + lang, Label: label})
 	}
+	footerCopy := legalFooterCopy[lang]
 	data := legalPageData{
-		Title: titles[page][lang],
+		Title: legalTitles[page][lang],
 		Lang:  lang,
 		CSS:   s.cssPath,
 		Body:  text,
 		Back:  map[string]string{"en": "Back", "de": "Zurück"}[lang],
+		Footer: legalFooter{
+			Note:      footerCopy.Note,
+			Source:    footerCopy.Source,
+			SourceURL: sourceCodeURL,
+			LegalNote: footerCopy.LegalNote,
+			Links:     links,
+		},
 	}
 	var buf bytes.Buffer
 	if err := legalTemplate.Execute(&buf, data); err != nil {
@@ -442,6 +495,19 @@ var legalTemplate = template.Must(template.New("legal-page").Parse(`<!doctype ht
 <h1>{{.Title}}</h1>
 <div class="legal-text">{{.Body}}</div>
 </main>
+<footer class="site-footer legal-footer">
+<div class="footer-main">
+<span class="footer-note">{{.Footer.Note}}</span>
+<span class="footer-source-wrap"><a class="footer-link footer-source" href="{{.Footer.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.Footer.Source}}</a>.</span>
+</div>
+<div class="footer-legal">
+{{- if .Footer.Links}}
+<span class="footer-links">{{range $i, $link := .Footer.Links}}{{if $i}}<span class="footer-sep">·</span>{{end}}<a class="footer-link" href="{{$link.Href}}">{{$link.Label}}</a>{{end}}</span>
+{{- else}}
+<span class="footer-legal-note">{{.Footer.LegalNote}}</span>
+{{- end}}
+</div>
+</footer>
 </body>
 </html>
 `))

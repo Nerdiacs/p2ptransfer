@@ -50,7 +50,7 @@ async function openGuest(browser, baseURL) {
 test('landing, language preference, legal pages and no console errors', async ({ page }) => {
   const errors = trackErrors(page);
   await page.goto('/');
-  await expect(page.locator('h1')).toContainText('Send files directly');
+  await expect(page.locator('h1')).toHaveText('Send it straight to them.');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await expect(page.locator('[data-legal-links]')).toBeVisible();
   await expect(page.locator('[data-legal-links] a')).toHaveCount(2);
@@ -59,12 +59,12 @@ test('landing, language preference, legal pages and no console errors', async ({
 
   await page.locator('.lang-btn[data-lang="de"]').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'de');
-  await expect(page.locator('h1')).toContainText('Dateien direkt senden');
+  await expect(page.locator('h1')).toHaveText('Schick sie direkt an die andere Person.');
   await expect(page.locator('.lang-btn[data-lang="de"]')).toHaveClass(/active/);
 
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('lang', 'de');
-  await expect(page.locator('h1')).toContainText('Dateien direkt senden');
+  await expect(page.locator('h1')).toHaveText('Schick sie direkt an die andere Person.');
 
   await page.locator('[data-legal-links] a', { hasText: 'Datenschutz' }).click();
   await expect(page.locator('h1')).toHaveText('Datenschutz');
@@ -73,7 +73,7 @@ test('landing, language preference, legal pages and no console errors', async ({
 
   await page.goto('/?lang=en');
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.locator('h1')).toContainText('Send files directly');
+  await expect(page.locator('h1')).toHaveText('Send it straight to them.');
   await page.locator('[data-legal-links] a', { hasText: 'Imprint' }).click();
   await expect(page.locator('h1')).toHaveText('Imprint');
   await expect(page.locator('.legal-text')).toContainText('Example Operator');
@@ -88,6 +88,100 @@ test('landing, language preference, legal pages and no console errors', async ({
   await page.getByRole('button', { name: 'I understand - choose files' }).click();
   await expect(page.locator('h1')).toHaveText('Send files');
   await expectNoConsoleErrors(errors);
+});
+
+test('shared footer is the same on landing, app and legal pages and stays visible on mobile', async ({ browser, relay }) => {
+  const context = await browser.newContext({ baseURL: relay.baseURL, viewport: { width: 390, height: 844 } });
+  const page = await context.newPage();
+  const errors = trackErrors(page);
+  const note = 'Open protocol. No tracking. Browser-native cryptography.';
+  for (const route of ['/', '/send']) {
+    await page.goto(route);
+    const footer = page.locator('footer');
+    await expect(footer.locator('.footer-note')).toBeVisible();
+    await expect(footer.locator('.footer-main')).toHaveText(`${note} Source Code.`);
+    await expect(footer.locator('.footer-source')).toHaveAttribute('href', 'https://github.com/Nerdiacs/p2ptransfer');
+    await expect(footer.locator('[data-legal-links] a')).toHaveText(['Privacy', 'Imprint']);
+    await expect(footer.locator('.footer-legal-note')).toBeHidden();
+  }
+  await page.locator('.lang-btn[data-lang="de"]').click();
+  await expect(page.locator('.footer-main')).toHaveText('Offenes Protokoll. Kein Tracking. Kryptografie direkt aus dem Browser. Quellcode.');
+  await expect(page.locator('[data-legal-links] a')).toHaveText(['Datenschutz', 'Impressum']);
+  await page.goto('/privacy?lang=en');
+  const legalFooter = page.locator('.legal-footer');
+  await expect(legalFooter.locator('.footer-note')).toBeVisible();
+  await expect(legalFooter.locator('.footer-main')).toHaveText(`${note} Source Code.`);
+  await expect(legalFooter.locator('.footer-source')).toHaveAttribute('href', 'https://github.com/Nerdiacs/p2ptransfer');
+  await expect(legalFooter.locator('.footer-links a')).toHaveText(['Privacy', 'Imprint']);
+  await expect(legalFooter.locator('.footer-legal-note')).toHaveCount(0);
+  await page.goto('/imprint?lang=de');
+  await expect(page.locator('.legal-footer .footer-note')).toBeVisible();
+  await expect(page.locator('.legal-footer .footer-main')).toHaveText('Offenes Protokoll. Kein Tracking. Kryptografie direkt aus dem Browser. Quellcode.');
+  await expect(page.locator('.legal-footer .footer-links a')).toHaveText(['Datenschutz', 'Impressum']);
+  await expectNoConsoleErrors(errors);
+  await context.close();
+
+  const noLegalContext = await browser.newContext({ baseURL: relay.baseURL });
+  const noLegal = await noLegalContext.newPage();
+  await noLegal.route('**/api/config', (route) => route.fulfill({ json: { legal: { privacy: false, imprint: false }, stats: true } }));
+  await noLegal.goto('/');
+  await expect(noLegal.locator('[data-legal-links]')).toBeHidden();
+  await expect(noLegal.locator('.footer-legal-note')).toBeVisible();
+  await expect(noLegal.locator('.footer-legal-note')).toHaveText('Legal information is provided by this deployment’s operator.');
+  await noLegalContext.close();
+});
+
+test('landing totals show a calm zero state, refresh from real totals and hide when disabled', async ({ page }) => {
+  let stats = { enabled: true, completedTransfers: '0', activeSessions: '0' };
+  let status = 200;
+  await page.route('**/api/stats', (route) => route.fulfill({ status, json: stats }));
+  await page.goto('/');
+  const panel = page.locator('[data-stats-panel]');
+  const completed = panel.locator('[data-stat-completed]');
+  const live = panel.locator('[data-live-cell]');
+  const active = panel.locator('[data-stat-active]');
+  const liveHelp = panel.locator('[data-stat-live-help]');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('#pulse-title')).toHaveText('Real numbers. Nothing personal.');
+  await expect(completed).toHaveText('0');
+  await expect(active).toHaveText('0');
+  await expect(live).toHaveClass(/is-zero/);
+  await expect(liveHelp).toHaveText('No live connections right now.');
+  await expect(live.locator('.pulse-value')).toHaveCSS('color', 'rgb(131, 146, 168)');
+
+  stats = { enabled: true, completedTransfers: '1234567', activeSessions: '2' };
+  await page.reload();
+  await expect(panel).toBeVisible();
+  await expect(completed).toHaveText('1,234,567');
+  await expect(active).toHaveText('2');
+  await expect(live).not.toHaveClass(/is-zero/);
+  await expect(liveHelp).toHaveText('Direct connections open at this moment.');
+  await expect(live.locator('.pulse-value')).toHaveCSS('color', 'rgb(106, 169, 255)');
+
+  stats = { enabled: true, completedTransfers: '18446744073709551615', activeSessions: '18446744073709551615' };
+  await page.reload();
+  await expect(completed).toHaveText('18,446,744,073,709,551,615');
+  await expect(completed).toHaveClass(/is-long/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth)).toBe(true);
+  stats = { enabled: true, completedTransfers: '1234567', activeSessions: '2' };
+  await page.reload();
+
+  await page.locator('.lang-btn[data-lang="de"]').click();
+  await expect(panel.locator('#pulse-title')).toHaveText('Echte Zahlen. Nichts Persönliches.');
+  await expect(completed).toHaveText('1.234.567');
+  await expect(liveHelp).toHaveText('Direkte Verbindungen, die in diesem Moment offen sind.');
+  stats = { enabled: true, completedTransfers: '1234567', activeSessions: '0' };
+  await page.reload();
+  await expect(live).toHaveClass(/is-zero/);
+  await expect(liveHelp).toHaveText('Gerade keine aktiven Verbindungen.');
+
+  stats = { enabled: false };
+  await page.reload();
+  await expect(panel).toBeHidden();
+
+  status = 500;
+  await page.reload();
+  await expect(panel).toBeHidden();
 });
 
 test('brand chrome uses the generated logo artwork instead of the CSS mark', async ({ page }) => {
@@ -107,7 +201,7 @@ test('brand chrome uses the generated logo artwork instead of the CSS mark', asy
   await expect.poll(() => appLogo.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
 
   await page.getByRole('button', { name: 'I understand - choose files' }).click();
-  await expect(page.locator('.key-setup-panel')).toBeVisible();
+  await expect(page.locator('.host-screen')).toBeVisible();
   await page.locator('.titlebar-close').click();
   await expect(page.locator('.xp-dialog .brand-logo')).toHaveAttribute('src', logoSrc);
   await expect(page.locator('.xp-dialog .brand-mark')).toHaveCount(0);
@@ -461,13 +555,18 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   const landing = await landingContext.newPage();
   const landingErrors = trackErrors(landing);
   await landing.goto('/');
-  const statsLine = landing.locator('[data-stats]');
-  await expect(statsLine).toBeVisible();
+  const statsPanel = landing.locator('[data-stats-panel]');
+  await expect(statsPanel).toBeVisible();
   const enCompleted = new Intl.NumberFormat('en-US').format(BigInt(expectedCompleted));
-  await expect(statsLine).toHaveText(`Completed transfers: ${enCompleted} · Live sessions right now: 1`);
+  await expect(statsPanel.locator('[data-stat-completed]')).toHaveText(enCompleted);
+  await expect(statsPanel.locator('[data-stat-active]')).toHaveText('1');
+  await expect(statsPanel.locator('[data-live-cell]')).not.toHaveClass(/is-zero/);
+  await expect(statsPanel.locator('[data-stat-live-help]')).toHaveText('Direct connections open at this moment.');
   await landing.locator('.lang-btn[data-lang="de"]').click();
   const deCompleted = new Intl.NumberFormat('de-DE').format(BigInt(expectedCompleted));
-  await expect(statsLine).toHaveText(`Abgeschlossene Übertragungen: ${deCompleted} · Gerade aktive Sitzungen: 1`);
+  await expect(statsPanel.locator('[data-stat-completed]')).toHaveText(deCompleted);
+  await expect(statsPanel.locator('[data-stat-active]')).toHaveText('1');
+  await expect(statsPanel.locator('[data-stat-live-help]')).toHaveText('Direkte Verbindungen, die in diesem Moment offen sind.');
   await expectNoConsoleErrors(landingErrors);
   await landingContext.close();
 
@@ -1117,8 +1216,8 @@ test('landing background is static when idle and avoids backdrop blur', async ({
   await page.waitForTimeout(300);
   const second = await page.locator('#bg').evaluate((canvas) => canvas.toDataURL());
   expect(second).toBe(first);
-  const filters = await page.locator('.card').evaluateAll((cards) => cards.map((card) => {
-    const style = getComputedStyle(card);
+  const filters = await page.locator('.landing *').evaluateAll((nodes) => nodes.map((node) => {
+    const style = getComputedStyle(node);
     return style.backdropFilter || style.webkitBackdropFilter || 'none';
   }));
   expect(filters.every((value) => value === 'none')).toBe(true);
@@ -1159,7 +1258,7 @@ test('window close shows an XP confirmation dialog only on active pages; acknowl
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'OK' }).click();
   await expect(page).toHaveURL(/\/$/);
-  await expect(page.locator('h1')).toContainText('Send files directly');
+  await expect(page.locator('h1')).toHaveText('Send it straight to them.');
   await expectNoConsoleErrors(host.errors);
   await host.context.close();
 });

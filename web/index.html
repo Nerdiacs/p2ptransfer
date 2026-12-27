@@ -5,12 +5,12 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#080c14">
-<meta name="description" content="Encrypted, direct browser-to-browser file transfer. Your files never touch the server.">
+<meta name="description" content="Send files directly from your browser to theirs. No account, no upload, no copy on our server.">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="P2PTransfer">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
-<title>P2PTransfer - private peer-to-peer file transfer</title>
+<title>P2PTransfer - private file transfer, browser to browser</title>
 <link rel="manifest" href="{{MANIFEST}}">
 <link rel="icon" type="image/x-icon" href="{{FAVICON}}" sizes="any">
 <link rel="apple-touch-icon" href="{{APPLE_TOUCH_ICON}}" sizes="180x180">
@@ -21,24 +21,61 @@
 <div class="landing-shell">
 <header class="landing-top">
 <a class="brand" href="/" aria-label="P2PTransfer home"><img class="brand-logo" src="{{LOGO}}" alt="" width="30" height="30" decoding="async"><span class="brand-name">P2PTransfer</span></a>
-<nav class="topbar-actions" aria-label="Language">
+<div class="landing-actions">
 <div class="lang-switch" role="group" aria-label="Language" data-i18n-aria-label="nav.language">
 <button type="button" class="lang-btn" data-lang="en">EN</button>
 <button type="button" class="lang-btn" data-lang="de">DE</button>
 </div>
-</nav>
+<a class="btn btn-primary btn-small landing-top-cta" href="/send" data-i18n="landing.cta">Send a file</a>
+</div>
 </header>
 <main class="landing">
-<section class="hero">
-<p class="eyebrow" data-i18n="landing.eyebrow">End-to-end encrypted · peer-to-peer</p>
-<h1 data-i18n="landing.title">Send files directly.</h1>
-<p class="lead" data-i18n="landing.lead">Browser to browser. No upload, no account.</p>
+<section class="landing-hero" aria-labelledby="hero-title">
+<div class="hero-copy">
+<p class="eyebrow" data-i18n="landing.eyebrow">Private file transfer</p>
+<h1 id="hero-title" data-i18n="landing.title">Send it straight to them.</h1>
+<p class="lead" data-i18n="landing.lead">Pick your files, share a link, and send them directly from your browser to theirs. No account. No upload. No copy on our server.</p>
 <div class="actions">
 <a class="btn btn-primary" href="/send" data-i18n="landing.cta">Send a file</a>
-<a class="btn btn-ghost" href="#how" data-i18n="landing.how">How it works</a>
+<a class="btn btn-ghost" href="#how" data-i18n="landing.how">See how it works</a>
 </div>
-<p class="micro" data-i18n="landing.micro">1 LINK · UP TO 20 CLIENTS · 0 UPLOADS</p>
-<p class="landing-stats" data-stats hidden>Completed transfers: {completed} · Live sessions right now: {active}</p>
+<p class="hero-note" data-i18n="landing.heroNote">You approve every person before anything is sent.</p>
+</div>
+<div class="direct-art" aria-hidden="true">
+<div class="direct-node">
+<span class="direct-node-bar"><i></i><i></i><i></i></span>
+<span class="direct-node-label" data-i18n="landing.artYou">Your browser</span>
+<span class="direct-files"><span class="direct-file"></span><span class="direct-file"></span><span class="direct-file"></span></span>
+</div>
+<div class="direct-bridge"><span class="direct-badge" data-i18n="landing.artDirect">Direct</span></div>
+<div class="direct-node direct-node-them">
+<span class="direct-node-bar"><i></i><i></i><i></i></span>
+<span class="direct-node-label" data-i18n="landing.artThem">Their browser</span>
+<span class="direct-check">✓</span>
+</div>
+</div>
+</section>
+<section class="pulse-panel xp-window" aria-labelledby="pulse-title" data-stats-panel hidden>
+<div class="pulse-head">
+<div>
+<p class="eyebrow" data-i18n="landing.statsEyebrow">This service, right now</p>
+<h2 id="pulse-title" data-i18n="landing.statsTitle">Real numbers. Nothing personal.</h2>
+</div>
+<p class="pulse-intro" data-i18n="landing.statsIntro">We count finished transfers and open connections. The totals never include who, what, or how much.</p>
+</div>
+<div class="pulse-grid">
+<div class="pulse-cell">
+<span class="pulse-label" data-i18n="landing.completedLabel">Transfers completed</span>
+<strong class="pulse-value" data-stat-completed>0</strong>
+<p class="pulse-help" data-i18n="landing.completedHelp">Finished transfers counted on this site. Only the total is saved.</p>
+</div>
+<div class="pulse-cell pulse-live" data-live-cell>
+<span class="pulse-label"><span class="live-dot" aria-hidden="true"></span><span data-i18n="landing.liveLabel">Live right now</span></span>
+<strong class="pulse-value" data-stat-active>0</strong>
+<p class="pulse-help" data-stat-live-help>Direct connections open at this moment.</p>
+</div>
+</div>
+</section>
 <aside class="install-hint xp-panel" id="install-hint" aria-labelledby="install-hint-title" hidden>
 <div class="install-hint-copy">
 <h2 id="install-hint-title" data-i18n="install.title">Use it as an app</h2>
@@ -49,34 +86,101 @@
 <button type="button" class="btn btn-ghost btn-small" id="install-hint-dismiss" data-i18n="install.dismiss">Not now</button>
 </div>
 </aside>
+<section id="how" class="landing-section" aria-labelledby="steps-title">
+<div class="section-head">
+<p class="eyebrow" data-i18n="landing.stepsEyebrow">How it works</p>
+<h2 id="steps-title" data-i18n="landing.stepsTitle">Three small steps.</h2>
+<p class="section-lead" data-i18n="landing.stepsLead">No setup. No account. Just you, them, and a link.</p>
+</div>
+<ol class="steps-list">
+<li class="step-item">
+<span class="step-number">1</span>
+<h3 data-i18n="landing.step1Title">Add your files</h3>
+<p data-i18n="landing.step1Body">Choose what to send. Hidden details such as location are removed from common photos, videos and audio files by default.</p>
+</li>
+<li class="step-item">
+<span class="step-number">2</span>
+<h3 data-i18n="landing.step2Title">Share one link</h3>
+<p data-i18n="landing.step2Body">Send it to the person who should get your files.</p>
+</li>
+<li class="step-item">
+<span class="step-number">3</span>
+<h3 data-i18n="landing.step3Title">Check, approve, send</h3>
+<p data-i18n="landing.step3Body">You approve each person and compare a short code together. Then the files go straight from browser to browser.</p>
+</li>
+</ol>
 </section>
-<section id="how" class="section">
-<h2 data-i18n="landing.stepsTitle">Three steps. No account.</h2>
-<div class="cards three">
-<article class="card xp-panel"><span class="step-index">01</span><h3 data-i18n="landing.step1Title">Drop it</h3><p data-i18n="landing.step1Body">Pick files. They stay on your device; metadata is stripped locally.</p></article>
-<article class="card xp-panel"><span class="step-index">02</span><h3 data-i18n="landing.step2Title">Share the link</h3><p data-i18n="landing.step2Body">Send one link. Its key never reaches the server.</p></article>
-<article class="card xp-panel"><span class="step-index">03</span><h3 data-i18n="landing.step3Title">Verify, then send</h3><p data-i18n="landing.step3Body">Compare each code, accept the client, and transfer browser to browser.</p></article>
+<section class="trust-panel xp-window" aria-labelledby="trust-title">
+<div class="section-head">
+<p class="eyebrow" data-i18n="landing.trustEyebrow">Private, with clear limits</p>
+<h2 id="trust-title" data-i18n="landing.trustTitle">You decide who gets it.</h2>
+<p class="section-lead" data-i18n="landing.trustLead">We cannot check who the other person really is. Only exchange files with people you trust.</p>
+</div>
+<div class="trust-grid">
+<article class="trust-item">
+<h3 data-i18n="landing.trust1Title">Encrypted in your browser</h3>
+<p data-i18n="landing.trust1Body">Your files are locked before they leave your browser and can only be opened in theirs.</p>
+</article>
+<article class="trust-item">
+<h3 data-i18n="landing.trust2Title">You approve each person</h3>
+<p data-i18n="landing.trust2Body">A link is only an invitation. You accept each person and compare the short code first. If it does not match, stop.</p>
+</article>
+<article class="trust-item">
+<h3 data-i18n="landing.trust3Title">Direct means visible</h3>
+<p data-i18n="landing.trust3Body">The person you connect to can see your internet address (IP address). The P2PTransfer server also sees it while helping you connect.</p>
+</article>
+<article class="trust-item">
+<h3 data-i18n="landing.trust4Title">Sent is sent</h3>
+<p data-i18n="landing.trust4Body">A file cannot be taken back once it arrives. Share only with people you trust.</p>
+</article>
 </div>
 </section>
-<section class="section">
-<h2 data-i18n="landing.truthTitle">What we can honestly promise</h2>
-<div class="cards two">
-<article class="card xp-panel"><h3 data-i18n="landing.truth1Title">Direct by design</h3><p data-i18n="landing.truth1Body">Your file goes straight to your partner. No server stores it.</p></article>
-<article class="card xp-panel"><h3 data-i18n="landing.truth2Title">Keys stay with you</h3><p data-i18n="landing.truth2Body">Encryption keys are generated in your browser.</p></article>
-<article class="card xp-panel"><h3 data-i18n="landing.truth3Title">IP addresses are visible</h3><p data-i18n="landing.truth3Body">Peer-to-peer connections reveal IP addresses to the other party.</p></article>
-<article class="card xp-panel"><h3 data-i18n="landing.truth4Title">No accounts or tracking</h3><p data-i18n="landing.truth4Body">There are no accounts, cookies, analytics or third-party requests.</p></article>
+<section class="landing-section faq-section" aria-labelledby="faq-title">
+<div class="section-head">
+<p class="eyebrow" data-i18n="landing.faqEyebrow">Questions</p>
+<h2 id="faq-title" data-i18n="landing.faqTitle">Good to know</h2>
 </div>
-</section>
-<section class="limits xp-panel">
-<h2 data-i18n="landing.limitsTitle">Good to know</h2>
-<p data-i18n="landing.limitsBody">Links work while the sender keeps the tab open, for up to 20 clients. Metadata in common image, audio and media formats is inspected locally; unsupported files need explicit confirmation. WebRTC is not Tor-safe.</p>
+<div class="faq-list">
+<details class="faq-item">
+<summary><span data-i18n="landing.faqUploadQ">Is anything uploaded to a server?</span><span class="faq-toggle" aria-hidden="true"></span></summary>
+<p data-i18n="landing.faqUploadA">No. Your files go directly from one browser to the other. Our server only helps the two browsers find each other.</p>
+</details>
+<details class="faq-item">
+<summary><span data-i18n="landing.faqAccountQ">Do I need an account or an app?</span><span class="faq-toggle" aria-hidden="true"></span></summary>
+<p data-i18n="landing.faqAccountA">No. It works in a modern browser. You can optionally install it like an app for quicker access.</p>
+</details>
+<details class="faq-item">
+<summary><span data-i18n="landing.faqGroupQ">Can several people get the same files?</span><span class="faq-toggle" aria-hidden="true"></span></summary>
+<p data-i18n="landing.faqGroupA">Yes. Up to 20 people can receive them from one link while you keep the page open.</p>
+</details>
+<details class="faq-item">
+<summary><span data-i18n="landing.faqCloseQ">What happens if I close the page?</span><span class="faq-toggle" aria-hidden="true"></span></summary>
+<p data-i18n="landing.faqCloseA">If the sender closes the page, the link stops working. Keep the sender page open until everyone has their files.</p>
+</details>
+<details class="faq-item">
+<summary><span data-i18n="landing.faqDetailsQ">Are hidden details in photos removed?</span><span class="faq-toggle" aria-hidden="true"></span></summary>
+<p data-i18n="landing.faqDetailsA">By default, hidden details such as location are removed from common photos, videos and audio files before sending. For other files, P2PTransfer asks before sending them unchanged.</p>
+</details>
+<details class="faq-item">
+<summary><span data-i18n="landing.faqAnonymousQ">Is this anonymous?</span><span class="faq-toggle" aria-hidden="true"></span></summary>
+<p data-i18n="landing.faqAnonymousA">No. The person you connect to can see your internet address (IP address). Do not use P2PTransfer when your location must stay hidden.</p>
+</details>
+<details class="faq-item">
+<summary><span data-i18n="landing.faqDataQ">What does the service keep about transfers?</span><span class="faq-toggle" aria-hidden="true"></span></summary>
+<p data-i18n="landing.faqDataA">Only two totals: finished transfers and open connections. They contain no names, files, sizes or IP addresses, and the live count is never saved.</p>
+</details>
+</div>
 </section>
 </main>
 <footer class="site-footer">
-<span data-i18n="landing.footerNote">Open protocol. No tracking. Browser-native cryptography.</span>
+<div class="footer-main">
+<span class="footer-note" data-i18n="footer.note">Open protocol. No tracking. Browser-native cryptography.</span>
+<span class="footer-source-wrap"><a class="footer-link footer-source" href="https://github.com/Nerdiacs/p2ptransfer" target="_blank" rel="noopener noreferrer" data-i18n="footer.source">Source Code</a>.</span>
+</div>
+<div class="footer-legal">
 <span class="footer-links" data-legal-links hidden></span>
-<a class="footer-link footer-source" href="https://github.com/Nerdiacs/p2ptransfer" target="_blank" rel="noopener noreferrer" data-i18n="footer.source">Source Code</a>
-<span class="footer-legal-note" data-legal-note hidden data-i18n="landing.legalNote">Legal information is provided by this deployment’s operator.</span>
+<span class="footer-legal-note" data-legal-note hidden data-i18n="footer.legalNote">Legal information is provided by this deployment’s operator.</span>
+</div>
 </footer>
 </div>
 <noscript><p class="noscript">JavaScript is required for encrypted transfers.</p></noscript>

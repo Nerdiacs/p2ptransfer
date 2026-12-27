@@ -209,6 +209,15 @@ func TestHTMLUsesHashedAssetsAndNoInlineScripts(t *testing.T) {
 		if !strings.Contains(body, sourceURL) {
 			t.Errorf("%s missing Source Code link", path)
 		}
+		noteAt := strings.Index(body, `class="footer-note"`)
+		sourceAt := strings.Index(body, `class="footer-source-wrap"`)
+		legalAt := strings.Index(body, `class="footer-legal"`)
+		if noteAt < 0 || sourceAt <= noteAt || legalAt <= sourceAt {
+			t.Errorf("%s footer order changed: note=%d source=%d legal=%d", path, noteAt, sourceAt, legalAt)
+		}
+		if !strings.Contains(body, `data-i18n="footer.note"`) || !strings.Contains(body, `Open protocol. No tracking. Browser-native cryptography.`) {
+			t.Errorf("%s missing shared footer tagline", path)
+		}
 		cleaned := strings.ReplaceAll(body, sourceURL, "")
 		if strings.Contains(cleaned, "http://") || strings.Contains(cleaned, "https://") {
 			t.Errorf("%s references an unexpected external URL", path)
@@ -498,9 +507,30 @@ func TestOptionalLegalPages(t *testing.T) {
 	if strings.Contains(body, "<script>alert(1)</script>") {
 		t.Fatal("legal HTML was not escaped")
 	}
+	for _, want := range []string{
+		`<footer class="site-footer legal-footer">`,
+		`Open protocol. No tracking. Browser-native cryptography.`,
+		`<a class="footer-link footer-source" href="https://github.com/Nerdiacs/p2ptransfer" target="_blank" rel="noopener noreferrer">Source Code</a>.`,
+		`<a class="footer-link" href="/privacy?lang=en">Privacy</a>`,
+		`<a class="footer-link" href="/imprint?lang=en">Imprint</a>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("privacy EN footer missing %s", want)
+		}
+	}
 	_, body = get(t, ts2.URL+"/privacy?lang=de")
 	if !strings.Contains(body, "Datenschutz auf Deutsch") || !strings.Contains(body, `lang="de"`) {
 		t.Fatalf("privacy DE missing: %s", body)
+	}
+	for _, want := range []string{
+		`Offenes Protokoll. Kein Tracking. Kryptografie direkt aus dem Browser.`,
+		`>Quellcode</a>.`,
+		`href="/privacy?lang=de">Datenschutz</a>`,
+		`href="/imprint?lang=de">Impressum</a>`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("privacy DE footer missing %s", want)
+		}
 	}
 	// Missing language falls back to English.
 	_, body = get(t, ts2.URL+"/privacy?lang=fr")
@@ -511,6 +541,9 @@ func TestOptionalLegalPages(t *testing.T) {
 	_, body = get(t, ts2.URL+"/imprint?lang=en")
 	if !strings.Contains(body, "Impressum nur Deutsch") || !strings.Contains(body, `lang="de"`) {
 		t.Fatalf("imprint fallback failed: %s", body)
+	}
+	if !strings.Contains(body, `Offenes Protokoll. Kein Tracking.`) {
+		t.Fatalf("imprint fallback footer did not use served language: %s", body)
 	}
 	_, home := get(t, ts2.URL+"/")
 	if strings.Contains(home, "Privacy &lt;script") {

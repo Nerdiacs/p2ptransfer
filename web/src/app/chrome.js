@@ -14,14 +14,13 @@ export function initChrome(config) {
         continue;
       }
       container.hidden = false;
-      container.append(el('span', { class: 'footer-sep', text: '·' }));
       links.forEach((link, i) => {
         if (i) container.append(el('span', { class: 'footer-sep', text: '·' }));
         const a = el('a', { href: link.href, class: 'footer-link', text: t(link.key) });
         container.append(a);
       });
     }
-    for (const note of document.querySelectorAll('[data-legal-note]')) note.hidden = links.length === 0;
+    for (const note of document.querySelectorAll('[data-legal-note]')) note.hidden = links.length > 0;
   };
   renderLegal();
   onLocaleChange(renderLegal);
