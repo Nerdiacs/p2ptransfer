@@ -36,9 +36,6 @@ type Config struct {
 	TrustProxy     bool
 	TLSCert        string
 	TLSKey         string
-	TurnURLs       []string
-	TurnSecret     string
-	TurnTTL        time.Duration
 	MaxRooms       int
 	MaxConnections int
 	PaddingMode    string
@@ -46,11 +43,10 @@ type Config struct {
 	SecretFromEnv  bool
 }
 
-// ICEServer matches the browser RTCIceServer dictionary. Only the fields we use are allowed.
+// ICEServer matches the browser RTCIceServer dictionary. Only STUN URLs are
+// accepted because file data must never be relayed through a server.
 type ICEServer struct {
-	URLs       any    `json:"urls"` // string or []string; validated below
-	Username   string `json:"username,omitempty"`
-	Credential string `json:"credential,omitempty"`
+	URLs any `json:"urls"` // string or []string; validated below
 }
 
 // LoadFromEnv reads P2PTRANSFER_* variables and applies safe defaults.
@@ -59,7 +55,6 @@ func LoadFromEnv() (Config, error) {
 		Listen:         env("P2PTRANSFER_LISTEN", ":8080"),
 		PendingTTL:     2 * time.Minute,
 		SessionTTL:     12 * time.Hour,
-		TurnTTL:        1 * time.Hour,
 		LegalDir:       strings.TrimSpace(os.Getenv("P2PTRANSFER_LEGAL_DIR")),
 		PaddingMode:    PaddingModeDefault,
 		StatsFile:      filepath.Join(os.TempDir(), "p2ptransfer-stats"),
@@ -104,32 +99,6 @@ func LoadFromEnv() (Config, error) {
 	}
 	if (c.TLSCert == "") != (c.TLSKey == "") {
 		return c, errors.New("P2PTRANSFER_TLS_CERT and P2PTRANSFER_TLS_KEY must be set together")
-	}
-	if c.TurnTTL, err = envDuration("P2PTRANSFER_TURN_TTL", c.TurnTTL); err != nil {
-		return c, err
-	}
-	for _, raw := range strings.Split(os.Getenv("P2PTRANSFER_TURN_URLS"), ",") {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		if !strings.HasPrefix(raw, "turn:") && !strings.HasPrefix(raw, "turns:") {
-			return c, fmt.Errorf("P2PTRANSFER_TURN_URLS entry %q has an unsupported scheme (want turn or turns)", raw)
-		}
-		if len(raw) > 512 {
-			return c, errors.New("P2PTRANSFER_TURN_URLS entry is too long")
-		}
-		c.TurnURLs = append(c.TurnURLs, raw)
-	}
-	c.TurnSecret = os.Getenv("P2PTRANSFER_TURN_SECRET")
-	if (len(c.TurnURLs) == 0) != (c.TurnSecret == "") {
-		return c, errors.New("P2PTRANSFER_TURN_URLS and P2PTRANSFER_TURN_SECRET must be set together")
-	}
-	if c.TurnSecret != "" && (len(c.TurnSecret) < 16 || len(c.TurnSecret) > 512) {
-		return c, errors.New("P2PTRANSFER_TURN_SECRET must be 16-512 characters")
-	}
-	if c.TurnTTL > 24*time.Hour {
-		return c, errors.New("P2PTRANSFER_TURN_TTL must not exceed 24h")
 	}
 
 	for _, raw := range strings.Split(os.Getenv("P2PTRANSFER_PUBLIC_ORIGINS"), ",") {
@@ -201,9 +170,6 @@ func ValidateICEServers(list []ICEServer) error {
 		default:
 			return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d].urls must be a string or array of strings", i)
 		}
-		if len(s.Username) > 512 || len(s.Credential) > 512 {
-			return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d] credentials are too long", i)
-		}
 	}
 	return nil
 }
@@ -212,12 +178,12 @@ func validateICEURL(raw string) error {
 	if len(raw) == 0 || len(raw) > 512 {
 		return errors.New("ICE URL has invalid length")
 	}
-	for _, prefix := range []string{"stun:", "stuns:", "turn:", "turns:"} {
+	for _, prefix := range []string{"stun:", "stuns:"} {
 		if strings.HasPrefix(raw, prefix) && len(raw) > len(prefix) {
 			return nil
 		}
 	}
-	return fmt.Errorf("unsupported ICE URL %q", raw)
+	return fmt.Errorf("unsupported ICE URL %q (only stun: and stuns: are allowed)", raw)
 }
 
 func env(key, fallback string) string {

@@ -4,10 +4,9 @@ const PATH_KEYS = Object.freeze({
   checking: 'app.connectionPath.checking',
   'direct-local': 'app.connectionPath.directLocal',
   'direct-nat': 'app.connectionPath.directNat',
-  relay: 'app.connectionPath.relay',
   unavailable: 'app.connectionPath.unavailable',
 });
-const CANDIDATE_TYPES = new Set(['host', 'srflx', 'prflx', 'relay']);
+const CANDIDATE_TYPES = new Set(['host', 'srflx', 'prflx']);
 
 function reportList(stats) {
   const list = [];
@@ -44,7 +43,6 @@ export function classifySelectedCandidatePair(stats) {
   const localType = lookup.get(pair.localCandidateId)?.candidateType;
   const remoteType = lookup.get(pair.remoteCandidateId)?.candidateType;
   if (!CANDIDATE_TYPES.has(localType) || !CANDIDATE_TYPES.has(remoteType)) return null;
-  if (localType === 'relay' || remoteType === 'relay') return 'relay';
   if (localType === 'srflx' || localType === 'prflx' || remoteType === 'srflx' || remoteType === 'prflx') return 'direct-nat';
   return 'direct-local';
 }

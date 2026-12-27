@@ -2,11 +2,7 @@ package webapp
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha1"
-	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -31,7 +27,7 @@ func newTestServer(t *testing.T, legalDir string) *httptest.Server {
 		LegalDir:      legalDir,
 		ICEServers: []config.ICEServer{
 			{URLs: []any{"stun:stun.example.test:3478"}},
-			{URLs: "turn:turn.example.test:3478", Username: "u", Credential: "c"},
+			{URLs: "stuns:stun.example.test:5349"},
 		},
 		MaxRooms:       10,
 		MaxConnections: 20,
@@ -394,9 +390,7 @@ func TestConfigEndpoint(t *testing.T) {
 	_, body := get(t, ts.URL+"/api/config")
 	var cfg struct {
 		ICEServers []struct {
-			URLs       any    `json:"urls"`
-			Username   string `json:"username"`
-			Credential string `json:"credential"`
+			URLs any `json:"urls"`
 		} `json:"iceServers"`
 		MaxClients  int    `json:"maxClients"`
 		PendingTTL  int64  `json:"pendingTtl"`
@@ -587,64 +581,4 @@ func TestStatsEndpoint(t *testing.T) {
 	if body != `{"enabled":true,"completedTransfers":"2","activeSessions":"0"}` {
 		t.Fatalf("updated stats body = %s", body)
 	}
-}
-
-func TestTurnRESTCredentialsAreShortLived(t *testing.T) {
-	t.Parallel()
-	cfg := config.Config{
-		SessionSecret: bytes.Repeat([]byte{2}, 32),
-		PendingTTL:    2 * time.Minute, SessionTTL: 12 * time.Hour,
-		ICEServers: []config.ICEServer{{URLs: "stun:stun.example.test:3478"}},
-		TurnURLs:   []string{"turn:turn.example.test:3478", "turns:turn.example.test:5349"},
-		TurnSecret: "turn-shared-secret-value",
-		TurnTTL:    20 * time.Minute,
-	}
-	hub := signaling.NewHub(cfg, nil)
-	srv, err := New(cfg, hub)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := srv.apiConfigBytes()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var parsed struct {
-		ICEServers []struct {
-			URLs       any    `json:"urls"`
-			Username   string `json:"username"`
-			Credential string `json:"credential"`
-		} `json:"iceServers"`
-	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
-		t.Fatal(err)
-	}
-	if len(parsed.ICEServers) != 2 {
-		t.Fatalf("expected static STUN + generated TURN, got %d", len(parsed.ICEServers))
-	}
-	turn := parsed.ICEServers[1]
-	if turn.Username == "" || turn.Credential == "" {
-		t.Fatalf("missing generated TURN credentials: %+v", turn)
-	}
-	var expiry int64
-	if _, err := fmt.Sscanf(turn.Username, "%d:p2ptransfer", &expiry); err != nil {
-		t.Fatalf("unexpected TURN username %q: %v", turn.Username, err)
-	}
-	now := time.Now().Add(20 * time.Minute).Unix()
-	if expiry < now-5 || expiry > now+5 {
-		t.Fatalf("TURN expiry %d not ~20m from now (%d)", expiry, now)
-	}
-	mac := hmac.New(sha1.New, []byte(cfg.TurnSecret))
-	mac.Write([]byte(turn.Username))
-	want := base64.StdEncoding.EncodeToString(mac.Sum(nil))
-	if turn.Credential != want {
-		t.Fatalf("TURN credential mismatch: got %q want %q", turn.Credential, want)
-	}
-	if strings.Contains(string(body), cfg.TurnSecret) || strings.Contains(string(body), string(cfg.SessionSecret)) {
-		t.Fatal("config leaked a long-term secret")
-	}
-	urls, ok := turn.URLs.([]any)
-	if !ok || len(urls) != 2 {
-		t.Fatalf("TURN urls not an array: %#v", turn.URLs)
-	}
-	hub.Close()
 }

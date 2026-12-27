@@ -335,7 +335,7 @@ test('key setup run keeps real elapsed time for a slow task and can be cancelled
   assert.equal(timeout, null);
 });
 
-test('candidate pair classification reports direct, NAT traversal and relay paths without addresses', () => {
+test('candidate pair classification reports direct and NAT traversal paths without addresses', () => {
   const stats = (localType, remoteType, extra = {}) => new Map([
     ['T', { id: 'T', type: 'transport', selectedCandidatePairId: 'P', ...extra.transport }],
     ['P', { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', nominated: true, state: 'succeeded', ...extra.pair }],
@@ -345,8 +345,8 @@ test('candidate pair classification reports direct, NAT traversal and relay path
   assert.equal(classifySelectedCandidatePair(stats('host', 'host')), 'direct-local');
   assert.equal(classifySelectedCandidatePair(stats('srflx', 'host')), 'direct-nat');
   assert.equal(classifySelectedCandidatePair(stats('host', 'prflx')), 'direct-nat');
-  assert.equal(classifySelectedCandidatePair(stats('host', 'relay')), 'relay');
-  assert.equal(classifySelectedCandidatePair(stats('relay', 'relay')), 'relay');
+  assert.equal(classifySelectedCandidatePair(stats('host', 'relay')), null);
+  assert.equal(classifySelectedCandidatePair(stats('relay', 'relay')), null);
   assert.equal(classifySelectedCandidatePair(stats('host', 'host', { transport: { selectedCandidatePairId: 'missing' } })), 'direct-local');
   assert.equal(classifySelectedCandidatePair(stats(undefined, 'host')), null);
   assert.equal(classifySelectedCandidatePair(new Map()), null);
@@ -358,12 +358,12 @@ test('candidate pair classification reports direct, NAT traversal and relay path
     ['R', { id: 'R', type: 'remote-candidate', candidateType: 'host' }],
   ]);
   assert.equal(classifySelectedCandidatePair(noTransport), 'direct-local');
-  assert.equal(normalizeConnectionPath('relay'), 'relay');
+  assert.equal(normalizeConnectionPath('direct-nat'), 'direct-nat');
+  assert.equal(normalizeConnectionPath('relay'), 'unavailable');
   assert.equal(normalizeConnectionPath('bogus'), 'unavailable');
   assert.equal(normalizeConnectionPath(null), 'unavailable');
   assert.equal(connectionPathKey('direct-local'), 'app.connectionPath.directLocal');
   assert.equal(connectionPathKey('direct-nat'), 'app.connectionPath.directNat');
-  assert.equal(connectionPathKey('relay'), 'app.connectionPath.relay');
   assert.equal(connectionPathKey('unknown'), 'app.connectionPath.unavailable');
 });
 
@@ -377,12 +377,12 @@ test('connection path events update only the matching host client and the guest 
   host.clients = new Map([[first.key, first], [second.key, second]]);
   let hostUpdates = 0;
   host.updateClientProgressUI = () => { hostUpdates += 1; };
-  host.onClientEvent(first, 'connection-path', { state: 'relay' });
-  assert.equal(first.connectionPath, 'relay');
+  host.onClientEvent(first, 'connection-path', { state: 'direct-nat' });
+  assert.equal(first.connectionPath, 'direct-nat');
   assert.equal(second.connectionPath, 'checking');
   assert.equal(hostUpdates, 1);
   host.onClientEvent(second, 'connection-path', { state: 'direct-local' });
-  assert.equal(first.connectionPath, 'relay');
+  assert.equal(first.connectionPath, 'direct-nat');
   assert.equal(second.connectionPath, 'direct-local');
   host.onClientEvent(second, 'connection-path', { state: 'invalid' });
   assert.equal(second.connectionPath, 'unavailable');

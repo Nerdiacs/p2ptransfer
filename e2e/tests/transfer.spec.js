@@ -200,7 +200,7 @@ test('disclaimer is shown on every fresh send visit before any key or link exist
   await expect(page.locator('.link-state')).toHaveCount(0);
   await expect(page.getByText('IP addresses are visible')).toBeVisible();
   const disclaimerText = await page.locator('.disclaimer-panel').innerText();
-  expect(disclaimerText).not.toMatch(/STUN|TURN|hole[- ]punch/i);
+  expect(disclaimerText).not.toMatch(/STUN|TURN|hole[- ]punch|server relay/i);
   await expect(page.locator('input[type=file]')).toHaveCount(0);
   await expect(page.locator('#link-input')).toHaveCount(0);
   await page.reload();
@@ -285,7 +285,7 @@ test('guest setup stays key-only and connection state is shown per client after 
   await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
   await expect(guest.page.locator('.guest-requirement')).toBeVisible({ timeout: 25000 });
   await expect(guest.page.locator('.guest-requirement')).toContainText('Connection setup needs the server');
-  expect(await guest.page.locator('.guest-requirement').innerText()).not.toMatch(/STUN|TURN|hole[- ]punch/i);
+  expect(await guest.page.locator('.guest-requirement').innerText()).not.toMatch(/STUN|TURN|hole[- ]punch|server relay/i);
   await expect(guest.page.getByRole('button', { name: 'Accept & receive' })).toBeVisible({ timeout: 25000 });
   const acceptedRow = host.page.locator('.client-row.is-accepted');
   await expect(acceptedRow.locator('.connection-path')).toContainText('Direct connection', { timeout: 25000 });

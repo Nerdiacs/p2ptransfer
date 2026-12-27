@@ -11,10 +11,10 @@ P2PTransfer is a small, self-hostable web tool for sending files directly from o
 - Metadata is stripped locally by default with one on/off control per file and a global all-files control next to Accept all. Pending rows show Strip Metadata, Metadata, Accept and Deny; accepted rows show Preview, Metadata and Remove with no status badge. Supported image, audio and media formats are detected by content; unsupported files are sent unchanged only after explicit confirmation. Accepted metadata choices stay locked.
 - Size padding is configured by the operator through `P2PTRANSFER_PADDING_MODE` (`disabled`, `balanced`, or `strong`); it is not exposed in the browser UI.
 - Pause/resume and transport/relay hiccups recover from committed bytes with fresh epoch keys while both tabs stay open. The host can pause one client or toggle all clients with one button whose label changes between Pause all and Resume all. The client list keeps disconnected clients greyed out until removed.
-- Connection and relay copy avoids STUN/TURN jargon: the UI explains that the P2PTransfer server helps browsers connect and can relay encrypted traffic when a firewall blocks a direct route, without ever reading file contents, filenames, or keys.
+- Connection copy avoids STUN/TURN/relay jargon: the UI explains that the P2PTransfer server only helps browsers find each other and open a direct connection through firewalls, and never receives or transfers file data. If a firewall blocks the direct connection, the transfer cannot start.
 - English and German UI, browser-locale detection, optional operator-supplied privacy/imprint pages.
 
-Read [docs/threat-model.md](docs/threat-model.md) for what is and is not protected. In short: no accounts, no cookies/tracking, no file upload; P2P exposes IP addresses, the relay/STUN/TURN can observe signaling metadata, WebRTC is not Tor-safe, and a malicious publisher of the served JavaScript can compromise any web app.
+Read [docs/threat-model.md](docs/threat-model.md) for what is and is not protected. In short: no accounts, no cookies/tracking, no file upload; P2P exposes IP addresses, the server/STUN can observe signaling metadata, WebRTC is not Tor-safe, and a malicious publisher of the served JavaScript can compromise any web app.
 
 ## Quick start
 
@@ -46,7 +46,7 @@ docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   -p 8080:8080 -e P2PTRANSFER_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 p2ptransfer:local
 ```
 
-Open a host tab at `http://localhost:8080/send`, add files, and share the invite link with one or more client tabs/browsers. Without configured STUN/TURN the browsers connect using host candidates; this works on localhost/LAN. For transfers across NATs configure ICE servers (below).
+Open a host tab at `http://localhost:8080/send`, add files, and share the invite link with one or more client tabs/browsers. Without a configured STUN server the browsers connect using host candidates; this works on localhost/LAN. For transfers across NATs configure STUN servers (below). Files are never relayed through a server; if direct hole punching fails, the transfer cannot start.
 
 ## Configuration
 
@@ -57,8 +57,7 @@ All settings are environment variables. Defaults are safe for local evaluation.
 | `P2PTRANSFER_LISTEN` | `:8080` | Listen address. |
 | `P2PTRANSFER_PUBLIC_ORIGINS` | empty (same Host allowed) | Comma-separated browser origins allowed for WebSocket upgrades, e.g. `https://send.example.org`. Use exact scheme+host(+port), no path. |
 | `P2PTRANSFER_TLS_CERT`, `P2PTRANSFER_TLS_KEY` | empty | Optional PEM files to serve TLS directly (both or neither). Otherwise terminate TLS in front. HSTS is emitted only for TLS requests. |
-| `P2PTRANSFER_ICE_SERVERS` | `[]` | JSON array of `RTCIceServer` objects, e.g. `[{"urls":["stun:stun.example.org:3478"]},{"urls":"turn:turn.example.org:3478","username":"u","credential":"p"}]`. Self-hosted coturn recommended. No third-party ICE servers are contacted by default. |
-| `P2PTRANSFER_TURN_URLS`, `P2PTRANSFER_TURN_SECRET`, `P2PTRANSFER_TURN_TTL` | empty, empty, `1h` | Optional coturn REST-auth (`use-auth-secret`) credentials. Set URLs and secret together; `/api/config` returns a per-request username `<expiryUnix>:p2ptransfer` and `base64(HMAC-SHA1(secret, username))`, valid for `TURN_TTL` (max 24h). The shared secret never reaches browsers. URLs must be `turn:`/`turns:`. |
+| `P2PTRANSFER_ICE_SERVERS` | `[]` | JSON array of STUN-only `RTCIceServer` objects, e.g. `[{"urls":["stun:stun.example.org:3478"]}]`. Only `stun:` and `stuns:` URLs are accepted; `turn:`/`turns:` URLs are rejected because file data is never relayed through a server. No third-party ICE servers are contacted by default. |
 | `P2PTRANSFER_SESSION_SECRET` | random per start | 32 bytes as unpadded base64url for signing guest resume tickets. Tickets authorize only existing live sessions and never recreate state after relay restart or host close. Generate with `openssl rand -base64 43 | tr '+/' '-_' | tr -d '='`. |
 | `P2PTRANSFER_PENDING_TTL` | `2m` | Time the host has to accept/reject a pending client request. |
 | `P2PTRANSFER_SESSION_TTL` | `12h` | Guest resume-ticket lifetime. It does not expire active sessions or the host's invite link. |
@@ -73,7 +72,7 @@ All settings are environment variables. Defaults are safe for local evaluation.
 - Serve over HTTPS (terminate at a reverse proxy or mount TLS cert/key). Web Crypto requires a secure context.
 - Set `P2PTRANSFER_PUBLIC_ORIGINS` to the exact HTTPS origin(s). Keep `P2PTRANSFER_TRUST_PROXY` off unless your proxy strips incoming `X-Forwarded-For`.
 - Set a stable random `P2PTRANSFER_SESSION_SECRET` for guest resume-ticket verification. Room/session state is never restored across relay restarts; the host starts a new room.
-- Configure self-hosted STUN/TURN. Symmetric NATs need TURN; TURN relays encrypted traffic and sees IPs/volume. Prefer `P2PTRANSFER_TURN_URLS` + `P2PTRANSFER_TURN_SECRET` (coturn `static-auth-secret`/`use-auth-secret`) over long-lived static credentials in `P2PTRANSFER_ICE_SERVERS`.
+- Configure a self-hosted STUN server for firewall traversal. There is no TURN relay fallback by design: file data never travels through a server, so transfers behind firewalls that block direct hole punching cannot start.
 - Supply legal pages if your jurisdiction requires them. Landing and privacy copy disclose what the relay sees.
 - The aggregate transfer counter is enabled by default at `<temp>/p2ptransfer-stats` (for example `/tmp/p2ptransfer-stats`). For durable counts across restarts/reboots, set `P2PTRANSFER_STATS_FILE` to a path on a writable persistent volume and mount its parent writable; set it to an empty string to disable stats. Only one integer is stored; deleting it intentionally resets the completed count. Values are not unique users and can be inflated by scripted hosts.
 - Keep the container non-root/read-only/no-capabilities, disable access logging of room URLs (`/receive/...`) or redact paths, and publish reproducible builds.
@@ -161,4 +160,4 @@ If Docker is not available in a development sandbox, first build the release ass
 
 ## Known limitations
 
-See [docs/threat-model.md](docs/threat-model.md). Highlights: no Tor/network anonymity; no post-quantum security; reload loses keys and resume; large files depend on browser memory; supported image/audio/media metadata is inspected; unsupported formats require explicit unchanged confirmation; no folder/archive transfers; no mobile background guarantee; traffic volume/timing remains observable; the host must actually compare the verification code out of band; WebRTC may fail without STUN/TURN; TURN sees encrypted traffic metadata.
+See [docs/threat-model.md](docs/threat-model.md). Highlights: no Tor/network anonymity; no post-quantum security; reload loses keys and resume; large files depend on browser memory; supported image/audio/media metadata is inspected; unsupported formats require explicit unchanged confirmation; no folder/archive transfers; no mobile background guarantee; traffic volume/timing remains observable; the host must actually compare the verification code out of band; WebRTC may fail without STUN or when firewalls block direct connections, and server-side file relay is intentionally unsupported.

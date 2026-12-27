@@ -11,7 +11,7 @@ import (
 var envKeys = []string{
 	"P2PTRANSFER_LISTEN", "P2PTRANSFER_PUBLIC_ORIGINS", "P2PTRANSFER_LEGAL_DIR", "P2PTRANSFER_ICE_SERVERS", "P2PTRANSFER_SESSION_SECRET",
 	"P2PTRANSFER_PENDING_TTL", "P2PTRANSFER_SESSION_TTL", "P2PTRANSFER_TRUST_PROXY", "P2PTRANSFER_TLS_CERT",
-	"P2PTRANSFER_TLS_KEY", "P2PTRANSFER_TURN_URLS", "P2PTRANSFER_TURN_SECRET", "P2PTRANSFER_TURN_TTL", "P2PTRANSFER_MAX_ROOMS", "P2PTRANSFER_MAX_CONNECTIONS",
+	"P2PTRANSFER_TLS_KEY", "P2PTRANSFER_MAX_ROOMS", "P2PTRANSFER_MAX_CONNECTIONS",
 	"P2PTRANSFER_PADDING_MODE", "P2PTRANSFER_STATS_FILE",
 }
 
@@ -73,7 +73,7 @@ func TestValidEnvironment(t *testing.T) {
 	t.Setenv("P2PTRANSFER_SESSION_SECRET", strings.Repeat("A", 43))
 	t.Setenv("P2PTRANSFER_TLS_CERT", "/cert.pem")
 	t.Setenv("P2PTRANSFER_TLS_KEY", "/key.pem")
-	t.Setenv("P2PTRANSFER_ICE_SERVERS", `[{"urls":["stun:stun.example:3478"]},{"urls":"turns:turn.example:5349","username":"u","credential":"p"}]`)
+	t.Setenv("P2PTRANSFER_ICE_SERVERS", `[{"urls":["stun:stun.example:3478"]},{"urls":"stuns:stun.example:5349"}]`)
 	cfg, err := LoadFromEnv()
 	if err != nil {
 		t.Fatal(err)
@@ -134,8 +134,8 @@ func TestInvalidEnvironment(t *testing.T) {
 		{"ice bad scheme", "P2PTRANSFER_ICE_SERVERS", `[{"urls":"http://example"}]`},
 		{"ice bad url array", "P2PTRANSFER_ICE_SERVERS", `[{"urls":[1]}]`},
 		{"ice trailing", "P2PTRANSFER_ICE_SERVERS", `[{"urls":"stun:x"}] []`},
-		{"turn urls without secret", "P2PTRANSFER_TURN_URLS", "turn:turn.example:3478"},
-		{"turn secret without urls", "P2PTRANSFER_TURN_SECRET", "0123456789abcdef"},
+		{"ice turn rejected", "P2PTRANSFER_ICE_SERVERS", `[{"urls":"turn:turn.example:3478"}]`},
+		{"ice turns rejected", "P2PTRANSFER_ICE_SERVERS", `[{"urls":["turns:turn.example:5349"]}]`},
 		{"bad padding mode", "P2PTRANSFER_PADDING_MODE", "off"},
 	}
 	for _, tc := range cases {
@@ -149,53 +149,21 @@ func TestInvalidEnvironment(t *testing.T) {
 	}
 }
 
-func TestTurnRESTConfiguration(t *testing.T) {
-	clearEnv(t)
-	t.Setenv("P2PTRANSFER_TURN_URLS", "turn:turn.example:3478, turns:turn.example:5349")
-	t.Setenv("P2PTRANSFER_TURN_SECRET", "0123456789abcdef-shared")
-	t.Setenv("P2PTRANSFER_TURN_TTL", "15m")
-	cfg, err := LoadFromEnv()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(cfg.TurnURLs) != 2 || cfg.TurnSecret != "0123456789abcdef-shared" || cfg.TurnTTL != 15*time.Minute {
-		t.Fatalf("unexpected turn config: %+v", cfg)
-	}
-
-	clearEnv(t)
-	t.Setenv("P2PTRANSFER_TURN_URLS", "stun:example")
-	t.Setenv("P2PTRANSFER_TURN_SECRET", "0123456789abcdef-shared")
-	if _, err := LoadFromEnv(); err == nil {
-		t.Fatal("non-turn URL accepted")
-	}
-	clearEnv(t)
-	t.Setenv("P2PTRANSFER_TURN_URLS", "turn:turn.example")
-	t.Setenv("P2PTRANSFER_TURN_SECRET", "short")
-	if _, err := LoadFromEnv(); err == nil {
-		t.Fatal("short TURN secret accepted")
-	}
-	clearEnv(t)
-	t.Setenv("P2PTRANSFER_TURN_URLS", "turn:turn.example")
-	t.Setenv("P2PTRANSFER_TURN_SECRET", "0123456789abcdef-shared")
-	t.Setenv("P2PTRANSFER_TURN_TTL", "25h")
-	if _, err := LoadFromEnv(); err == nil {
-		t.Fatal("overlong TURN TTL accepted")
-	}
-}
-
 func TestValidateICEServersBounds(t *testing.T) {
 	if err := ValidateICEServers([]ICEServer{{URLs: "stun:example"}}); err != nil {
 		t.Fatal(err)
+	}
+	if err := ValidateICEServers([]ICEServer{{URLs: "stuns:example"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateICEServers([]ICEServer{{URLs: "turn:turn.example:3478"}}); err == nil {
+		t.Fatal("TURN URL accepted")
 	}
 	if err := ValidateICEServers([]ICEServer{{URLs: ""}}); err == nil {
 		t.Fatal("empty URL accepted")
 	}
 	if err := ValidateICEServers([]ICEServer{{URLs: "stun:"}}); err == nil {
 		t.Fatal("empty host accepted")
-	}
-	long := strings.Repeat("a", 513)
-	if err := ValidateICEServers([]ICEServer{{URLs: "stun:example", Username: long}}); err == nil {
-		t.Fatal("overlong username accepted")
 	}
 	many := make([]any, 9)
 	for i := range many {

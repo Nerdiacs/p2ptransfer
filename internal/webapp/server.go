@@ -3,9 +3,6 @@ package webapp
 
 import (
 	"bytes"
-	"crypto/hmac"
-	"crypto/sha1"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -234,18 +231,10 @@ type apiLegalFlags struct {
 	Imprint bool `json:"imprint"`
 }
 
-// apiConfigBytes builds the public browser config. When TURN REST credentials
-// are configured, a short-lived username/credential pair is generated per
-// request so long-term TURN secrets never reach the browser.
+// apiConfigBytes builds the public browser config. Only STUN servers are
+// accepted, so browser file data can never be relayed through a server.
 func (s *Server) apiConfigBytes() ([]byte, error) {
-	ice := append([]config.ICEServer(nil), s.cfg.ICEServers...)
-	if len(s.cfg.TurnURLs) > 0 && s.cfg.TurnSecret != "" {
-		username := fmt.Sprintf("%d:p2ptransfer", time.Now().Add(s.cfg.TurnTTL).Unix())
-		mac := hmac.New(sha1.New, []byte(s.cfg.TurnSecret))
-		_, _ = mac.Write([]byte(username))
-		credential := base64.StdEncoding.EncodeToString(mac.Sum(nil))
-		ice = append(ice, config.ICEServer{URLs: append([]string(nil), s.cfg.TurnURLs...), Username: username, Credential: credential})
-	}
+	ice := append([]config.ICEServer{}, s.cfg.ICEServers...)
 	api := struct {
 		ICEServers  []config.ICEServer `json:"iceServers"`
 		MaxClients  int                `json:"maxClients"`

@@ -18,7 +18,6 @@ This document is normative for security reviews. `SECURITY.md` lists the concret
 | Guest browser | Trusted endpoint | Received files after auth, keys, host IP (P2P) | - |
 | Go relay | **Untrusted for content** | IPs, room ID, guest public key, SDP/ICE, timing, sizes of control frames, ticket, connection presence; with stats enabled, one completion report per accepted session and aggregate live/completed counters | Host public key (URL fragment), shared secret, verification code, manifest, filenames, file bytes, hashes, decryption keys, file counts |
 | STUN server | Untrusted | Requester public IP/port and timing | File content/keys |
-| TURN server (optional) | Untrusted, sees traffic volume | IPs, timing, encrypted DTLS/app-layer frames (all data records are fixed size; padding/noise encrypted) | Plaintext, manifest, keys |
 | Network observer | Untrusted | Encrypted WebSocket and WebRTC traffic, traffic volumes/timing | Payload content; exact size is obscured within padding bounds |
 | Malicious link holder / pending client | Untrusted until verified | The link (room ID + host public key) and their own keys; must be accepted by host | Files until accepted and authenticated; other clients' identities or sessions |
 | Malicious accepted client | Trusted to receive the manifest/files the host chose to send | Data host sends to that client | Other clients' sessions/keys; cannot send data frames to host |
@@ -44,7 +43,7 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 - A malicious relay can still deny service (drop/block signaling), which is unavoidable without an anonymous independent channel.
 
 ### T3. Eavesdropper / traffic analysis
-- Application-layer E2E sits above DTLS; TURN or a compromised relay cannot decrypt.
+- Application-layer E2E sits above DTLS; a compromised signaling server cannot decrypt file traffic because all file bytes stay on the direct browser-to-browser WebRTC connection. No TURN relay is allowed, so file data never passes through a server.
 - Records are fixed 16 KiB; manifests/control are bucket-padded; random NOISE records and in-record random padding are indistinguishable from data without keys (all authenticated ciphertext).
 - Padding mode adds a random percentage per attempt so repeated sends of the same file differ in wire size. Exact size is not revealed; however total volume is bounded by the extra cap and timing/throughput can still leak coarse information. Constant-rate shaping and cover traffic are out of scope.
 - Filename lengths and file counts are hidden within encrypted control-frame buckets only up to bucket granularity (256/1024/4096/16384/65536 bytes). The bucket is visible to a network observer. Number of data records over time reveals approximate total volume and duration.
@@ -107,7 +106,7 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 
 ## Non-goals / residual risks
 
-- **No network anonymity.** P2P reveals IPs to the peer, relay, STUN, and optional TURN. **Tor is not supported:** Tor Browser cannot tunnel WebRTC UDP through Tor; enabling WebRTC can leak the real IP. A future Tor-safe mode would need an E2E-encrypted relay over WebSocket through an onion service (not P2P), with relay-visible traffic analysis.
+- **No network anonymity.** P2P reveals IPs to the peer, relay, and STUN. **Tor is not supported:** Tor Browser cannot tunnel WebRTC UDP through Tor; enabling WebRTC can leak the real IP. A future Tor-safe mode would need an E2E-encrypted relay over WebSocket through an onion service (not P2P), with relay-visible traffic analysis.
 - **No post-quantum confidentiality.** X25519/ML-KEM hybrids are not available in interoperable Web Crypto without extra JS libraries; P-256 ephemeral keys protect current sessions only. Persistent host-session links and forward secrecy limit exposure, but harvest-now/decrypt-later is not addressed.
 - **Page reload loses the session and resume capability.** Both tabs must stay open; resume is in-memory only. Reloading the host closes the room and every client session.
 - **Large files depend on browser storage, memory, and disk space.** OPFS staging avoids a single in-memory file copy on supported secure-context browsers, but quota/eviction/write failures and browser resource limits apply; unsupported browsers use the in-memory Blob path. Save from staging performs a local copy. Preview decodes media in the browser and inherits decoder/memory limits (T11). Tabs can be throttled/suspended in background; keep them visible.
@@ -116,4 +115,4 @@ End-to-end encryption runs in code delivered by the web origin. An attacker who 
 - **Multiple clients share one link while the host is active.** Up to 20 clients can receive files concurrently; the host must approve each one and sees each client's IP through its P2P connection. Clients do not learn other clients' identities from the relay, but each client downloads a full independent encrypted copy. Closing the host page ends the link and all sessions.
 - **Compromised endpoints, browser 0-days, malicious extensions, and a malicious code publisher** are out of scope cryptographically.
 - **The relay can deny service, correlate connections, and observe signaling metadata.** It cannot read content if endpoints and served code are honest. With stats enabled it also sees coarse aggregate completion timing and current live-session counts; the counts are not unique users and can be inflated.
-- **ICE/TURN availability:** without a configured STUN/TURN service, only LAN/localhost candidates may connect. Operators choosing third-party STUN/TURN reveal user IPs to those parties.
+- **STUN availability and no relay fallback:** without a configured STUN service, only LAN/localhost candidates may connect. Because file data never goes through a server, direct hole punching must succeed; strict NAT/firewall combinations fail instead of falling back to TURN. Operators choosing third-party STUN servers reveal user IPs to those parties.
