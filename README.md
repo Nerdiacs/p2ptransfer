@@ -65,7 +65,7 @@ All settings are env vars; defaults are safe for local use.
 | `P2PTRANSFER_PUBLIC_ORIGINS` | empty (same Host allowed) | Comma-separated origins allowed for WebSocket upgrades; exact scheme+host(+port), no path. |
 | `P2PTRANSFER_TLS_CERT`, `P2PTRANSFER_TLS_KEY` | empty | Optional PEM files for direct TLS (both or neither); otherwise terminate TLS in front. HSTS only on TLS. |
 | `P2PTRANSFER_STUN_URL` | empty (disabled) | Public URL of built-in STUN Binding service, e.g. `stun:transfer.example.org:3478`. One `stun:` URI (DNS, IPv4 or bracketed IPv6, optional port); rejects `stuns:`, TURN, credentials, path/query/fragment. Binding-only UDP 3478; no file relay. |
-| `P2PTRANSFER_SESSION_SECRET` | random per start | 32 bytes unpadded base64url for guest resume tickets (live sessions only; never recreate state). Generate: `openssl rand -base64 43 \| tr '+/' '-_' \| tr -d '='`. |
+| `P2PTRANSFER_SESSION_SECRET` | random per start | 32 bytes unpadded base64url for guest resume tickets (live sessions only; never recreate state). Generate: `openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '='`. |
 | `P2PTRANSFER_PENDING_TTL` | `2m` | Time host has to accept/reject a pending client. |
 | `P2PTRANSFER_SESSION_TTL` | `12h` | Guest resume-ticket lifetime; does not expire active sessions or the host link. |
 | `P2PTRANSFER_MAX_ROOMS`, `P2PTRANSFER_MAX_CONNECTIONS` | `5000`, `10000` | Global in-memory limits. |
