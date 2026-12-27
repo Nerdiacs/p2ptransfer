@@ -124,7 +124,7 @@ export default {
   'app.preparingTitle': 'Link wird vorbereitet',
   'app.preparingBody': 'Ein frisches Schlüsselpaar wird erzeugt und der Vermittlungsraum geöffnet…',
   'app.roomError': 'Die Vermittlung ist nicht erreichbar. Bitte erneut versuchen.',
-  'app.roomOffline': 'Die Verbindung zur Vermittlung ging verloren. Aktive Direktübertragungen können weiterlaufen, aber der Link ist offline und neue Clients können nicht beitreten. Sitzung beenden und neu starten.',
+  'app.roomOffline': 'Serververbindung verloren. Es wird automatisch neu verbunden und ein neuer Link erzeugt. Ein bisheriger Link ist ungültig.',
   'app.cancel': 'Abbrechen',
   'app.retryLink': 'Neuen Link erzeugen',
   'app.linkTitle': 'Einladungslink',

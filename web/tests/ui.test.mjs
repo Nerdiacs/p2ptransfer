@@ -6,6 +6,7 @@ import {
 import { MODES, buildScene, sceneLaneCount, scenePulseCount } from '../src/bg/scene.js';
 import { formatCount, parseCount } from '../src/app/format.js';
 import { loadStats } from '../src/app/config.js';
+import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../src/net/retry.js';
 
 test('file types collapse to coarse classes without exposing names', () => {
   assert.equal(fileKind('photo.PNG'), 'image');
@@ -93,6 +94,18 @@ test('formatCount uses locale grouping for large values', () => {
   assert.equal(formatCount(18446744073709551616n, 'en'), '-');
   assert.equal(formatCount(-1n, 'en'), '-');
   assert.equal(formatCount('123', 'en'), '-');
+});
+
+test('relay retry backoff grows exponentially, applies bounded jitter and caps the delay', () => {
+  assert.equal(relayRetryDelay(1, () => 0.5), 1000);
+  assert.equal(relayRetryDelay(2, () => 0.5), 2000);
+  assert.equal(relayRetryDelay(4, () => 0.5), 8000);
+  assert.equal(relayRetryDelay(20, () => 0.5), RELAY_RETRY_LIMITS.maxDelayMs);
+  assert.equal(relayRetryDelay(1, () => 0), 800);
+  assert.equal(relayRetryDelay(1, () => 1), 1200);
+  assert.equal(relayRetryDelay(5, () => 1), RELAY_RETRY_LIMITS.maxDelayMs);
+  assert.equal(relayRetryDelay(0, () => 0.5), 1000);
+  assert.equal(relayRetryDelay('bad', () => 0.5), 1000);
 });
 
 test('loadStats accepts only enabled strict decimal payloads', async () => {

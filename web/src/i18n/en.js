@@ -124,7 +124,7 @@ export default {
   'app.preparingTitle': 'Preparing the link',
   'app.preparingBody': 'Generating a fresh keypair and opening the relay room…',
   'app.roomError': 'The relay is not reachable. Try again.',
-  'app.roomOffline': 'The relay connection was lost. Active direct transfers can continue, but the link is offline and no new clients can join. End the session and start again.',
+  'app.roomOffline': 'Server connection lost. Reconnecting and creating a new link automatically. Any previous link is invalid.',
   'app.cancel': 'Cancel',
   'app.retryLink': 'Create new link',
   'app.linkTitle': 'Invite link',

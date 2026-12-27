@@ -555,6 +555,36 @@ test('a tampered client key changes the code and authentication blocks the trans
   await guest.context.close();
 });
 
+test('host relay loss replaces the invite link and registers a new room automatically', async ({ browser, relay }) => {
+  const context = await browser.newContext({ baseURL: relay.baseURL });
+  const page = await context.newPage();
+  const errors = trackErrors(page);
+  const sockets = [];
+  await page.routeWebSocket('**/ws', (ws) => {
+    const server = ws.connectToServer();
+    sockets.push({ ws, server });
+  });
+  await page.goto('/send');
+  await passDisclaimer(page);
+  const oldLink = await waitForLink(page);
+  expect(sockets.length).toBe(1);
+
+  await sockets[0].server.close({ code: 1011, reason: 'test outage' });
+  const notice = page.locator('.link-slot .link-offline');
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('Server connection lost');
+  await expect(page.locator('#link-input')).toHaveCount(0);
+  await expect(page.locator('.link-slot').getByRole('button', { name: 'Copy link' })).toHaveCount(0);
+
+  await expect(page.locator('#link-input')).toBeVisible({ timeout: 15000 });
+  const newLink = await waitForLink(page);
+  expect(newLink).not.toBe(oldLink);
+  expect(new URL(newLink).hash).toBe(new URL(oldLink).hash);
+  await expect(notice).toHaveCount(0);
+  await expectNoConsoleErrors(errors);
+  await context.close();
+});
+
 test('reject, guest decline, invalid link and rejected links behave safely', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const pngPath = writeFixture(dir, 'photo.png', buildPng());

@@ -1,11 +1,13 @@
-// Host controller: local file preparation, one persistent multi-client room,
-// per-client verification, and concurrent encrypted sessions.
+// Host controller: local file preparation, one persistent multi-client sharing
+// session (re-registering its relay room after outages), per-client
+// verification, and concurrent encrypted sessions.
 import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
 import { setNetStatus, setWindowTitle, errorText, setOverallProgress } from './chrome.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { RelaySocket } from '../net/signaling.js';
+import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../net/retry.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { sanitizeFilename } from '../core/manifest.js';
@@ -56,8 +58,12 @@ export class HostController {
     this.room = null;
     this.relay = null;
     this.connGen = 0;
-    this.wsOnline = false;
     this.roomAttempt = 0;
+    this.roomSeq = 0;
+    this.relayState = 'idle';
+    this.relayTimer = 0;
+    this.relayAttemptTimer = 0;
+    this.relayFailures = 0;
 
     this.clients = new Map();
     this.clientSeq = 0;
@@ -91,10 +97,12 @@ export class HostController {
     this.onWindowDragOver = (ev) => this.handleWindowDragOver(ev);
     this.onWindowDragLeave = (ev) => this.handleWindowDragLeave(ev);
     this.onWindowDrop = (ev) => this.handleWindowDrop(ev);
+    this.onWindowOnline = () => this.retryRelayNow();
     window.addEventListener('dragenter', this.onWindowDragEnter);
     window.addEventListener('dragover', this.onWindowDragOver);
     window.addEventListener('dragleave', this.onWindowDragLeave);
     window.addEventListener('drop', this.onWindowDrop);
+    window.addEventListener('online', this.onWindowOnline);
 
     this.worker = createAnalysisWorker();
     this.worker.onmessage = (ev) => this.onWorkerResult(ev.data);
@@ -168,7 +176,7 @@ export class HostController {
       try { c.session?.dispose(); } catch { /* ignore */ }
       c.session = null;
     }
-    if (this.relay && this.wsOnline) {
+    if (this.relay && this.relayState === 'online') {
       try { this.relay.send({ type: 'close' }); } catch { /* ignore */ }
     }
     this.dropRelay();
@@ -176,6 +184,7 @@ export class HostController {
     window.removeEventListener('dragover', this.onWindowDragOver);
     window.removeEventListener('dragleave', this.onWindowDragLeave);
     window.removeEventListener('drop', this.onWindowDrop);
+    window.removeEventListener('online', this.onWindowOnline);
     window.removeEventListener('resize', this.onWindowResize);
     this.layoutMq?.removeEventListener?.('change', this.onLayoutChange);
     if (this.paginationFrame) cancelAnimationFrame(this.paginationFrame);
@@ -423,18 +432,43 @@ export class HostController {
 
   // ---------------------------------------------------------------- room/relay
 
+  clearRelayTimers() {
+    if (this.relayTimer) { clearTimeout(this.relayTimer); this.relayTimer = 0; }
+    if (this.relayAttemptTimer) { clearTimeout(this.relayAttemptTimer); this.relayAttemptTimer = 0; }
+  }
+
   dropRelay() {
     this.connGen += 1;
+    this.clearRelayTimers();
     const relay = this.relay;
     this.relay = null;
-    this.wsOnline = false;
+    this.relayState = 'idle';
     if (relay) relay.close();
+  }
+
+  clientForRelay(id) {
+    if (!this.room || typeof id !== 'string') return null;
+    for (const c of this.clients.values()) {
+      if (c.relayKey === this.room.key && c.id === id) return c;
+    }
+    return null;
+  }
+
+  clientOnCurrentRoom(c) {
+    return Boolean(c && this.room && this.relayState === 'online' && c.relayKey === this.room.key);
+  }
+
+  sendClientDecision(roomKey, id, accept) {
+    if (!this.room || this.relayState !== 'online' || this.room.key !== roomKey) return;
+    this.relay?.send({ type: 'decision', client: id, accept });
   }
 
   async createRoom() {
     if (this.destroyed || !this.consented) return;
     const attempt = ++this.roomAttempt;
     this.dropRelay();
+    this.relayState = 'connecting';
+    this.relayFailures = 0;
     this.identity = null;
     this.room = null;
     this.phase = 'preparing';
@@ -448,6 +482,7 @@ export class HostController {
     } catch {
       if (attempt === this.roomAttempt && !this.destroyed) {
         this.phase = 'idle';
+        this.relayState = 'idle';
         this.notice = { key: 'app.roomError' };
         this.render();
       }
@@ -459,35 +494,88 @@ export class HostController {
   }
 
   openRoomRelay(attempt) {
+    if (this.destroyed || attempt !== this.roomAttempt) return;
+    this.clearRelayTimers();
     const gen = ++this.connGen;
+    if (this.relayState !== 'retrying') this.relayState = 'connecting';
     const relay = new RelaySocket({
       onOpen: () => {
         if (gen !== this.connGen || attempt !== this.roomAttempt) return;
-        this.wsOnline = true;
         relay.send({ type: 'create', v: 2 });
-        this.updateStatus();
       },
       onMessage: (msg) => {
         if (gen !== this.connGen || attempt !== this.roomAttempt) return;
-        this.handleRelayMessage(msg);
+        this.handleRelayMessage(msg, gen);
       },
       onClose: () => {
         if (gen !== this.connGen || attempt !== this.roomAttempt) return;
-        this.wsOnline = false;
-        this.handleRelayClose();
+        this.relayFailed(gen);
       },
     });
     this.relay = relay;
+    this.relayAttemptTimer = setTimeout(() => {
+      this.relayAttemptTimer = 0;
+      if (gen !== this.connGen || attempt !== this.roomAttempt) return;
+      this.relayFailed(gen);
+    }, RELAY_RETRY_LIMITS.attemptTimeoutMs);
     relay.connect();
   }
 
-  handleRelayMessage(msg) {
+  relayFailed(gen) {
+    if (gen !== this.connGen) return;
+    this.dropRelay();
+    this.handleRelayLost();
+  }
+
+  handleRelayLost() {
+    if (this.destroyed || this.phase === 'ended') return;
+    this.room = null;
+    for (const [key, c] of this.clients) {
+      if (c.pending) {
+        this.clients.delete(key);
+        continue;
+      }
+      c.peerOnline = false;
+      c.session?.noteSignal(false, false);
+    }
+    if (this.identity && (this.phase === 'preparing' || this.phase === 'waiting')) {
+      this.scheduleRelayRetry();
+    }
+    this.render();
+    this.updateStatus();
+    this.updateBg();
+    this.updateOverallUI();
+  }
+
+  scheduleRelayRetry(immediate = false) {
+    if (this.destroyed || !this.identity || (this.phase !== 'preparing' && this.phase !== 'waiting')) return;
+    this.clearRelayTimers();
+    this.relayState = 'retrying';
+    const delay = immediate ? 0 : relayRetryDelay(++this.relayFailures);
+    const attempt = this.roomAttempt;
+    this.relayTimer = setTimeout(() => {
+      this.relayTimer = 0;
+      if (this.destroyed || attempt !== this.roomAttempt || !this.identity) return;
+      this.openRoomRelay(attempt);
+    }, delay);
+  }
+
+  retryRelayNow() {
+    if (this.destroyed || this.relayState !== 'retrying' || !this.relayTimer) return;
+    this.scheduleRelayRetry(true);
+  }
+
+  handleRelayMessage(msg, gen) {
     if (this.destroyed) return;
     switch (msg.type) {
       case 'created': {
-        if (this.phase !== 'preparing' || !this.identity || typeof msg.room !== 'string' || !ID_RE.test(msg.room)) return;
+        if ((this.phase !== 'preparing' && this.phase !== 'waiting') || !this.identity || typeof msg.room !== 'string' || !ID_RE.test(msg.room)) return;
+        this.clearRelayTimers();
         const link = `${location.origin}/t/${msg.room}#k=${b64uEncode(this.identity.publicKeyRaw)}`;
-        this.room = { id: msg.room, link, online: true };
+        this.roomSeq += 1;
+        this.room = { id: msg.room, link, key: this.roomSeq };
+        this.relayState = 'online';
+        this.relayFailures = 0;
         this.phase = 'waiting';
         this.notice = null;
         this.render();
@@ -495,22 +583,24 @@ export class HostController {
         this.updateStatus();
         return;
       }
-      case 'request':
-        if (this.phase !== 'waiting' && this.phase !== 'preparing') return;
+      case 'request': {
+        if (this.phase !== 'waiting' || !this.room) return;
         if (typeof msg.client !== 'string' || !ID_RE.test(msg.client)) return;
-        void this.addPendingClient(msg.client, msg.pub);
+        const room = this.room;
+        void this.addPendingClient(msg.client, msg.pub, room.key, room.id);
         return;
+      }
       case 'accepted': {
         if (typeof msg.client !== 'string') return;
-        const c = this.clients.get(msg.client);
+        const c = this.clientForRelay(msg.client);
         if (c && c.pending && !c.session) this.startClientSession(c);
         return;
       }
       case 'request_closed': {
         if (typeof msg.client !== 'string') return;
-        const c = this.clients.get(msg.client);
+        const c = this.clientForRelay(msg.client);
         if (c && c.pending) {
-          this.clients.delete(msg.client);
+          this.clients.delete(c.key);
           this.render();
           this.updateStatus();
           this.updateBg();
@@ -520,7 +610,7 @@ export class HostController {
       }
       case 'signal': {
         if (typeof msg.client !== 'string' || typeof msg.data !== 'string') return;
-        const c = this.clients.get(msg.client);
+        const c = this.clientForRelay(msg.client);
         if (!c?.session) return;
         let parsed;
         try { parsed = JSON.parse(msg.data); } catch { return; }
@@ -530,10 +620,10 @@ export class HostController {
       case 'peer_online':
       case 'peer_offline': {
         if (typeof msg.client !== 'string') return;
-        const c = this.clients.get(msg.client);
+        const c = this.clientForRelay(msg.client);
         if (!c?.accepted) return;
         c.peerOnline = msg.type === 'peer_online';
-        c.session?.noteSignal(this.wsOnline, c.peerOnline);
+        c.session?.noteSignal(this.clientOnCurrentRoom(c), c.peerOnline);
         this.render();
         this.updateStatus();
         this.updateBg();
@@ -541,51 +631,19 @@ export class HostController {
       }
       case 'error': {
         if (msg.code !== 'peer_offline') return;
-        const c = typeof msg.client === 'string' ? this.clients.get(msg.client) : null;
+        const c = typeof msg.client === 'string' ? this.clientForRelay(msg.client) : null;
         if (!c) return;
         c.peerOnline = false;
-        c.session?.noteSignal(this.wsOnline, false);
+        c.session?.noteSignal(this.clientOnCurrentRoom(c), false);
         this.updateStatus();
         return;
       }
       case 'closed':
-        this.handleRelayClose();
+        this.relayFailed(gen);
         return;
       default:
         return;
     }
-  }
-
-  handleRelayClose() {
-    if (this.destroyed || this.phase === 'ended') return;
-    this.wsOnline = false;
-    if (this.room) this.room.online = false;
-    if (this.phase === 'preparing') {
-      this.phase = 'idle';
-      this.notice = { key: 'app.roomError' };
-    } else {
-      this.notice = { key: 'app.roomOffline' };
-    }
-    for (const [id, c] of this.clients) {
-      if (c.pending) {
-        this.clients.delete(id);
-        continue;
-      }
-      c.peerOnline = false;
-      c.session?.noteSignal(false, false);
-    }
-    this.render();
-    this.updateStatus();
-    this.updateBg();
-    this.updateOverallUI();
-  }
-
-  retryRoom() {
-    if (this.hasAcceptedClients()) return;
-    this.clients.clear();
-    this.identity = null;
-    this.room = null;
-    void this.createRoom();
   }
 
   cancelSharing() {
@@ -593,6 +651,7 @@ export class HostController {
     this.roomAttempt += 1;
     this.clients.clear();
     this.dropRelay();
+    this.relayFailures = 0;
     this.identity = null;
     this.room = null;
     this.phase = 'idle';
@@ -603,39 +662,44 @@ export class HostController {
     this.updateOverallUI();
   }
 
-  async addPendingClient(id, pubText) {
-    if (!this.identity || !this.room || this.clients.has(id)) return;
+  async addPendingClient(id, pubText, roomKey, roomId) {
+    if (!this.identity || !this.room || this.room.key !== roomKey || this.clientForRelay(id)) return;
     if (typeof pubText !== 'string') {
-      this.relay?.send({ type: 'decision', client: id, accept: false });
+      this.sendClientDecision(roomKey, id, false);
       return;
     }
     const guestPub = b64uDecode(pubText);
     if (!guestPub || guestPub.length !== 65 || guestPub[0] !== 0x04) {
-      this.relay?.send({ type: 'decision', client: id, accept: false });
+      this.sendClientDecision(roomKey, id, false);
       return;
     }
     if (this.clients.size >= this.maxClients) {
-      this.relay?.send({ type: 'decision', client: id, accept: false });
+      this.sendClientDecision(roomKey, id, false);
       return;
     }
     let connection;
     try {
       connection = await deriveConnection({
         privateKey: this.identity.privateKey, hostPubRaw: this.identity.publicKeyRaw, guestPubRaw: guestPub,
-        roomId: this.room.id, role: 'h',
+        roomId, role: 'h',
       });
     } catch {
-      this.relay?.send({ type: 'decision', client: id, accept: false });
+      this.sendClientDecision(roomKey, id, false);
       return;
     }
-    if (this.destroyed || !this.room || this.clients.has(id) || this.clients.size >= this.maxClients) return;
+    if (this.destroyed || !this.room || this.room.key !== roomKey || this.clientForRelay(id)) return;
+    if (this.clients.size >= this.maxClients) {
+      this.sendClientDecision(roomKey, id, false);
+      return;
+    }
     this.clientSeq += 1;
+    const key = `client-${this.clientSeq}`;
     const c = {
-      id, n: this.clientSeq, pub: guestPub, connection, sas: connection.sas,
+      key, id, relayKey: roomKey, n: this.clientSeq, pub: guestPub, connection, sas: connection.sas,
       accepted: false, pending: true, status: 'pending', peerOnline: true, transportOnline: false,
       session: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
     };
-    this.clients.set(id, c);
+    this.clients.set(key, c);
     this.clientPage = Number.MAX_SAFE_INTEGER;
     this.notice = null;
     this.render();
@@ -643,42 +707,38 @@ export class HostController {
     this.updateBg();
   }
 
-  acceptClient(id) {
-    const c = this.clients.get(id);
-    if (!c || !c.pending || c.status === 'accepting' || !this.room?.online) return;
+  acceptClient(key) {
+    const c = this.clients.get(key);
+    if (!c || !c.pending || c.status === 'accepting' || !this.clientOnCurrentRoom(c)) return;
     if (!this.allReady() || this.clients.size > this.maxClients) return;
     c.status = 'accepting';
-    this.relay?.send({ type: 'decision', client: id, accept: true });
+    this.sendClientDecision(c.relayKey, c.id, true);
     this.render();
     this.updateStatus();
   }
 
-  denyClient(id) {
-    const c = this.clients.get(id);
+  denyClient(key) {
+    const c = this.clients.get(key);
     if (!c || !c.pending || c.status === 'accepting') return;
-    this.relay?.send({ type: 'decision', client: id, accept: false });
-    this.clients.delete(id);
+    if (this.clientOnCurrentRoom(c)) this.sendClientDecision(c.relayKey, c.id, false);
+    this.clients.delete(key);
     this.render();
     this.updateStatus();
     this.updateBg();
     this.updateOverallUI();
   }
 
-  removeClient(id) {
-    const c = this.clients.get(id);
+  removeClient(key) {
+    const c = this.clients.get(key);
     if (!c) return;
-    if (c.accepted) {
-      if (!window.confirm(t('app.confirmRemoveClient'))) return;
-      this.relay?.send({ type: 'remove', client: id });
-    } else {
-      this.relay?.send({ type: 'remove', client: id });
-    }
+    if (c.accepted && !window.confirm(t('app.confirmRemoveClient'))) return;
+    if (this.clientOnCurrentRoom(c)) this.relay?.send({ type: 'remove', client: c.id });
     const session = c.session;
     c.session = null;
     if (session) {
       try { session.dispose(); } catch { /* ignore */ }
     }
-    this.clients.delete(id);
+    this.clients.delete(key);
     if (!this.hasAcceptedClients()) {
       this.transferLocked = false;
       this.transferFiles = [];
@@ -690,9 +750,9 @@ export class HostController {
     this.updateOverallUI();
   }
 
-  sendClientSignal(id, data) {
-    if (!this.relay || !this.wsOnline) return false;
-    return this.relay.send({ type: 'signal', client: id, data });
+  sendClientSignal(c, data) {
+    if (!this.clientOnCurrentRoom(c)) return false;
+    return Boolean(this.relay?.send({ type: 'signal', client: c.id, data }));
   }
 
   startClientSession(c) {
@@ -712,7 +772,7 @@ export class HostController {
     try {
       session = new SecureSession({
         role: 'h', connection: c.connection, iceServers: this.config.iceServers,
-        sendSignal: (data) => this.sendClientSignal(c.id, data),
+        sendSignal: (data) => this.sendClientSignal(c, data),
         onEvent: (type, detail) => this.onClientEvent(c, type, detail),
         files: items, paddingMode: this.paddingMode,
       });
@@ -740,11 +800,11 @@ export class HostController {
     this.updateBg();
     this.updateStatus();
     this.updateOverallUI();
-    session.noteSignal(this.wsOnline, true);
+    session.noteSignal(this.clientOnCurrentRoom(c), true);
   }
 
   onClientEvent(c, type, detail = {}) {
-    if (this.destroyed || !this.clients.has(c.id)) return;
+    if (this.destroyed || !this.clients.has(c.key)) return;
     switch (type) {
       case 'transport':
         c.transportOnline = detail.state === 'online';
@@ -798,7 +858,7 @@ export class HostController {
       case 'complete':
         c.status = 'complete';
         for (const f of c.fileStates.keys()) c.fileStates.set(f, { status: 'complete', bytes: this.transferFiles.find((x) => x.id === f)?.size || 0 });
-        if (this.statsEnabled && !c.statsReported && this.wsOnline && this.relay?.send({ type: 'complete', client: c.id })) {
+        if (this.statsEnabled && !c.statsReported && this.clientOnCurrentRoom(c) && this.relay?.send({ type: 'complete', client: c.id })) {
           c.statsReported = true;
         }
         this.render();
@@ -866,11 +926,12 @@ export class HostController {
       try { c.session?.dispose(); } catch { /* ignore */ }
       c.session = null;
     }
-    if (this.relay && this.wsOnline) {
+    if (this.relay && this.relayState === 'online') {
       try { this.relay.send({ type: 'close' }); } catch { /* ignore */ }
     }
     this.dropRelay();
     this.roomAttempt += 1;
+    this.relayFailures = 0;
     this.clients.clear();
     this.room = null;
     this.identity = null;
@@ -919,6 +980,7 @@ export class HostController {
         else if (accepted.some((c) => c.status === 'connecting')) mode = 'connecting';
         else mode = 'verifying';
       } else if (Array.from(this.clients.values()).some((c) => c.pending)) mode = 'verifying';
+      else if (this.relayState === 'retrying') mode = 'connecting';
       else if (this.room) mode = 'waiting';
     } else if (this.phase === 'ended' && this.terminal?.isError) mode = 'error';
     const active = accepted.filter((c) => ['transfer', 'connecting', 'paused'].includes(c.status) && c.peerOnline !== false).length;
@@ -955,9 +1017,9 @@ export class HostController {
     for (const c of accepted) {
       const counts = this.clientSynced(c);
       const { done, total } = counts;
-      const text = this.root.querySelector(`[data-client-progress="${c.id}"]`);
+      const text = this.root.querySelector(`[data-client-progress="${c.key}"]`);
       if (text) text.textContent = t('app.clientSynced', { done, total });
-      const bar = this.root.querySelector(`[data-client-bar="${c.id}"]`);
+      const bar = this.root.querySelector(`[data-client-bar="${c.key}"]`);
       if (bar) bar.value = this.clientRatio(c);
     }
     const scoped = this.progressClients();
@@ -991,11 +1053,14 @@ export class HostController {
     switch (this.phase) {
       case 'disclaimer':
       case 'idle': state = null; break;
-      case 'preparing': state = 'connecting'; text = t('app.connecting'); break;
+      case 'preparing':
+        if (this.relayState === 'retrying') { state = 'offline'; text = t('app.reconnecting'); }
+        else { state = 'connecting'; text = t('app.connecting'); }
+        break;
       case 'waiting': {
-        if (!this.room?.online) {
+        if (!this.room) {
           state = 'offline';
-          text = t('status.linkOffline');
+          text = this.relayState === 'retrying' ? t('app.reconnecting') : t('status.linkOffline');
         } else if (accepted.length) {
           if (accepted.every((c) => c.status === 'complete')) { state = 'complete'; text = t('status.complete'); }
           else if (accepted.every((c) => c.status === 'paused')) { state = 'paused'; text = t('status.paused'); }
@@ -1207,7 +1272,6 @@ export class HostController {
     const acceptedNow = this.progressClients();
     const allPaused = acceptedNow.length > 0 && acceptedNow.every((c) => c.status === 'paused');
     const overlays = [this.noticeOverlay()];
-    if (!this.room?.online) overlays.push(this.calloutBox(t('app.roomOffline'), 'warn'));
     if (allPaused) {
       overlays.push(el('div', { class: 'callout callout-warn' },
         el('strong', { text: t('app.pausedTitle') }),
@@ -1233,10 +1297,11 @@ export class HostController {
   }
 
   renderLinkSlot() {
-    const active = Boolean(this.room?.online);
-    const preparing = this.phase === 'preparing';
-    const stateText = active ? t('app.linkActive') : preparing ? t('app.connecting') : t('status.linkOffline');
-    const panel = el('div', { class: `xp-panel link-panel link-slot${active ? '' : ' is-inactive'}` },
+    const active = Boolean(this.room && this.relayState === 'online');
+    const lost = this.relayState === 'retrying';
+    const preparing = this.phase === 'preparing' && !lost;
+    const stateText = active ? t('app.linkActive') : lost ? t('app.reconnecting') : preparing ? t('app.connecting') : t('status.linkOffline');
+    const panel = el('div', { class: `xp-panel link-panel link-slot${active ? '' : ' is-inactive'}${lost ? ' is-error' : ''}` },
       el('div', { class: 'panel-head' },
         el('div', {},
           el('h2', { text: t('app.linkTitle') }),
@@ -1249,20 +1314,20 @@ export class HostController {
       const input = el('input', { id: 'link-input', class: 'link-input', type: 'text', readonly: '', value: this.room.link, 'aria-label': t('app.linkTitle') });
       const copyBtn = el('button', { type: 'button', class: 'btn btn-primary', text: t('app.copyLink'), onclick: () => this.copyLink(input, copyBtn) });
       panel.append(el('div', { class: 'link-row' }, input, copyBtn));
+    } else if (lost) {
+      const message = t('app.roomOffline');
+      panel.append(el('div', { class: 'link-offline', role: 'status', 'aria-live': 'polite', title: message },
+        el('span', { class: 'link-offline-mark', 'aria-hidden': 'true', text: '!' }),
+        el('span', { text: message }),
+      ));
     } else if (preparing) {
       panel.append(el('div', { class: 'link-placeholder' },
         el('span', { class: 'spinner spinner-small', 'aria-hidden': 'true' }),
         el('span', { text: t('app.preparingBody') }),
       ));
-    } else if (this.room) {
-      panel.append(el('div', { class: 'actions' },
-        !this.hasAcceptedClients()
-          ? el('button', { type: 'button', class: 'btn btn-primary', text: t('app.retryLink'), onclick: () => this.retryRoom() })
-          : el('button', { type: 'button', class: 'btn btn-danger', text: t('app.endTransfer'), onclick: () => this.endSession() }),
-      ));
     } else {
       panel.append(el('div', { class: 'actions' },
-        el('button', { type: 'button', class: 'btn btn-primary', text: t('app.retryLink'), onclick: () => this.retryRoom() }),
+        el('button', { type: 'button', class: 'btn btn-primary', text: t('app.retryLink'), onclick: () => void this.createRoom() }),
       ));
     }
     return panel;
@@ -1563,7 +1628,7 @@ export class HostController {
     const offline = c.accepted && (!c.peerOnline || c.status === 'ended' || c.status === 'declined' || c.status === 'error');
     const pending = !c.accepted;
     const cls = `client-row${pending ? ' is-pending' : ' is-accepted'}${offline ? ' is-offline' : ''}${c.status === 'complete' && !offline ? ' is-complete' : ''}`;
-    const row = el('li', { class: cls, dataset: { clientRow: c.id } },
+    const row = el('li', { class: cls, dataset: { clientRow: c.key } },
       el('div', { class: 'client-main' },
         el('span', { class: 'client-avatar', 'aria-hidden': 'true' }),
         el('div', { class: 'client-copy' },
@@ -1574,8 +1639,8 @@ export class HostController {
           this.clientSas(c.sas),
           c.accepted
             ? el('div', { class: 'client-progress-wrap' },
-              el('span', { class: 'client-progress-text', 'data-client-progress': c.id, text: t('app.clientSynced', this.clientSynced(c)) }),
-              el('progress', { class: 'progress client-progress', 'data-client-bar': c.id, max: '1', step: 'any', value: String(this.clientRatio(c)), 'aria-label': t('app.clientProgressLabel', { n: c.n }) }),
+              el('span', { class: 'client-progress-text', 'data-client-progress': c.key, text: t('app.clientSynced', this.clientSynced(c)) }),
+              el('progress', { class: 'progress client-progress', 'data-client-bar': c.key, max: '1', step: 'any', value: String(this.clientRatio(c)), 'aria-label': t('app.clientProgressLabel', { n: c.n }) }),
             )
             : el('p', { class: 'client-hint', text: t('app.sasHint') }),
         ),
@@ -1584,15 +1649,15 @@ export class HostController {
             ? [
               el('button', {
                 type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptGuest'),
-                disabled: c.status === 'accepting' || !this.room?.online || !this.allReady(),
-                onclick: () => this.acceptClient(c.id),
+                disabled: c.status === 'accepting' || !this.clientOnCurrentRoom(c) || !this.allReady(),
+                onclick: () => this.acceptClient(c.key),
               }),
               el('button', {
                 type: 'button', class: 'btn btn-deny btn-small', text: t('app.reject'),
-                disabled: c.status === 'accepting', onclick: () => this.denyClient(c.id),
+                disabled: c.status === 'accepting', onclick: () => this.denyClient(c.key),
               }),
             ]
-            : el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeClient(c.id) }),
+            : el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeClient(c.key) }),
         ),
       ),
     );
