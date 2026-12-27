@@ -102,6 +102,11 @@ type legalPageData struct {
 
 // New loads embedded assets and optional legal text files.
 func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
+	if cfg.STUNURL != "" {
+		if err := config.ValidateSTUNURL(cfg.STUNURL); err != nil {
+			return nil, fmt.Errorf("invalid STUN URL: %w", err)
+		}
+	}
 	s := &Server{cfg: cfg, hub: hub, assets: make(map[string]asset), legal: make(map[string]map[string]string)}
 
 	manifestRaw, err := fs.ReadFile(p2ptransfer.Web, "manifest.json")
@@ -231,10 +236,10 @@ type apiLegalFlags struct {
 	Imprint bool `json:"imprint"`
 }
 
-// apiConfigBytes builds the public browser config. Only STUN servers are
-// accepted, so browser file data can never be relayed through a server.
+// apiConfigBytes builds the public browser config. Only the single built-in
+// STUN URL can be exposed; TURN credentials and relay candidates never exist.
 func (s *Server) apiConfigBytes() ([]byte, error) {
-	ice := append([]config.ICEServer{}, s.cfg.ICEServers...)
+	ice := s.cfg.ICEServers()
 	api := struct {
 		ICEServers  []config.ICEServer `json:"iceServers"`
 		MaxClients  int                `json:"maxClients"`

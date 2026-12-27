@@ -21,14 +21,11 @@ import (
 func newTestServer(t *testing.T, legalDir string) *httptest.Server {
 	t.Helper()
 	cfg := config.Config{
-		SessionSecret: bytes.Repeat([]byte{1}, 32),
-		PendingTTL:    2 * time.Minute,
-		SessionTTL:    12 * time.Hour,
-		LegalDir:      legalDir,
-		ICEServers: []config.ICEServer{
-			{URLs: []any{"stun:stun.example.test:3478"}},
-			{URLs: "stuns:stun.example.test:5349"},
-		},
+		SessionSecret:  bytes.Repeat([]byte{1}, 32),
+		PendingTTL:     2 * time.Minute,
+		SessionTTL:     12 * time.Hour,
+		LegalDir:       legalDir,
+		STUNURL:        "stun:stun.example.test:3478",
 		MaxRooms:       10,
 		MaxConnections: 20,
 	}
@@ -405,7 +402,7 @@ func TestConfigEndpoint(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.ICEServers) != 2 || cfg.MaxClients != config.MaxClientsPerRoom || cfg.PendingTTL != 120 || cfg.SessionTTL != 43200 || cfg.PaddingMode != config.PaddingModeDefault {
+	if len(cfg.ICEServers) != 1 || cfg.ICEServers[0].URLs != "stun:stun.example.test:3478" || cfg.MaxClients != config.MaxClientsPerRoom || cfg.PendingTTL != 120 || cfg.SessionTTL != 43200 || cfg.PaddingMode != config.PaddingModeDefault {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
 	if cfg.Legal.Privacy || cfg.Legal.Imprint {
@@ -413,6 +410,50 @@ func TestConfigEndpoint(t *testing.T) {
 	}
 	if cfg.Stats {
 		t.Fatal("stats should be disabled without P2PTRANSFER_STATS_FILE")
+	}
+}
+
+func TestConfigEndpointWithoutSTUN(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		SessionSecret:  bytes.Repeat([]byte{1}, 32),
+		PendingTTL:     2 * time.Minute,
+		SessionTTL:     12 * time.Hour,
+		MaxRooms:       10,
+		MaxConnections: 20,
+	}
+	hub := signaling.NewHub(cfg, nil)
+	defer hub.Close()
+	srv, err := New(cfg, hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	_, body := get(t, ts.URL+"/api/config")
+	var parsed struct {
+		ICEServers []struct {
+			URLs any `json:"urls"`
+		} `json:"iceServers"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if parsed.ICEServers == nil || len(parsed.ICEServers) != 0 {
+		t.Fatalf("expected an empty ICE server array, got %#v", parsed.ICEServers)
+	}
+}
+
+func TestNewRejectsInvalidSTUNURL(t *testing.T) {
+	t.Parallel()
+	cfg := config.Config{
+		SessionSecret: bytes.Repeat([]byte{1}, 32),
+		STUNURL:       "turn:turn.example:3478",
+	}
+	hub := signaling.NewHub(cfg, nil)
+	defer hub.Close()
+	if _, err := New(cfg, hub); err == nil {
+		t.Fatal("invalid STUN URL accepted")
 	}
 }
 

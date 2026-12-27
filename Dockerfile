@@ -7,6 +7,7 @@ FROM ${RUNTIME_IMAGE} AS runtime
 COPY dist/release/p2ptransfer /usr/local/bin/p2ptransfer
 USER nonroot:nonroot
 EXPOSE 8080
+EXPOSE 3478/udp
 ENTRYPOINT ["/usr/local/bin/p2ptransfer"]
 
 # Development image for `make run`. The source is mounted read-only at runtime;

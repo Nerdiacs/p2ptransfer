@@ -578,8 +578,6 @@ button { color: inherit; }
 .connection-path.path-direct-local .connection-path-dot { background: var(--accept); }
 .connection-path.path-direct-nat { color: #a9d4ff; }
 .connection-path.path-direct-nat .connection-path-dot { background: var(--accent-bright); }
-.connection-path.path-relay { color: #f0dfb6; }
-.connection-path.path-relay .connection-path-dot { background: var(--amber); }
 .connection-path.path-unavailable { color: #9daabd; }
 .connection-path.path-unavailable .connection-path-dot { background: #9daabd; }
 

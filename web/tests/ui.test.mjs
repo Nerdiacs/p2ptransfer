@@ -7,7 +7,7 @@ import { MODES, buildScene, sceneLaneCount, scenePulseCount } from '../src/bg/sc
 import { clientNameFromPublicKey } from '../src/app/client-name.js';
 import { pageSlice, fitPageSize } from '../src/app/pagination.js';
 import { formatCount, parseCount } from '../src/app/format.js';
-import { loadStats, normalizePaddingMode, sessionPaddingMode } from '../src/app/config.js';
+import { loadStats, normalizeICEServers, normalizePaddingMode, sessionPaddingMode } from '../src/app/config.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../src/net/retry.js';
 import {
   classifySelectedCandidatePair, connectionPathKey, normalizeConnectionPath,
@@ -244,6 +244,19 @@ test('padding settings validate config values and map disabled for sessions', ()
   assert.equal(sessionPaddingMode('balanced'), 'balanced');
   assert.equal(sessionPaddingMode('strong'), 'strong');
   assert.equal(sessionPaddingMode(undefined), 'balanced');
+});
+
+test('ICE config keeps the single STUN URL shape and drops everything else', () => {
+  const normalized = normalizeICEServers([
+    { urls: 'stun:stun.example:3478', username: 'secret', credential: 'secret' },
+    { urls: ['stuns:stun.example:5349'] },
+    { urls: 'turn:turn.example:3478' },
+    { urls: 'stun:' },
+    null,
+  ]);
+  assert.deepEqual(normalized, [{ urls: 'stun:stun.example:3478' }]);
+  assert.equal(Object.hasOwn(normalized[0], 'credential'), false);
+  assert.deepEqual(normalizeICEServers({ urls: 'stun:example' }), []);
 });
 
 test('loadStats accepts only enabled strict decimal payloads', async () => {

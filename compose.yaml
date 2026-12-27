@@ -8,6 +8,7 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
+      - "3478:3478/udp"
     read_only: true
     cap_drop:
       - ALL
@@ -18,12 +19,8 @@ services:
       P2PTRANSFER_PUBLIC_ORIGINS: ${P2PTRANSFER_PUBLIC_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
       # base64url(32 random bytes). If empty, an ephemeral secret is generated on each start.
       P2PTRANSFER_SESSION_SECRET: ${P2PTRANSFER_SESSION_SECRET:-}
-      # JSON array of RTCIceServer objects, e.g. [{"urls":["stun:stun.example.org:3478"]}]
-      P2PTRANSFER_ICE_SERVERS: ${P2PTRANSFER_ICE_SERVERS:-}
-      # Optional coturn REST credentials: set URLs and shared secret together.
-      P2PTRANSFER_TURN_URLS: ${P2PTRANSFER_TURN_URLS:-}
-      P2PTRANSFER_TURN_SECRET: ${P2PTRANSFER_TURN_SECRET:-}
-      P2PTRANSFER_TURN_TTL: ${P2PTRANSFER_TURN_TTL:-1h}
+      # Public URL for the built-in STUN Binding service (UDP port 3478 inside the container).
+      P2PTRANSFER_STUN_URL: ${P2PTRANSFER_STUN_URL:-stun:localhost:3478}
       P2PTRANSFER_PENDING_TTL: ${P2PTRANSFER_PENDING_TTL:-2m}
       # Guest resume-ticket lifetime; active sessions and invite links do not expire while the host stays open.
       P2PTRANSFER_SESSION_TTL: ${P2PTRANSFER_SESSION_TTL:-12h}

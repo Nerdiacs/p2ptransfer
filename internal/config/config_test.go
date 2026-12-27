@@ -9,9 +9,9 @@ import (
 )
 
 var envKeys = []string{
-	"P2PTRANSFER_LISTEN", "P2PTRANSFER_PUBLIC_ORIGINS", "P2PTRANSFER_LEGAL_DIR", "P2PTRANSFER_ICE_SERVERS", "P2PTRANSFER_SESSION_SECRET",
-	"P2PTRANSFER_PENDING_TTL", "P2PTRANSFER_SESSION_TTL", "P2PTRANSFER_TRUST_PROXY", "P2PTRANSFER_TLS_CERT",
-	"P2PTRANSFER_TLS_KEY", "P2PTRANSFER_MAX_ROOMS", "P2PTRANSFER_MAX_CONNECTIONS",
+	"P2PTRANSFER_LISTEN", "P2PTRANSFER_PUBLIC_ORIGINS", "P2PTRANSFER_LEGAL_DIR", "P2PTRANSFER_STUN_URL",
+	"P2PTRANSFER_SESSION_SECRET", "P2PTRANSFER_PENDING_TTL", "P2PTRANSFER_SESSION_TTL", "P2PTRANSFER_TRUST_PROXY",
+	"P2PTRANSFER_TLS_CERT", "P2PTRANSFER_TLS_KEY", "P2PTRANSFER_MAX_ROOMS", "P2PTRANSFER_MAX_CONNECTIONS",
 	"P2PTRANSFER_PADDING_MODE", "P2PTRANSFER_STATS_FILE",
 }
 
@@ -38,8 +38,8 @@ func TestDefaults(t *testing.T) {
 		t.Fatal("expected generated 32-byte secret not from env")
 	}
 	wantStats := filepath.Join(os.TempDir(), "p2ptransfer-stats")
-	if cfg.ICEServers == nil || len(cfg.ICEServers) != 0 || len(cfg.PublicOrigins) != 0 || cfg.StatsFile != wantStats || cfg.PaddingMode != PaddingModeDefault {
-		t.Fatalf("expected empty slices, padding %q and default stats path %q, got ice=%v origins=%v padding=%q stats=%q", PaddingModeDefault, wantStats, cfg.ICEServers, cfg.PublicOrigins, cfg.PaddingMode, cfg.StatsFile)
+	if cfg.STUNURL != "" || len(cfg.ICEServers()) != 0 || len(cfg.PublicOrigins) != 0 || cfg.StatsFile != wantStats || cfg.PaddingMode != PaddingModeDefault {
+		t.Fatalf("expected no STUN/ICE, padding %q and default stats path %q, got stun=%q ice=%v origins=%v padding=%q stats=%q", PaddingModeDefault, wantStats, cfg.STUNURL, cfg.ICEServers(), cfg.PublicOrigins, cfg.PaddingMode, cfg.StatsFile)
 	}
 	cfg2, _ := LoadFromEnv()
 	if string(cfg2.SessionSecret) == string(cfg.SessionSecret) {
@@ -73,7 +73,7 @@ func TestValidEnvironment(t *testing.T) {
 	t.Setenv("P2PTRANSFER_SESSION_SECRET", strings.Repeat("A", 43))
 	t.Setenv("P2PTRANSFER_TLS_CERT", "/cert.pem")
 	t.Setenv("P2PTRANSFER_TLS_KEY", "/key.pem")
-	t.Setenv("P2PTRANSFER_ICE_SERVERS", `[{"urls":["stun:stun.example:3478"]},{"urls":"stuns:stun.example:5349"}]`)
+	t.Setenv("P2PTRANSFER_STUN_URL", " stun:stun.example:3478 ")
 	cfg, err := LoadFromEnv()
 	if err != nil {
 		t.Fatal(err)
@@ -84,8 +84,8 @@ func TestValidEnvironment(t *testing.T) {
 	if !cfg.TrustProxy || cfg.MaxRooms != 12 || cfg.MaxConnections != 34 || !cfg.SecretFromEnv || len(cfg.SessionSecret) != 32 {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
-	if len(cfg.ICEServers) != 2 || cfg.PendingTTL != 30*time.Second || cfg.SessionTTL != time.Hour {
-		t.Fatalf("unexpected ice/ttl: %+v", cfg)
+	if cfg.STUNURL != "stun:stun.example:3478" || len(cfg.ICEServers()) != 1 || cfg.ICEServers()[0].URLs != cfg.STUNURL || cfg.PendingTTL != 30*time.Second || cfg.SessionTTL != time.Hour {
+		t.Fatalf("unexpected STUN/ICE or TTL: %+v", cfg)
 	}
 	if cfg.StatsFile != "/var/lib/p2ptransfer/stats" {
 		t.Fatalf("stats file not trimmed: %q", cfg.StatsFile)
@@ -128,14 +128,8 @@ func TestInvalidEnvironment(t *testing.T) {
 		{"bad max rooms", "P2PTRANSFER_MAX_ROOMS", "0"},
 		{"bad max rooms text", "P2PTRANSFER_MAX_CONNECTIONS", "many"},
 		{"only cert", "P2PTRANSFER_TLS_CERT", "/cert.pem"},
-		{"ice not json", "P2PTRANSFER_ICE_SERVERS", "stun:example"},
-		{"ice wrong type", "P2PTRANSFER_ICE_SERVERS", `{"urls":"stun:x"}`},
-		{"ice unknown field", "P2PTRANSFER_ICE_SERVERS", `[{"urls":"stun:x","foo":1}]`},
-		{"ice bad scheme", "P2PTRANSFER_ICE_SERVERS", `[{"urls":"http://example"}]`},
-		{"ice bad url array", "P2PTRANSFER_ICE_SERVERS", `[{"urls":[1]}]`},
-		{"ice trailing", "P2PTRANSFER_ICE_SERVERS", `[{"urls":"stun:x"}] []`},
-		{"ice turn rejected", "P2PTRANSFER_ICE_SERVERS", `[{"urls":"turn:turn.example:3478"}]`},
-		{"ice turns rejected", "P2PTRANSFER_ICE_SERVERS", `[{"urls":["turns:turn.example:5349"]}]`},
+		{"turn url", "P2PTRANSFER_STUN_URL", "turn:turn.example:3478"},
+		{"turns url", "P2PTRANSFER_STUN_URL", "turns:turn.example:5349"},
 		{"bad padding mode", "P2PTRANSFER_PADDING_MODE", "off"},
 	}
 	for _, tc := range cases {
@@ -149,27 +143,48 @@ func TestInvalidEnvironment(t *testing.T) {
 	}
 }
 
-func TestValidateICEServersBounds(t *testing.T) {
-	if err := ValidateICEServers([]ICEServer{{URLs: "stun:example"}}); err != nil {
-		t.Fatal(err)
+func TestValidateSTUNURL(t *testing.T) {
+	for _, raw := range []string{
+		"stun:stun.example.org",
+		"stun:stun.example.org:3478",
+		"stun:localhost:3478",
+		"stun:192.0.2.10:3478",
+		"stun:[2001:db8::10]:3478",
+		"stun:[2001:db8::10]",
+	} {
+		if err := ValidateSTUNURL(raw); err != nil {
+			t.Fatalf("ValidateSTUNURL(%q): %v", raw, err)
+		}
 	}
-	if err := ValidateICEServers([]ICEServer{{URLs: "stuns:example"}}); err != nil {
-		t.Fatal(err)
+	for _, raw := range []string{
+		"",
+		"stun:",
+		"stuns:stun.example.org:5349",
+		"turn:turn.example.org:3478",
+		"turns:turn.example.org:5349",
+		"http://stun.example.org",
+		"stun:stun.example.org:",
+		"stun:stun.example.org:0",
+		"stun:stun.example.org:65536",
+		"stun:stun.example.org:abc",
+		"stun:2001:db8::10",
+		"stun:[2001:db8::10",
+		"stun:[stun.example.org]:3478",
+		"stun:stun.example.org/path",
+		"stun:stun.example.org?query",
+		"stun:stun.example.org#fragment",
+		"stun:user@stun.example.org",
+		"stun:stun example.org",
+		"stun:exa_mple.org",
+		"stun:-example.org",
+		"stun:999.999.999.999",
+	} {
+		if err := ValidateSTUNURL(raw); err == nil {
+			t.Fatalf("invalid STUN URL accepted: %q", raw)
+		}
 	}
-	if err := ValidateICEServers([]ICEServer{{URLs: "turn:turn.example:3478"}}); err == nil {
-		t.Fatal("TURN URL accepted")
-	}
-	if err := ValidateICEServers([]ICEServer{{URLs: ""}}); err == nil {
-		t.Fatal("empty URL accepted")
-	}
-	if err := ValidateICEServers([]ICEServer{{URLs: "stun:"}}); err == nil {
-		t.Fatal("empty host accepted")
-	}
-	many := make([]any, 9)
-	for i := range many {
-		many[i] = "stun:example"
-	}
-	if err := ValidateICEServers([]ICEServer{{URLs: many}}); err == nil {
-		t.Fatal("too many URLs accepted")
+	long := strings.Repeat("a", 513)
+	if err := ValidateSTUNURL("stun:" + long); err == nil {
+		t.Fatal("overlong STUN URL accepted")
 	}
 }

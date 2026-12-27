@@ -15,6 +15,7 @@ import (
 	"p2ptransfer/internal/devserver"
 	"p2ptransfer/internal/signaling"
 	"p2ptransfer/internal/stats"
+	"p2ptransfer/internal/stun"
 	"p2ptransfer/internal/webapp"
 )
 
@@ -45,6 +46,20 @@ func main() {
 		os.Exit(1)
 	}
 
+	var stunServer *stun.Server
+	var stunErrCh chan error
+	if cfg.STUNURL != "" {
+		stunServer, err = stun.Listen(config.STUNListenAddr)
+		if err != nil {
+			logger.Error("start built-in STUN server", "err", err)
+			hub.Close()
+			os.Exit(1)
+		}
+		logger.Info("listening for STUN over UDP", "addr", config.STUNListenAddr)
+		stunErrCh = make(chan error, 1)
+		go func() { stunErrCh <- stunServer.Serve(context.Background()) }()
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           devserver.Wrap(app.Handler()),
@@ -67,17 +82,30 @@ func main() {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	failed := false
 	select {
 	case err := <-errCh:
 		if !errors.Is(err, http.ErrServerClosed) {
 			logger.Error("server stopped", "err", err)
-			hub.Close()
-			os.Exit(1)
+			failed = true
 		}
+	case err := <-stunErrCh:
+		if err != nil {
+			logger.Error("STUN server stopped", "err", err)
+		} else {
+			logger.Error("STUN server stopped unexpectedly")
+		}
+		failed = true
 	case <-sigCh:
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(ctx)
-		hub.Close()
+	}
+	if stunServer != nil {
+		_ = stunServer.Close()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
+	hub.Close()
+	if failed {
+		os.Exit(1)
 	}
 }

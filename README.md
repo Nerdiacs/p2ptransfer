@@ -43,10 +43,14 @@ make release
 docker build -t p2ptransfer:local .
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:rw,nosuid,size=16m \
-  -p 8080:8080 -e P2PTRANSFER_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 p2ptransfer:local
+  -p 8080:8080 -p 3478:3478/udp \
+  -e P2PTRANSFER_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 \
+  -e P2PTRANSFER_STUN_URL=stun:localhost:3478 p2ptransfer:local
 ```
 
-Open a host tab at `http://localhost:8080/send`, add files, and share the invite link with one or more client tabs/browsers. Without a configured STUN server the browsers connect using host candidates; this works on localhost/LAN. For transfers across NATs configure STUN servers (below). Files are never relayed through a server; if direct hole punching fails, the transfer cannot start.
+Open a host tab at `http://localhost:8080/send`, add files, and share the invite link with one or more client tabs/browsers. Without `P2PTRANSFER_STUN_URL` the built-in STUN service stays off and browsers connect using host candidates; this works on localhost/LAN. For transfers across NATs verify the built-in service (below). Files are never relayed through a server; if direct hole punching fails, the transfer cannot start.
+
+For an Internet-facing deployment, set `P2PTRANSFER_STUN_URL` to the public hostname and UDP port, publish UDP 3478, and allow it in the host/cloud firewall. The binary always binds UDP 3478 inside the process; a different external port can be mapped to it and named in the URL. The HTTP/TLS reverse proxy does not carry STUN.
 
 ## Configuration
 
@@ -57,7 +61,7 @@ All settings are environment variables. Defaults are safe for local evaluation.
 | `P2PTRANSFER_LISTEN` | `:8080` | Listen address. |
 | `P2PTRANSFER_PUBLIC_ORIGINS` | empty (same Host allowed) | Comma-separated browser origins allowed for WebSocket upgrades, e.g. `https://send.example.org`. Use exact scheme+host(+port), no path. |
 | `P2PTRANSFER_TLS_CERT`, `P2PTRANSFER_TLS_KEY` | empty | Optional PEM files to serve TLS directly (both or neither). Otherwise terminate TLS in front. HSTS is emitted only for TLS requests. |
-| `P2PTRANSFER_ICE_SERVERS` | `[]` | JSON array of STUN-only `RTCIceServer` objects, e.g. `[{"urls":["stun:stun.example.org:3478"]}]`. Only `stun:` and `stuns:` URLs are accepted; `turn:`/`turns:` URLs are rejected because file data is never relayed through a server. No third-party ICE servers are contacted by default. |
+| `P2PTRANSFER_STUN_URL` | empty (built-in STUN disabled) | Public URL of the built-in STUN Binding service, e.g. `stun:transfer.example.org:3478`; UDP port 3478 is bound inside the process. Accepts one `stun:` URI with a DNS name, IPv4 address, or bracketed IPv6 address and optional port. `stuns:`, TURN URLs, credentials, paths, queries, and fragments are rejected. The service answers Binding requests only and cannot relay file data. |
 | `P2PTRANSFER_SESSION_SECRET` | random per start | 32 bytes as unpadded base64url for signing guest resume tickets. Tickets authorize only existing live sessions and never recreate state after relay restart or host close. Generate with `openssl rand -base64 43 | tr '+/' '-_' | tr -d '='`. |
 | `P2PTRANSFER_PENDING_TTL` | `2m` | Time the host has to accept/reject a pending client request. |
 | `P2PTRANSFER_SESSION_TTL` | `12h` | Guest resume-ticket lifetime. It does not expire active sessions or the host's invite link. |
@@ -72,7 +76,7 @@ All settings are environment variables. Defaults are safe for local evaluation.
 - Serve over HTTPS (terminate at a reverse proxy or mount TLS cert/key). Web Crypto requires a secure context.
 - Set `P2PTRANSFER_PUBLIC_ORIGINS` to the exact HTTPS origin(s). Keep `P2PTRANSFER_TRUST_PROXY` off unless your proxy strips incoming `X-Forwarded-For`.
 - Set a stable random `P2PTRANSFER_SESSION_SECRET` for guest resume-ticket verification. Room/session state is never restored across relay restarts; the host starts a new room.
-- Configure a self-hosted STUN server for firewall traversal. There is no TURN relay fallback by design: file data never travels through a server, so transfers behind firewalls that block direct hole punching cannot start.
+- Configure the built-in STUN service for firewall traversal by setting `P2PTRANSFER_STUN_URL` to the browser-facing hostname and UDP port, publishing UDP 3478, and allowing it through the firewall. There is no TURN relay fallback by design: file data never travels through a server, so transfers behind firewalls that block direct hole punching cannot start.
 - Supply legal pages if your jurisdiction requires them. Landing and privacy copy disclose what the relay sees.
 - The aggregate transfer counter is enabled by default at `<temp>/p2ptransfer-stats` (for example `/tmp/p2ptransfer-stats`). For durable counts across restarts/reboots, set `P2PTRANSFER_STATS_FILE` to a path on a writable persistent volume and mount its parent writable; set it to an empty string to disable stats. Only one integer is stored; deleting it intentionally resets the completed count. Values are not unique users and can be inflated by scripted hosts.
 - Keep the container non-root/read-only/no-capabilities, disable access logging of room URLs (`/receive/...`) or redact paths, and publish reproducible builds.
@@ -97,6 +101,7 @@ Host browser                         Go relay                         Guest brow
 - **Transfer:** manifest encrypted, guest accepts, files sent sequentially in fixed 16 KiB frames with private counters, ACKs every 8 records, 64-record window, random NOISE decoys and random padding inside ciphertext. Receiver verifies size + streaming Merkle root before exposing a download. The host can add or remove shared files while clients are connected; encrypted versioned `manifest_update` snapshots sync automatically, new files append with fresh monotonic ids, and removed files discard partial data (already downloaded guest copies stay in the client list without re-download).
 - **Resume:** pause, manifest update, or transport loss increments each unverified file's epoch, deriving a new key; guest reports manifest revision, committed bytes and verified flags; transfer continues under fresh nonces after any revision gap is reconciled.
 - **Relay:** room/session state is in-memory only; one persistent host socket owns a room with up to 20 client slots; strict JSON schemas; Origin checks; rate limits; bounded queues; no payload logs; no room TTL while the host stays attached; host close/disconnect deletes every room/client/session trace; guest-only resume tickets never recreate state. The aggregate completed-transfer counter is the only persisted value (`P2PTRANSFER_STATS_FILE`); the landing live-session count is derived from in-memory hub state.
+- **STUN:** the optional built-in UDP service answers STUN Binding requests with the caller's observed address and supports no TURN methods, allocations, forwarding, credentials, or file traffic. Direct ICE connectivity must still succeed; there is no relay fallback.
 
 Normative details are in [docs/protocol.md](docs/protocol.md). Metadata behavior is in [docs/metadata-stripping.md](docs/metadata-stripping.md).
 
@@ -117,6 +122,7 @@ Metadata is stripped locally by default. The per-file boolean **Strip Metadata**
 assets*.go                 Go embed selector: dist/release/web by default, dist/dev/web with -tags dev
 cmd/p2ptransfer/                 process entrypoint
 internal/config/           env parsing/validation (single source of settings)
+internal/stun/             optional built-in UDP STUN Binding service (no relay)
 internal/signaling/        in-memory multi-client rooms/sessions, WebSocket handler, guest tickets, rate limits
 internal/stats/            optional single aggregate completed-transfer counter file
 internal/webapp/           embedded assets, headers/CSP, config API, optional legal pages

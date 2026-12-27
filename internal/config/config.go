@@ -4,10 +4,9 @@ package config
 import (
 	"crypto/rand"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,12 +23,17 @@ const MaxClientsPerRoom = 20
 // override it with P2PTRANSFER_PADDING_MODE.
 const PaddingModeDefault = "balanced"
 
+// STUNListenAddr is the fixed UDP bind address for the optional built-in STUN
+// service. Browsers receive only the configured public STUN URL; Docker or a
+// firewall may map a different external port to this internal port.
+const STUNListenAddr = ":3478"
+
 // Config is the single source of truth for runtime settings.
 type Config struct {
 	Listen         string
 	PublicOrigins  []string
 	LegalDir       string
-	ICEServers     []ICEServer
+	STUNURL        string
 	SessionSecret  []byte
 	PendingTTL     time.Duration
 	SessionTTL     time.Duration
@@ -43,10 +47,20 @@ type Config struct {
 	SecretFromEnv  bool
 }
 
-// ICEServer matches the browser RTCIceServer dictionary. Only STUN URLs are
-// accepted because file data must never be relayed through a server.
+// ICEServer is the browser RTCIceServer shape exposed through /api/config.
+// Only one STUN URL is ever present and credentials are never included.
 type ICEServer struct {
-	URLs any `json:"urls"` // string or []string; validated below
+	URLs string `json:"urls"`
+}
+
+// ICEServers returns the browser ICE server list. An unconfigured STUN URL
+// leaves the list empty so LAN/local candidates still work without contacting
+// any external service.
+func (c Config) ICEServers() []ICEServer {
+	if c.STUNURL == "" {
+		return []ICEServer{}
+	}
+	return []ICEServer{{URLs: c.STUNURL}}
 }
 
 // LoadFromEnv reads P2PTRANSFER_* variables and applies safe defaults.
@@ -113,21 +127,11 @@ func LoadFromEnv() (Config, error) {
 		c.PublicOrigins = append(c.PublicOrigins, strings.ToLower(u.Scheme+"://"+u.Host))
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("P2PTRANSFER_ICE_SERVERS")); raw != "" {
-		dec := json.NewDecoder(strings.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&c.ICEServers); err != nil {
-			return c, fmt.Errorf("P2PTRANSFER_ICE_SERVERS must be a JSON array of RTCIceServer objects: %w", err)
+	if raw := strings.TrimSpace(os.Getenv("P2PTRANSFER_STUN_URL")); raw != "" {
+		if err := ValidateSTUNURL(raw); err != nil {
+			return c, fmt.Errorf("P2PTRANSFER_STUN_URL: %w", err)
 		}
-		if err := dec.Decode(&struct{}{}); err != io.EOF {
-			return c, errors.New("P2PTRANSFER_ICE_SERVERS must contain exactly one JSON array")
-		}
-		if err := ValidateICEServers(c.ICEServers); err != nil {
-			return c, err
-		}
-	}
-	if c.ICEServers == nil {
-		c.ICEServers = []ICEServer{}
+		c.STUNURL = raw
 	}
 
 	if raw := strings.TrimSpace(os.Getenv("P2PTRANSFER_SESSION_SECRET")); raw != "" {
@@ -146,44 +150,98 @@ func LoadFromEnv() (Config, error) {
 	return c, nil
 }
 
-// ValidateICEServers rejects unexpected keys and malformed URLs. It is also used before exposing config to browsers.
-func ValidateICEServers(list []ICEServer) error {
-	for i, s := range list {
-		switch urls := s.URLs.(type) {
-		case string:
-			if err := validateICEURL(urls); err != nil {
-				return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d]: %w", i, err)
-			}
-		case []any:
-			if len(urls) == 0 || len(urls) > 8 {
-				return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d].urls must contain 1-8 entries", i)
-			}
-			for _, u := range urls {
-				str, ok := u.(string)
-				if !ok {
-					return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d].urls entries must be strings", i)
-				}
-				if err := validateICEURL(str); err != nil {
-					return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d]: %w", i, err)
-				}
-			}
-		default:
-			return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d].urls must be a string or array of strings", i)
+// ValidateSTUNURL accepts a single RFC 7064 stun: URI with a DNS name,
+// IPv4 address, or bracketed IPv6 address and an optional port. The built-in
+// server is UDP-only, so stuns:, TURN URLs, credentials, paths, queries, and
+// fragments are rejected.
+func ValidateSTUNURL(raw string) error {
+	if len(raw) == 0 || len(raw) > 512 {
+		return errors.New("STUN URL has invalid length")
+	}
+	authority, ok := strings.CutPrefix(raw, "stun:")
+	if !ok {
+		return fmt.Errorf("unsupported STUN URL %q (only stun: is allowed)", raw)
+	}
+	if authority == "" || strings.ContainsAny(authority, "/?#@") {
+		return errors.New("STUN URL must contain only a host and optional port")
+	}
+	host, port := authority, "3478"
+	switch {
+	case strings.HasPrefix(authority, "["):
+		end := strings.IndexByte(authority, ']')
+		if end < 0 {
+			return errors.New("STUN URL has an unterminated IPv6 address")
 		}
+		host = authority[1:end]
+		rest := authority[end+1:]
+		if rest != "" {
+			if !strings.HasPrefix(rest, ":") || len(rest) == 1 {
+				return errors.New("STUN URL has an invalid port")
+			}
+			port = rest[1:]
+		}
+		if ip := net.ParseIP(host); ip == nil || !strings.Contains(host, ":") {
+			return errors.New("STUN URL has an invalid bracketed IPv6 address")
+		}
+	case strings.Contains(authority, ":"):
+		if strings.Count(authority, ":") != 1 {
+			return errors.New("STUN URL must bracket IPv6 addresses")
+		}
+		var err error
+		host, port, err = net.SplitHostPort(authority)
+		if err != nil || host == "" || port == "" {
+			return errors.New("STUN URL has an invalid host or port")
+		}
+		if !validSTUNHost(host) {
+			return errors.New("STUN URL has an invalid hostname")
+		}
+	default:
+		host = authority
+		if !validSTUNHost(host) {
+			return errors.New("STUN URL has an invalid hostname")
+		}
+	}
+	if host == "" {
+		return errors.New("STUN URL must include a host")
+	}
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return errors.New("STUN URL port must be numeric")
+		}
+	}
+	n, err := strconv.Atoi(port)
+	if err != nil || n < 1 || n > 65535 {
+		return errors.New("STUN URL port must be between 1 and 65535")
 	}
 	return nil
 }
 
-func validateICEURL(raw string) error {
-	if len(raw) == 0 || len(raw) > 512 {
-		return errors.New("ICE URL has invalid length")
+func validSTUNHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
 	}
-	for _, prefix := range []string{"stun:", "stuns:"} {
-		if strings.HasPrefix(raw, prefix) && len(raw) > len(prefix) {
-			return nil
+	if strings.Trim(host, "0123456789.") == "" {
+		return false
+	}
+	return validHostname(host)
+}
+
+func validHostname(host string) bool {
+	if len(host) == 0 || len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+				continue
+			}
+			return false
 		}
 	}
-	return fmt.Errorf("unsupported ICE URL %q (only stun: and stuns: are allowed)", raw)
+	return true
 }
 
 func env(key, fallback string) string {
