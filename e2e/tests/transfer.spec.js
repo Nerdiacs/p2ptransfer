@@ -285,9 +285,13 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   await acceptAddedFiles(host.page);
   const link = await waitForLink(host.page);
   await expect(host.page.locator('li.file-row')).toContainText('photo.png');
-  await host.page.getByText('Inspect metadata report').click();
-  await expect(host.page.locator('.report')).toContainText('GPS location');
-  await expect(host.page.locator('.report')).toContainText('Removed');
+  await host.page.locator('li.file-row').getByRole('button', { name: 'Metadata' }).click();
+  const metadataWindow = host.page.locator('.metadata-window');
+  await expect(metadataWindow).toBeVisible();
+  await expect(metadataWindow).toContainText('GPS location');
+  await expect(metadataWindow).toContainText('Removed');
+  await metadataWindow.locator('.metadata-window-close').click();
+  await expect(metadataWindow).toHaveCount(0);
 
   const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
   expect(hostSas).toEqual(guestSas);
@@ -386,11 +390,14 @@ test('per-file strip is locked on accept and the global toggle replicates state'
     await expect(fileToggle).toBeChecked();
     await fileToggle.uncheck();
     await expect(row.locator('.file-strip input[type=checkbox]')).not.toBeChecked();
+    await expect(host.page.getByText('Share this file?')).toHaveCount(0);
     await row.getByRole('button', { name: 'Accept', exact: true }).click();
-    await expect(row.locator('.file-strip')).toHaveCount(0);
+    await expect(row.locator('.file-strip')).toHaveCount(1);
+    await expect(row.locator('.file-strip input[type=checkbox]')).toBeDisabled();
+    await expect(row.locator('.file-strip input[type=checkbox]')).not.toBeChecked();
     await expect(row.locator('select')).toHaveCount(0);
+    await expect(row.getByRole('button', { name: 'Metadata' })).toBeEnabled();
     const link = await waitForLink(host.page);
-    await expect(host.page.locator('li.file-row')).toContainText('Original sent unchanged');
 
     const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
     expect(hostSas).toEqual(guestSas);
@@ -443,7 +450,8 @@ test('per-file strip is locked on accept and the global toggle replicates state'
 
     await host.page.getByRole('button', { name: 'Accept all' }).click();
     await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(0);
-    await expect(host.page.locator('.file-strip')).toHaveCount(0);
+    await expect(host.page.locator('.file-strip')).toHaveCount(3);
+    for (const input of await host.page.locator('.file-strip input[type=checkbox]').all()) await expect(input).toBeDisabled();
     expect(await waitForLink(host.page)).toBe(link);
     await expectNoConsoleErrors(host.errors);
     await host.context.close();
@@ -477,8 +485,9 @@ test('unsupported and malformed files require explicit confirmation and never si
   await brokenRow.getByRole('button', { name: 'Share original without stripping' }).click();
   await expect(host.page.locator('li.file-row.is-pending')).toHaveCount(0);
   expect(await waitForLink(host.page)).toBe(link);
-  await brokenRow.getByText('Inspect metadata report').click();
-  await expect(brokenRow.locator('.report')).toContainText('Metadata could not be parsed');
+  await brokenRow.getByRole('button', { name: 'Metadata' }).click();
+  await expect(host.page.locator('.metadata-window')).toContainText('Metadata could not be parsed');
+  await host.page.locator('.metadata-window-close').click();
 
   const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
   expect(hostSas).toEqual(guestSas);
@@ -706,11 +715,6 @@ async function joinAndAccept(host, guest, link) {
   expect(hostSas).toEqual(guestSas);
   const hostName = await pending.locator('.client-name').innerText();
   await expect(guest.locator('.guest-client-name')).toHaveText(hostName);
-  if (await host.locator('li.file-row .file-meta-row').count()) {
-    const fileH = await host.locator('li.file-row').first().evaluate((el) => el.offsetHeight);
-    const clientH = await pending.evaluate((el) => el.offsetHeight);
-    expect(Math.abs(clientH - fileH)).toBeLessThanOrEqual(20);
-  }
   await pending.getByRole('button', { name: 'Accept', exact: true }).click();
   await guest.getByRole('button', { name: 'Accept & receive' }).waitFor({ state: 'visible', timeout: 25000 });
   await guest.getByRole('button', { name: 'Accept & receive' }).click();

@@ -36,6 +36,25 @@ function emptyProgress() {
   return { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: 0 };
 }
 
+function toggleSwitch({
+  checked = false, disabled = false, indeterminate = false, label = '', ariaLabel = '',
+  className = '', title = '', attrs = {}, onchange = () => {},
+}) {
+  const input = el('input', {
+    type: 'checkbox', class: 'switch-input', checked: Boolean(checked), disabled,
+    role: 'switch', 'aria-label': ariaLabel || label,
+    ...attrs,
+    onchange: (ev) => onchange(ev.target.checked),
+  });
+  if (indeterminate) input.indeterminate = true;
+  const labelClass = `switch${className ? ` ${className}` : ''}${disabled ? ' is-disabled' : ''}${indeterminate ? ' is-mixed' : ''}`;
+  return el('label', { class: labelClass, title: title || null },
+    input,
+    el('span', { class: 'switch-track', 'aria-hidden': 'true' }, el('span', { class: 'switch-thumb' })),
+    el('span', { class: 'switch-text', text: label }),
+  );
+}
+
 export class HostController {
   constructor(root, config, bg) {
     this.root = root;
@@ -72,6 +91,7 @@ export class HostController {
     this.speed = new SpeedMeter();
     this.destroyed = false;
     this.dropOverlay = null;
+    this.metadataWindow = null;
     this.dragDepth = 0;
     this.disclaimerDropBlocked = false;
 
@@ -191,6 +211,7 @@ export class HostController {
       this.dropOverlay.remove();
       this.dropOverlay = null;
     }
+    this.closeMetadataWindow(false);
     try { this.worker.terminate(); } catch { /* ignore */ }
   }
 
@@ -199,6 +220,7 @@ export class HostController {
     this.updateBg();
     this.updateClientProgressUI();
     if (this.dropOverlay && !this.dropOverlay.hidden) this.updateDropOverlayText();
+    this.refreshMetadataWindow();
   }
 
   isFileDrag(ev) {
@@ -309,6 +331,7 @@ export class HostController {
   removeFile(key) {
     if (!this.isEditable() || this.terminal) return;
     this.notice = null;
+    if (this.metadataWindow?.entryKey === key) this.closeMetadataWindow(false);
     this.files = this.files.filter((f) => f.key !== key);
     this.onFilesChanged();
   }
@@ -1334,22 +1357,19 @@ export class HostController {
     const pending = this.pendingFiles();
     const canAcceptSome = pending.some((f) => f.status === 'ready' && f.eligible !== false && !f.shareAccepted);
     const globalStrip = this.globalStripState();
-    const globalInput = el('input', {
-      type: 'checkbox', checked: globalStrip.checked, disabled: !this.isEditable(),
-      'data-global-strip': '', 'aria-label': t('app.stripMetadataGlobal'),
-      onchange: (ev) => this.setGlobalStrip(ev.target.checked),
-    });
-    globalInput.indeterminate = globalStrip.indeterminate;
     panel.append(el('div', { class: 'panel-head files-head' },
       el('div', { class: 'files-head-copy' },
         el('h2', { class: 'section-label', text: t('app.metadataTitle') }),
         el('p', { class: 'panel-sub', text: pending.length ? t('app.confirmShareHint') : t('app.filesReadyHint') }),
       ),
       el('div', { class: 'files-head-controls' },
-        el('label', { class: 'check global-strip', title: t('app.stripAllHint') },
-          globalInput,
-          el('span', { text: t('app.stripMetadataGlobal') }),
-        ),
+        toggleSwitch({
+          checked: globalStrip.checked, indeterminate: globalStrip.indeterminate,
+          disabled: !this.isEditable(), className: 'global-strip',
+          label: t('app.stripMetadataGlobal'), ariaLabel: t('app.stripMetadataGlobal'),
+          title: t('app.stripAllHint'), attrs: { 'data-global-strip': '' },
+          onchange: (checked) => this.setGlobalStrip(checked),
+        }),
         el('button', {
           type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptAll'),
           disabled: !canAcceptSome, onclick: () => this.acceptAllFiles(),
@@ -1430,6 +1450,82 @@ export class HostController {
     return panel;
   }
 
+  canViewReport(entry) {
+    const result = entry.result;
+    if (!result || entry.status === 'error' || entry.status === 'analyzing' || entry.status === 'unack') return false;
+    if (result.inspected) return true;
+    return (result.notes || []).some((code) => ['malformedKept', 'readFailedKept', 'extensionMismatch'].includes(code));
+  }
+
+  openMetadataWindow(entry) {
+    if (!this.canViewReport(entry)) return;
+    if (this.metadataWindow) this.closeMetadataWindow(false);
+    const previousFocus = document.activeElement;
+    const closeBtn = el('button', {
+      type: 'button', class: 'metadata-window-close', 'aria-label': t('app.closeWindow'),
+      title: t('app.closeWindow'), text: '×',
+    });
+    const titleId = 'metadata-window-title';
+    const title = el('strong', { id: titleId, class: 'metadata-window-title', text: t('app.metadataReportTitle') });
+    const body = el('div', { class: 'metadata-window-body', tabindex: '0' }, this.renderReportContent(entry));
+    const dialog = el('section', {
+      class: 'metadata-window', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId,
+    },
+      el('header', { class: 'metadata-window-titlebar' },
+        el('span', { class: 'brand-mark', 'aria-hidden': 'true' }, el('span'), el('span')),
+        title,
+        closeBtn,
+      ),
+      body,
+    );
+    const backdrop = el('div', { class: 'metadata-window-backdrop' }, dialog);
+    const state = { entryKey: entry.key, backdrop, title, body, closeBtn, previousFocus, onKeydown: null };
+    const close = (restoreFocus = true) => this.closeMetadataWindow(restoreFocus);
+    closeBtn.addEventListener('click', () => close());
+    backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) close(); });
+    state.onKeydown = (ev) => {
+      if (ev.key === 'Escape') { ev.preventDefault(); close(); return; }
+      if (ev.key !== 'Tab') return;
+      const focusables = [closeBtn, body];
+      const current = focusables.indexOf(document.activeElement);
+      if (current === -1) { ev.preventDefault(); closeBtn.focus(); return; }
+      if (ev.shiftKey && current === 0) { ev.preventDefault(); focusables[focusables.length - 1].focus(); }
+      else if (!ev.shiftKey && current === focusables.length - 1) { ev.preventDefault(); focusables[0].focus(); }
+    };
+    document.addEventListener('keydown', state.onKeydown, true);
+    this.metadataWindow = state;
+    document.body.classList.add('metadata-window-open');
+    document.body.append(backdrop);
+    closeBtn.focus();
+  }
+
+  closeMetadataWindow(restoreFocus = true) {
+    const state = this.metadataWindow;
+    if (!state) return;
+    this.metadataWindow = null;
+    document.removeEventListener('keydown', state.onKeydown, true);
+    state.backdrop.remove();
+    document.body.classList.remove('metadata-window-open');
+    if (restoreFocus && state.previousFocus?.isConnected) {
+      try { state.previousFocus.focus(); } catch { /* ignore */ }
+    }
+  }
+
+  refreshMetadataWindow() {
+    const state = this.metadataWindow;
+    if (!state) return;
+    const entry = this.files.find((f) => f.key === state.entryKey);
+    if (!entry || !this.canViewReport(entry)) {
+      this.closeMetadataWindow(false);
+      return;
+    }
+    state.title.textContent = t('app.metadataReportTitle');
+    state.closeBtn.setAttribute('aria-label', t('app.closeWindow'));
+    state.closeBtn.title = t('app.closeWindow');
+    clear(state.body);
+    state.body.append(this.renderReportContent(entry));
+  }
+
   renderFileRow(entry) {
     const result = entry.result;
     const displayName = result?.name || sanitizeFilename(entry.file.name);
@@ -1445,39 +1541,49 @@ export class HostController {
         el('span', { class: 'file-sub', text: formatBytes(entry.file.size, getLocale()) }),
       ),
     );
-    const stripToggle = () => el('label', { class: 'check file-strip' },
-      el('input', {
-        type: 'checkbox', checked: Boolean(entry.stripMetadata), disabled: !this.isEditable(),
-        'aria-label': t('app.stripMetadata'), onchange: (ev) => this.setFileStrip(entry, ev.target.checked),
-      }),
-      el('span', { text: t('app.stripMetadata') }),
-    );
-    const showToggle = entry.eligible === true && !entry.shareAccepted && entry.status !== 'unack';
+    const showSwitch = entry.eligible === true;
+    const switchLocked = Boolean(entry.shareAccepted) || !this.isEditable();
+    const stripSwitch = () => toggleSwitch({
+      checked: Boolean(entry.stripMetadata), disabled: switchLocked,
+      className: `file-strip${entry.shareAccepted ? ' is-readonly' : ''}`,
+      label: t('app.stripMetadata'), ariaLabel: t('app.stripMetadata'),
+      onchange: (checked) => this.setFileStrip(entry, checked),
+    });
+    const reportButton = () => el('button', {
+      type: 'button', class: 'btn btn-ghost btn-small metadata-report-button', text: t('app.findings'),
+      disabled: !this.canViewReport(entry), onclick: () => this.openMetadataWindow(entry),
+    });
     let actions;
     if (entry.status === 'analyzing') {
       actions = el('div', { class: 'file-actions' },
-        ...(showToggle ? [stripToggle()] : []),
+        ...(showSwitch ? [stripSwitch()] : []),
+        reportButton(),
         el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.denyFile(entry) }),
       );
     } else if (entry.status === 'error') {
       actions = el('div', { class: 'file-actions' },
-        ...(showToggle ? [stripToggle()] : []),
+        ...(showSwitch ? [stripSwitch()] : []),
+        reportButton(),
         el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.shareOriginal'), onclick: () => this.acceptOriginal(entry) }),
         el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
       );
     } else if (pendingAck) {
       actions = el('div', { class: 'file-actions' },
+        reportButton(),
         el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.sendUnchanged'), onclick: () => this.acceptFile(entry) }),
         el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
       );
     } else if (pendingShare) {
       actions = el('div', { class: 'file-actions' },
-        ...(showToggle ? [stripToggle()] : []),
+        ...(showSwitch ? [stripSwitch()] : []),
+        reportButton(),
         el('button', { type: 'button', class: 'btn btn-accept btn-small', text: t('app.accept'), onclick: () => this.acceptFile(entry) }),
         el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.deny'), onclick: () => this.denyFile(entry) }),
       );
     } else {
       actions = el('div', { class: 'file-actions' },
+        ...(showSwitch ? [stripSwitch()] : []),
+        reportButton(),
         el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeFile(entry.key) }),
       );
     }
@@ -1488,41 +1594,33 @@ export class HostController {
       row.append(el('p', { class: 'file-status error', text: `${t('app.fileErrorTitle')} - ${errorText(entry.error)}` }));
     } else if (pendingAck) {
       row.append(el('p', { class: 'file-status pending', text: t('app.fileNotInspected') }));
-    } else if (entry.status === 'ready' && result) {
-      const unchanged = !result.inspected || !entry.stripMetadata;
-      const meta = el('div', { class: 'file-meta-row' });
-      if (pendingShare) meta.append(el('p', { class: 'file-status pending', text: t('app.fileSharePrompt') }));
-      else meta.append(el('p', { class: 'file-status ok', text: unchanged ? t('app.fileKept') : t('app.fileSanitized') }));
-      if (result.entries?.length || result.notes?.some((n) => ['malformedKept', 'extensionMismatch', 'readFailedKept'].includes(n))) {
-        meta.append(this.renderReport(entry, result));
-      } else if (result.inspected && !pendingShare) {
-        meta.append(el('p', { class: 'file-status muted', text: t('app.noFindings') }));
-      }
-      row.append(meta);
     }
     return row;
   }
 
-  renderReport(entry, result) {
-    const details = el('details', { class: 'report' }, el('summary', { text: t('app.findings') }));
-    if (result.entries?.length) {
-      const list = el('ul', { class: 'report-list' });
-      for (const item of result.entries) {
+  renderReportContent(entry) {
+    const result = entry.result || {};
+    const parts = [];
+    const entries = Array.isArray(result.entries) ? result.entries : [];
+    if (entries.length) {
+      const list = el('ul', { class: 'metadata-report-list' });
+      for (const item of entries) {
         list.append(el('li', {},
-          el('span', { class: 'report-label', text: this.metaLabel(item.id) }),
-          item.count > 1 ? el('span', { class: 'report-count', text: `×${item.count}` }) : null,
+          el('span', { class: 'metadata-report-label', text: this.metaLabel(item.id) }),
+          item.count > 1 ? el('span', { class: 'metadata-report-count', text: `×${item.count}` }) : null,
           el('span', { class: `chip ${item.removed ? 'chip-removed' : 'chip-kept'}`, text: item.removed ? t('app.removed') : t('app.preserved') }),
         ));
       }
-      details.append(list);
+      parts.push(list);
     }
     const notes = (result.notes || []).map((code) => {
       const key = `app.note.${code}`;
       const text = t(key);
       return text === key ? null : el('p', { class: 'note', text });
     }).filter(Boolean);
-    if (notes.length) details.append(el('div', { class: 'report-notes' }, ...notes));
-    return details;
+    if (notes.length) parts.push(el('div', { class: 'metadata-report-notes' }, ...notes));
+    if (!parts.length) parts.push(el('p', { class: 'metadata-empty muted', text: t('app.noFindings') }));
+    return el('div', { class: 'metadata-report' }, ...parts);
   }
 
   metaLabel(id) {

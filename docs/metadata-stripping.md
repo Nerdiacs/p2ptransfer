@@ -115,9 +115,11 @@ Report categories remain `location`, `device`, `dates`, `author`, `software`, an
 
 ## Report and UI
 
-- `entries`: `{id, category, removed, count}` aggregated by entry ID/category/action. UI shows translated label, optional `×count`, and Removed/Kept chip.
+- `entries`: `{id, category, removed, count}` aggregated by entry ID/category/action. UI shows translated label, optional `×count`, and Removed (green) / Kept (amber) chip.
 - `notes`: `exifAllowlist`, `extensionMismatch`, `noSensitiveFound`, `malformedKept`, `readFailedKept`, `unsupported`, `tooLarge`.
 - Report headers use source-specific labels (`meta.tag.*`, `meta.gif.*`, `meta.tiff.*`, `meta.heif.*`, `meta.mp4.*`, `meta.mkv.*`, `meta.flac.*`, plus EXIF/PNG/WebP labels) and fall back to `meta.generic`.
+- Each file row has an **Metadata** (`app.findings`) button to the left of Accept/Remove. It is disabled while the report cannot be viewed (analyzing, error, unsupported or oversized/uninspected). Clicking it opens a Windows XP-style metadata application window in front of the current window with its own close button, Escape/backdrop dismissal and focus restore. On desktop the window is centered with a capped height and its own vertical scrollbar when content overflows; on mobile/tablet it becomes fullscreen and scrolls normally.
+- The per-file strip control is an Apple/Android-style switch matching button height. After accepting a file, the same switch is shown read-only (disabled) instead of status text; only **Remove** can change the file's presence in the list.
 
 ## Out of scope / known limits
 
