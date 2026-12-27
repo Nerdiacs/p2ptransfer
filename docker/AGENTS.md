@@ -6,6 +6,7 @@ Container build and deployment definitions. The build context is always the repo
 - `Dockerfile.dockerignore`: production-only allowlist for the binary. `dev.Dockerfile.dockerignore` and `e2e.Dockerfile.dockerignore` are BuildKit Dockerfile-specific ignores; keep needed source paths unignored when changing them.
 - `dev.Dockerfile`: Go supervisor image for `make run`; source is mounted read-only at runtime and only `dist/` is writable.
 - `e2e.Dockerfile`: Playwright image copying the prebuilt release binary, `e2e/` and `web/`; test-only, never part of production.
+- `smoke-test.sh`: starts an image by tag or digest with read-only root, no capabilities, no stats file and no writable mounts, polls `/healthz`, prints logs on failure and always removes the container. Used for candidate and published images in CI.
 - `compose.yaml`: pull-only example for `ghcr.io/nerdiacs/p2ptransfer:latest`, read-only root, no capabilities, no-new-privileges, numeric image user and a tiny `/tmp` tmpfs for optional aggregate stats. Replace the owner in forks and prefer a version tag or digest in production.
 - The version is not duplicated here. `VERSION` plus Makefile build arguments supply binary, image tag and OCI labels; the release workflow also supplies the commit SHA and repository URL.
 - `scratch` compatibility is a security and size constraint. Do not add certificates, shells or debug tools unless the application gains a proven runtime requirement; update `docs/releasing.md`, README and the workflow smoke check with any image behavior change.

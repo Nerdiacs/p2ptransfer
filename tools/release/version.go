@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"strconv"
@@ -24,24 +25,13 @@ func (v Version) Tag() string {
 }
 
 func (v Version) Compare(other Version) int {
-	if v.Major != other.Major {
-		return compareUint(v.Major, other.Major)
+	if c := cmp.Compare(v.Major, other.Major); c != 0 {
+		return c
 	}
-	if v.Minor != other.Minor {
-		return compareUint(v.Minor, other.Minor)
+	if c := cmp.Compare(v.Minor, other.Minor); c != 0 {
+		return c
 	}
-	return compareUint(v.Patch, other.Patch)
-}
-
-func compareUint(a, b uint64) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	default:
-		return 0
-	}
+	return cmp.Compare(v.Patch, other.Patch)
 }
 
 func parseVersion(text string) (Version, error) {

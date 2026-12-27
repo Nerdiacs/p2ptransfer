@@ -12,15 +12,12 @@ const (
 )
 
 type Decision struct {
-	Version       Version
-	Image         string
-	Action        string
-	ImageExists   bool
-	LatestOK      bool
-	ReleaseState  string
-	Highest       string
-	ExistingImage *packageVersion
-	ExistingDraft *release
+	Version      Version
+	Image        string
+	Action       string
+	ImageExists  bool
+	LatestOK     bool
+	ReleaseState string
 }
 
 func (d Decision) Outputs() map[string]string {
@@ -32,7 +29,6 @@ func (d Decision) Outputs() map[string]string {
 		"image_exists":  fmt.Sprintf("%t", d.ImageExists),
 		"latest_ok":     fmt.Sprintf("%t", d.LatestOK),
 		"release_state": d.ReleaseState,
-		"highest":       d.Highest,
 	}
 	return outputs
 }
@@ -106,9 +102,6 @@ func decideRelease(version Version, sha string, releases []release, versions []p
 		Action:       "resume",
 	}
 	highest, hasHighest := publishedHighest(releases)
-	if hasHighest {
-		decision.Highest = highest.String()
-	}
 
 	existing := findReleaseByTag(releases, version.Tag())
 	if existing != nil {
@@ -155,7 +148,6 @@ func decideRelease(version Version, sha string, releases []release, versions []p
 		return Decision{}, err
 	}
 	decision.ImageExists = imageVersion != nil
-	decision.ExistingImage = imageVersion
 	decision.LatestOK = imageVersion != nil && latestVersion != nil && imageVersion.ID == latestVersion.ID
 
 	if existing == nil {
@@ -198,44 +190,28 @@ type retentionPlan struct {
 	PackageVersions []packageVersion
 }
 
-func semverSet(releases []release, versions []packageVersion) ([]Version, map[Version]bool, error) {
+func managedVersions(releases []release) []Version {
 	seen := make(map[Version]bool)
-	managed := make(map[string]bool)
 	for _, item := range releases {
 		if !managedRelease(item) {
 			continue
 		}
 		version, _ := parseTag(item.TagName)
 		seen[version] = true
-		managed[version.String()] = true
 	}
-	for _, item := range versions {
-		for _, tag := range item.Metadata.Container.Tags {
-			version, err := parseVersion(tag)
-			if err != nil {
-				continue
-			}
-			if managed[version.String()] {
-				seen[version] = true
-			}
-		}
-	}
-	list := make([]Version, 0, len(seen))
+	ordered := make([]Version, 0, len(seen))
 	for version := range seen {
-		list = append(list, version)
+		ordered = append(ordered, version)
 	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Compare(list[j]) > 0 })
-	return list, seen, nil
+	sort.Slice(ordered, func(i, j int) bool { return ordered[i].Compare(ordered[j]) > 0 })
+	return ordered
 }
 
 func planRetention(releases []release, versions []packageVersion, keep int) (retentionPlan, error) {
 	if keep < 1 {
 		return retentionPlan{}, fmt.Errorf("retention must keep at least one version")
 	}
-	ordered, _, err := semverSet(releases, versions)
-	if err != nil {
-		return retentionPlan{}, err
-	}
+	ordered := managedVersions(releases)
 	plan := retentionPlan{}
 	keepSet := make(map[Version]bool)
 	for i, version := range ordered {
@@ -246,13 +222,11 @@ func planRetention(releases []release, versions []packageVersion, keep int) (ret
 	}
 
 	deleteReleases := make(map[Version]bool)
-	managedByVersion := make(map[Version]release)
 	for _, item := range releases {
 		if !managedRelease(item) {
 			continue
 		}
 		version, _ := parseTag(item.TagName)
-		managedByVersion[version] = item
 		if !keepSet[version] {
 			plan.Releases = append(plan.Releases, item)
 			deleteReleases[version] = true

@@ -69,29 +69,7 @@ jobs:
             --build-arg SOURCE_URL="$SOURCE_URL" \
             --tag "$IMAGE:$VERSION" \
             .
-          cid=$(docker run --detach --read-only --cap-drop ALL \
-            --security-opt no-new-privileges \
-            --publish 127.0.0.1::8080 \
-            --env P2PTRANSFER_STATS_FILE= \
-            "$IMAGE:$VERSION")
-          trap 'docker rm --force "$cid" >/dev/null 2>&1 || true' EXIT
-          port=$(docker port "$cid" 8080/tcp | awk -F: 'NR == 1 { print $NF }')
-          ready=false
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent --show-error "http://127.0.0.1:$port/healthz" >/dev/null; then
-              ready=true
-              break
-            fi
-            if [ "$(docker inspect --format '{{.State.Running}}' "$cid")" != "true" ]; then
-              break
-            fi
-            sleep 1
-          done
-          if [ "$ready" != "true" ]; then
-            docker logs "$cid" >&2 || true
-            echo "candidate container failed its health check" >&2
-            exit 1
-          fi
+          sh docker/smoke-test.sh "$IMAGE:$VERSION"
 
       - name: Create or resume the draft release
         if: steps.gate.outputs.action != 'skip'
@@ -141,29 +119,7 @@ jobs:
           fi
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-          cid=$(docker run --detach --read-only --cap-drop ALL \
-            --security-opt no-new-privileges \
-            --publish 127.0.0.1::8080 \
-            --env P2PTRANSFER_STATS_FILE= \
-            "$IMAGE@$digest")
-          trap 'docker rm --force "$cid" >/dev/null 2>&1 || true' EXIT
-          port=$(docker port "$cid" 8080/tcp | awk -F: 'NR == 1 { print $NF }')
-          ready=false
-          for attempt in $(seq 1 30); do
-            if curl --fail --silent --show-error "http://127.0.0.1:$port/healthz" >/dev/null; then
-              ready=true
-              break
-            fi
-            if [ "$(docker inspect --format '{{.State.Running}}' "$cid")" != "true" ]; then
-              break
-            fi
-            sleep 1
-          done
-          if [ "$ready" != "true" ]; then
-            docker logs "$cid" >&2 || true
-            echo "published image failed its health check" >&2
-            exit 1
-          fi
+          sh docker/smoke-test.sh "$IMAGE@$digest"
 
       - name: Publish the GitHub release after the image is verified
         if: steps.gate.outputs.action != 'skip'
