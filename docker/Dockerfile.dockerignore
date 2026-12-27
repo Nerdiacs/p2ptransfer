@@ -1,0 +1,7 @@
+# The runtime image contains only the prebuilt static binary.
+*
+!dist/
+dist/*
+!dist/release/
+dist/release/*
+!dist/release/p2ptransfer

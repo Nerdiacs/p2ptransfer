@@ -1,0 +1,11 @@
+.git
+.gitignore
+.dockerignore
+dist/dev
+dist/release/web
+e2e/node_modules
+e2e/test-results
+e2e/playwright-report
+web/node_modules
+tools/minify/minify
+*.test

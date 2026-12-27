@@ -1,0 +1,11 @@
+# docker
+
+Container build and deployment definitions. The build context is always the repository root, even when `-f docker/...` selects a Dockerfile.
+
+- `Dockerfile`: packages `dist/release/p2ptransfer` built by `make release` into `scratch`. It intentionally contains no shell, package manager, libc, CA roots, timezone data or writable directory. It runs as numeric UID/GID `65532:65532`, exposes HTTP 8080 and STUN UDP 3478 and accepts OCI version, revision and source labels. Keep it single-platform and one binary layer.
+- `Dockerfile.dockerignore`: production-only allowlist for the binary. `dev.Dockerfile.dockerignore` and `e2e.Dockerfile.dockerignore` are BuildKit Dockerfile-specific ignores; keep needed source paths unignored when changing them.
+- `dev.Dockerfile`: Go supervisor image for `make run`; source is mounted read-only at runtime and only `dist/` is writable.
+- `e2e.Dockerfile`: Playwright image copying the prebuilt release binary, `e2e/` and `web/`; test-only, never part of production.
+- `compose.yaml`: pull-only example for `ghcr.io/nerdiacs/p2ptransfer:latest`, read-only root, no capabilities, no-new-privileges, numeric image user and a tiny `/tmp` tmpfs for optional aggregate stats. Replace the owner in forks and prefer a version tag or digest in production.
+- The version is not duplicated here. `VERSION` plus Makefile build arguments supply binary, image tag and OCI labels; the release workflow also supplies the commit SHA and repository URL.
+- `scratch` compatibility is a security and size constraint. Do not add certificates, shells or debug tools unless the application gains a proven runtime requirement; update `docs/releasing.md`, README and the workflow smoke check with any image behavior change.

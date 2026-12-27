@@ -29,19 +29,27 @@ make check      # docs guard + unit tests + e2e
 make clean      # removes dist/ and local test output
 ```
 
-`make build` runs `make release` and packages `dist/release/p2ptransfer` into a distroless, non-root image for read-only root filesystems. `make run` runs read-only/non-root with only `dist/` writable: `tools/dev` watches sources, rebuilds dev assets/server, restarts after successful builds and refreshes tabs through a dev-only reload endpoint. Failed builds keep the previous server; reload code exists only with `-tags dev`. A refresh ends the in-memory session; use `make release`/`make build` for production testing.
+`make build` reads the version from root `VERSION`, runs `make release` and packages the static, stripped binary into a scratch-based, numeric non-root image for read-only root filesystems. It contains no shell, package manager, libc or writable files. `make run` runs read-only/non-root with only `dist/` writable: `tools/dev` watches sources, rebuilds dev assets/server, restarts after successful builds and refreshes tabs through a dev-only reload endpoint. Failed builds keep the previous server; reload code exists only with `-tags dev`. A refresh ends the in-memory session; use `make release`/`make build` for production testing.
 
 Local demo with plain Docker:
 
 ```sh
 make release
-docker build -t p2ptransfer:local .
+docker build -f docker/Dockerfile -t p2ptransfer:local .
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --tmpfs /tmp:rw,nosuid,size=16m \
+  --tmpfs /tmp:rw,noexec,nosuid,size=1m \
   -p 8080:8080 -p 3478:3478/udp \
   -e P2PTRANSFER_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 \
   -e P2PTRANSFER_STUN_URL=stun:localhost:3478 p2ptransfer:local
 ```
+
+Release deployments can use [docker/compose.yaml](docker/compose.yaml) (GHCR `:latest` image):
+
+```sh
+docker compose -f docker/compose.yaml up -d
+```
+
+Published releases and images are described in [docs/releasing.md](docs/releasing.md).
 
 Open `http://localhost:8080/send`, add files and share the link. Without `P2PTRANSFER_STUN_URL`, built-in STUN is off and browsers use host candidates (works on localhost/LAN). For Internet deployments set the public STUN URL, publish UDP 3478 and allow it in the firewall; the binary binds UDP 3478 internally (map a different external port and name it in the URL). The HTTP/TLS proxy does not carry STUN. There is no TURN fallback: blocked direct hole punching cannot start a transfer.
 
@@ -109,13 +117,17 @@ web/                       source HTML + frontend source + tests
 web/src/{core,protocol,net,strip,workers,app,i18n,bg,pwa,preview,staging}/
 web/tests/                 Node tests + deterministic protocol vectors
 tools/{minify,icons,dev}/  build-time Go modules (esbuild bundler, icon generator, dev supervisor)
-e2e/                       Playwright tests, legal fixtures, test Dockerfile
-docs/                      protocol, threat model, metadata stripping, copy style
+tools/release/             stdlib-only GitHub release and GHCR retention helper
+docker/                    production, dev and E2E Dockerfiles, build ignores, example Compose file
+.github/workflows/         VERSION-triggered release workflow
+e2e/                       Playwright tests and legal fixtures
+VERSION                    single source for the release and image version
+docs/                      protocol, threat model, metadata stripping, copy style, releasing
 dist/                      generated release/dev output (git-ignored)
 ```
 
 - **Go runtime:** `github.com/coder/websocket` **v1.8.17** only (direct and transitive count: one); everything else stdlib.
-- **Build tools:** esbuild **v0.28.2** in `tools/minify` (separate module), plus stdlib `tools/icons`/`tools/dev`. **Tests:** Node test runner, `@playwright/test` **1.66.1**; no test package in runtime image.
+- **Build tools:** esbuild **v0.28.2** in `tools/minify` (separate module), plus stdlib `tools/{icons,dev,release}`. **Tests:** Node test runner, `@playwright/test` **1.66.1**; no test package in runtime image.
 - **Frontend runtime:** zero packages; in-repo CSS design system and local system fonts.
 
 `dist/` is git-ignored. `make release` writes minified content-hashed assets + binary into `dist/release/`; `make dev` writes readable variants into `dist/dev/`. Go embeds `dist/release/web` by default and `dist/dev/web` with `-tags dev`. Before direct Go commands, build assets with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web` (or `-mode dev -out ../../dist/dev/web`).
@@ -124,7 +136,7 @@ Every feature folder has an `AGENTS.md` with purpose, files, invariants, tests a
 
 ## Testing
 
-- `make test`: release assets, root `go test -race ./...`, `-tags dev` devserver tests, `go test ./...` in `tools/{minify,icons,dev}`, and `node --test web/tests/*.test.mjs`; parallel across `JOBS` cores (`make test JOBS=4` overrides).
+- `make test`: release assets, root `go test -race ./...`, `-tags dev` devserver tests, `go test ./...` in `tools/{minify,icons,dev,release}`, and `node --test web/tests/*.test.mjs`; parallel across `JOBS` cores (`make test JOBS=4` overrides).
 - `make e2e`: real Chromium/WebRTC/Web Crypto tests parallel across `E2E_WORKERS` (default `JOBS`); each worker gets an isolated relay on `127.0.0.1:<P2PTRANSFER_E2E_PORT + workerIndex>` (base 18181), fresh buckets, temp stats file and process-group teardown. Covers landing/legal/stats/PWA, disclaimer/key setup, empty-manifest/multi-client flows, metadata, manifest updates, relay secrecy, pause/resume/transport loss, tampered keys, preview/save, dialogs, responsive geometry and background.
 - `make check-docs`: verifies `SECURITY.md` and every tracked feature folder's `AGENTS.md` exist non-empty.
 

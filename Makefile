@@ -4,8 +4,8 @@ SHELL := /bin/sh
 IMAGE ?= p2ptransfer:local
 E2E_IMAGE ?= p2ptransfer-e2e:local
 DEV_IMAGE ?= p2ptransfer-dev:local
-RUNTIME_IMAGE ?= gcr.io/distroless/static-debian12:nonroot
-VERSION ?= dev
+VERSION := $(strip $(shell cat VERSION))
+REVISION ?= $(shell git rev-parse HEAD 2>/dev/null || echo unknown)
 DOCKER ?= docker
 GO_TEST_IMAGE ?= golang:1.27.3-bookworm
 NODE_TEST_IMAGE ?= node:26-bookworm-slim
@@ -26,13 +26,13 @@ RELEASE_WEB := $(RELEASE_DIR)/web
 DEV_BIN := $(DEV_DIR)/p2ptransfer
 RELEASE_BIN := $(RELEASE_DIR)/p2ptransfer
 
-FEATURE_DIRS := assets cmd/p2ptransfer internal/approute internal/config internal/signaling internal/stats internal/webapp internal/devserver \
+FEATURE_DIRS := .github assets cmd/p2ptransfer docker internal/approute internal/config internal/signaling internal/stats internal/webapp internal/devserver \
 	internal/protocoltest internal/stun web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
-	web/src/bg web/src/net web/src/workers web/src/pwa web/src/preview web/src/staging web/tests web/static tools/minify tools/dev tools/icons e2e docs
+	web/src/bg web/src/net web/src/workers web/src/pwa web/src/preview web/src/staging web/tests web/static tools/minify tools/dev tools/icons tools/release e2e docs
 
 .DEFAULT_GOAL := all
 .PHONY: all help build release dev assets assets-dev assets-release icons run test test-all test-go test-go-devserver \
-	test-node test-minify test-icons test-dev-tools e2e check check-docs clean check-docker
+	test-node test-minify test-icons test-dev-tools test-release-tool e2e check check-docs clean check-docker
 
 all: help build
 
@@ -59,17 +59,17 @@ assets-dev: check-docker ## Build dev web assets into dist/dev/web
 assets: assets-release assets-dev ## Build release and dev web assets into dist/
 
 release: check-docker assets-release ## Build release web assets and static binary into dist/release
-	$(GO_DOCKER) go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(RELEASE_BIN) ./cmd/p2ptransfer
+	$(GO_DOCKER) go build -trimpath -buildvcs=false -ldflags "-s -w -X main.version=$(VERSION) -buildid=" -o $(RELEASE_BIN) ./cmd/p2ptransfer
 
 dev: check-docker assets-dev ## Build dev web assets and static binary into dist/dev
 	$(GO_DOCKER) go build -trimpath -tags dev -o $(DEV_BIN) ./cmd/p2ptransfer
 
-build: check-docker release ## Build dist/release and the production Docker image (distroless, non-root)
-	$(DOCKER) build --target runtime --build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) -t $(IMAGE) .
+build: check-docker release ## Build dist/release and the minimal production Docker image (scratch, non-root)
+	$(DOCKER) build -f docker/Dockerfile --build-arg VERSION=$(VERSION) --build-arg REVISION=$(REVISION) -t $(IMAGE) .
 
 run: check-docker ## Run dev mode with automatic Go/website rebuilds on http://localhost:8080
 	@mkdir -p "$(CURDIR)/$(DIST_DIR)"
-	$(DOCKER) build --target dev -t $(DEV_IMAGE) .
+	$(DOCKER) build -f docker/dev.Dockerfile -t $(DEV_IMAGE) .
 	$(DOCKER) run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileges \
 		--user "$$(id -u):$$(id -g)" --tmpfs /tmp:rw,exec,nosuid,size=1g,mode=1777 \
 		-v "$(CURDIR):/src:ro" -v "$(CURDIR)/$(DIST_DIR):/src/dist:rw" \
@@ -81,10 +81,10 @@ check-docs: ## Verify SECURITY.md and every feature folder's AGENTS.md exist and
 	@for d in $(FEATURE_DIRS); do test -s "$$d/AGENTS.md" || { echo "missing $$d/AGENTS.md"; exit 1; }; done
 	@echo "docs: SECURITY.md and $(words $(FEATURE_DIRS)) feature guides present"
 
-test: check-docker check-docs ## Run Go, dev tool, minify and Node unit tests in parallel inside Docker containers
+test: check-docker check-docs ## Run Go, tool and Node unit tests in parallel inside Docker containers
 	@$(MAKE) --no-print-directory --output-sync=target -j$(JOBS) test-all
 
-test-all: test-go test-go-devserver test-minify test-icons test-dev-tools test-node
+test-all: test-go test-go-devserver test-minify test-icons test-dev-tools test-release-tool test-node
 
 test-go: assets-release
 	@$(DOCKER_CHECK)
@@ -111,13 +111,18 @@ test-dev-tools:
 	$(DOCKER) run --rm -v "$(CURDIR)/tools/dev":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
 		go test -race $(GO_TEST_PARALLEL) ./...
 
+test-release-tool:
+	@$(DOCKER_CHECK)
+	$(DOCKER) run --rm -v "$(CURDIR)/tools/release":/src:ro -w /src -e GOFLAGS=-mod=readonly $(GO_TEST_IMAGE) \
+		go test -race $(GO_TEST_PARALLEL) ./...
+
 test-node:
 	@$(DOCKER_CHECK)
 	$(DOCKER) run --rm -v "$(CURDIR)/web":/web:ro -w /web $(NODE_TEST_IMAGE) \
 		node --test --test-concurrency=$(JOBS) tests/*.test.mjs
 
 e2e: check-docker release ## Build and run browser end-to-end tests (Playwright image) in Docker
-	$(DOCKER) build -f e2e/Dockerfile -t $(E2E_IMAGE) .
+	$(DOCKER) build -f docker/e2e.Dockerfile -t $(E2E_IMAGE) .
 	$(DOCKER) run --rm --init --ipc=host -e P2PTRANSFER_E2E_WORKERS=$(E2E_WORKERS) $(E2E_IMAGE)
 
 check: test e2e ## Run documentation guard, unit tests and browser end-to-end tests

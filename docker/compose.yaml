@@ -1,10 +1,8 @@
 services:
   p2ptransfer:
-    # Run `make release` first so dist/release/p2ptransfer exists in the build context.
-    build:
-      context: .
-      target: runtime
-    image: p2ptransfer:local
+    # Replace the owner if this is a fork. Pin a version tag or digest in
+    # production; :latest is the convenient example requested for upgrades.
+    image: ghcr.io/nerdiacs/p2ptransfer:latest
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -14,6 +12,10 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    # The image is scratch-based. Mount a writable /tmp only for the optional
+    # aggregate stats counter; it is ephemeral and resets with the container.
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=1m
     environment:
       # Must match the browser-facing origin(s), comma-separated, for WebSocket Origin checks.
       P2PTRANSFER_PUBLIC_ORIGINS: ${P2PTRANSFER_PUBLIC_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
