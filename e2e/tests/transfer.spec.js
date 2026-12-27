@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './fixtures.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import nodeCrypto from 'node:crypto';
@@ -28,8 +28,8 @@ function writeFixture(dir, name, bytes) {
   return file;
 }
 
-async function openHost(browser, { hooks = false } = {}) {
-  const context = await browser.newContext({ acceptDownloads: true });
+async function openHost(browser, baseURL, { hooks = false } = {}) {
+  const context = await browser.newContext({ acceptDownloads: true, baseURL });
   if (hooks) await context.addInitScript(transportKillInitScript);
   const page = await context.newPage();
   const errors = trackErrors(page);
@@ -38,8 +38,8 @@ async function openHost(browser, { hooks = false } = {}) {
   return { context, page, errors };
 }
 
-async function openGuest(browser) {
-  const context = await browser.newContext({ acceptDownloads: true });
+async function openGuest(browser, baseURL) {
+  const context = await browser.newContext({ acceptDownloads: true, baseURL });
   const page = await context.newPage();
   const errors = trackErrors(page);
   return { context, page, errors };
@@ -88,11 +88,11 @@ test('landing, language preference, legal pages and no console errors', async ({
   await expectNoConsoleErrors(errors);
 });
 
-test('PWA metadata is linked and install hint is landing-only on iOS and Android', async ({ browser }) => {
+test('PWA metadata is linked and install hint is landing-only on iOS and Android', async ({ browser, relay }) => {
   const iphoneUA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
   const androidUA = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36';
 
-  const iosContext = await browser.newContext({ userAgent: iphoneUA, viewport: { width: 390, height: 844 } });
+  const iosContext = await browser.newContext({ baseURL: relay.baseURL, userAgent: iphoneUA, viewport: { width: 390, height: 844 } });
   const iosPage = await iosContext.newPage();
   const iosErrors = trackErrors(iosPage);
   await iosPage.goto('/');
@@ -108,7 +108,7 @@ test('PWA metadata is linked and install hint is landing-only on iOS and Android
   await expectNoConsoleErrors(iosErrors);
   await iosContext.close();
 
-  const standaloneContext = await browser.newContext({ userAgent: iphoneUA, viewport: { width: 390, height: 844 } });
+  const standaloneContext = await browser.newContext({ baseURL: relay.baseURL, userAgent: iphoneUA, viewport: { width: 390, height: 844 } });
   await standaloneContext.addInitScript(() => {
     Object.defineProperty(window.navigator, 'standalone', { get: () => true, configurable: true });
   });
@@ -117,7 +117,7 @@ test('PWA metadata is linked and install hint is landing-only on iOS and Android
   await expect(standalonePage.locator('#install-hint')).toBeHidden();
   await standaloneContext.close();
 
-  const androidContext = await browser.newContext({ userAgent: androidUA, viewport: { width: 390, height: 844 } });
+  const androidContext = await browser.newContext({ baseURL: relay.baseURL, userAgent: androidUA, viewport: { width: 390, height: 844 } });
   const androidPage = await androidContext.newPage();
   const androidErrors = trackErrors(androidPage);
   await androidPage.goto('/');
@@ -189,12 +189,12 @@ test('disclaimer is shown on every fresh send visit before any key or link exist
   await expectNoConsoleErrors(errors);
 });
 
-test('added files require share acceptance, support accept all/deny, and accept drops anywhere', async ({ browser }, testInfo) => {
+test('added files require share acceptance, support accept all/deny, and accept drops anywhere', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const png = buildPng();
   const firstPath = writeFixture(dir, 'first.png', png);
   const secondPath = writeFixture(dir, 'second.png', png);
-  const host = await openHost(browser);
+  const host = await openHost(browser, relay.baseURL);
   await expect(host.page.getByRole('heading', { name: 'Clients' })).toBeVisible();
   await expect(host.page.locator('.count-badge')).toHaveText('0 / 20');
   const link = await waitForLink(host.page);
@@ -232,7 +232,7 @@ test('added files require share acceptance, support accept all/deny, and accept 
   await host.context.close();
 });
 
-test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets to the relay', async ({ browser }, testInfo) => {
+test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets to the relay', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const originalPng = Buffer.from(buildPng());
   const expected = Buffer.from(processFormat(new Uint8Array(originalPng), 'png', ALL_STRIP).output);
@@ -241,8 +241,8 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   for (const s of secrets) expect(originalPng.includes(Buffer.from(s)), `fixture should contain ${s}`).toBe(true);
   for (const s of secrets) expect(expected.includes(Buffer.from(s)), `sanitized image should not contain ${s}`).toBe(false);
 
-  const host = await openHost(browser);
-  const guest = await openGuest(browser);
+  const host = await openHost(browser, relay.baseURL);
+  const guest = await openGuest(browser, relay.baseURL);
   await host.context.addInitScript(wsCaptureInitScript);
   await guest.context.addInitScript(wsCaptureInitScript);
   // Init scripts apply to future navigations only, so reload the already-open pages.
@@ -301,15 +301,15 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   await guest.context.close();
 });
 
-test('keep-all sends the original; custom policy strips only selected categories', async ({ browser }, testInfo) => {
+test('keep-all sends the original; custom policy strips only selected categories', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const originalJpeg = Buffer.from(buildJpeg({ tiff: sampleExif(true), extra: true }));
   const jpegPath = writeFixture(dir, 'Photo Session.JPG', originalJpeg);
 
   // --- Keep all: byte-identical original ---
   {
-    const host = await openHost(browser);
-    const guest = await openGuest(browser);
+    const host = await openHost(browser, relay.baseURL);
+    const guest = await openGuest(browser, relay.baseURL);
     await host.page.locator('input[type=file]').setInputFiles(jpegPath);
     await acceptAddedFiles(host.page);
     const link = await waitForLink(host.page);
@@ -332,8 +332,8 @@ test('keep-all sends the original; custom policy strips only selected categories
 
   // --- Custom: strip GPS/location only; keep device/author/dates (but mixed containers drop) ---
   {
-    const host = await openHost(browser);
-    const guest = await openGuest(browser);
+    const host = await openHost(browser, relay.baseURL);
+    const guest = await openGuest(browser, relay.baseURL);
     await host.page.locator('input[type=file]').setInputFiles(jpegPath);
     await acceptAddedFiles(host.page);
     const link = await waitForLink(host.page);
@@ -365,15 +365,15 @@ test('keep-all sends the original; custom policy strips only selected categories
   }
 });
 
-test('unsupported and malformed files require explicit confirmation and never silently pass', async ({ browser }, testInfo) => {
+test('unsupported and malformed files require explicit confirmation and never silently pass', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const binBytes = randomBytes(4096);
   const brokenPng = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('not a real png chunk stream')]);
   const binPath = writeFixture(dir, 'archive.bin', binBytes);
   const brokenPath = writeFixture(dir, 'broken.png', brokenPng);
 
-  const host = await openHost(browser);
-  const guest = await openGuest(browser);
+  const host = await openHost(browser, relay.baseURL);
+  const guest = await openGuest(browser, relay.baseURL);
   const link = await waitForLink(host.page);
   await host.page.locator('input[type=file]').setInputFiles([binPath, brokenPath]);
   const binRow = host.page.locator('li.file-row', { hasText: 'archive.bin' });
@@ -410,14 +410,14 @@ test('unsupported and malformed files require explicit confirmation and never si
   await guest.context.close();
 });
 
-test('pause, resume, and interrupted transport recover from committed bytes', async ({ browser }, testInfo) => {
+test('pause, resume, and interrupted transport recover from committed bytes', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const bytes = randomBytes(16 * 1024 * 1024 + 123);
   const hash = nodeCrypto.createHash('sha256').update(bytes).digest('hex');
   const filePath = writeFixture(dir, 'payload.bin', bytes);
 
-  const host = await openHost(browser, { hooks: true });
-  const guest = await openGuest(browser);
+  const host = await openHost(browser, relay.baseURL, { hooks: true });
+  const guest = await openGuest(browser, relay.baseURL);
   await guest.context.addInitScript(transportKillInitScript);
   await host.page.locator('input[type=file]').setInputFiles(filePath);
   await host.page.getByRole('button', { name: 'Send unchanged' }).click();
@@ -473,15 +473,15 @@ test('pause, resume, and interrupted transport recover from committed bytes', as
   await guest.context.close();
 });
 
-test('a tampered client key changes the code and authentication blocks the transfer', async ({ browser }, testInfo) => {
+test('a tampered client key changes the code and authentication blocks the transfer', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const pngPath = writeFixture(dir, 'secret-photo.png', buildPng());
   const attacker = nodeCrypto.createECDH('prime256v1');
   attacker.generateKeys();
   const attackerPub = attacker.getPublicKey().toString('base64url');
 
-  const host = await openHost(browser);
-  const guest = await openGuest(browser);
+  const host = await openHost(browser, relay.baseURL);
+  const guest = await openGuest(browser, relay.baseURL);
   let replaced = 0;
   await host.page.routeWebSocket('**/ws', (ws) => {
     const server = ws.connectToServer();
@@ -500,6 +500,10 @@ test('a tampered client key changes the code and authentication blocks the trans
       ws.send(out);
     });
   });
+  // The host opens its relay socket as soon as the disclaimer is accepted, so
+  // load the page again after installing the WebSocket route.
+  await host.page.reload();
+  await passDisclaimer(host.page);
 
   await host.page.locator('input[type=file]').setInputFiles(pngPath);
   await acceptAddedFiles(host.page);
@@ -520,12 +524,13 @@ test('a tampered client key changes the code and authentication blocks the trans
   await guest.context.close();
 });
 
-test('reject, guest decline, invalid link and rejected links behave safely', async ({ browser }, testInfo) => {
+test('reject, guest decline, invalid link and rejected links behave safely', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const pngPath = writeFixture(dir, 'photo.png', buildPng());
 
   // Invalid / incomplete links never attempt a session.
-  const invalid = await browser.newPage();
+  const invalidContext = await browser.newContext({ baseURL: relay.baseURL });
+  const invalid = await invalidContext.newPage();
   const invalidErrors = trackErrors(invalid);
   await invalid.goto('/t/AAAAAAAAAAAAAAAAAAAAAA#k=AAAA');
   await expect(invalid.locator('h1')).toHaveText('This link cannot be used');
@@ -536,11 +541,11 @@ test('reject, guest decline, invalid link and rejected links behave safely', asy
   await expect(invalid.locator('h1')).toHaveText('This link cannot be used');
   await expect(invalid.locator('.terminal-body')).toContainText('missing or invalid');
   await expectNoConsoleErrors(invalidErrors);
-  await invalid.close();
+  await invalidContext.close();
 
   // Host denies the pending guest; the room link stays active while the host is active.
-  const host = await openHost(browser);
-  const guest = await openGuest(browser);
+  const host = await openHost(browser, relay.baseURL);
+  const guest = await openGuest(browser, relay.baseURL);
   await host.page.locator('input[type=file]').setInputFiles(pngPath);
   await acceptAddedFiles(host.page);
   const link = await waitForLink(host.page);
@@ -553,7 +558,7 @@ test('reject, guest decline, invalid link and rejected links behave safely', asy
   expect(await waitForLink(host.page)).toBe(link);
 
   // A second guest can use the same link and declines the manifest.
-  const guest2 = await openGuest(browser);
+  const guest2 = await openGuest(browser, relay.baseURL);
   const second = await joinAsGuest(host.page, guest2.page, link);
   expect(second.hostSas).toEqual(second.guestSas);
   await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
@@ -585,12 +590,12 @@ async function joinAndAccept(host, guest, link) {
   await guest.getByRole('button', { name: 'Accept & receive' }).click();
 }
 
-test('multiple clients receive concurrently, disconnected clients grey out, and slots can be removed', async ({ browser }, testInfo) => {
+test('multiple clients receive concurrently, disconnected clients grey out, and slots can be removed', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const pngPath = writeFixture(dir, 'shared.png', buildPng());
-  const host = await openHost(browser);
-  const guest1 = await openGuest(browser);
-  const guest2 = await openGuest(browser);
+  const host = await openHost(browser, relay.baseURL);
+  const guest1 = await openGuest(browser, relay.baseURL);
+  const guest2 = await openGuest(browser, relay.baseURL);
   await host.page.locator('input[type=file]').setInputFiles(pngPath);
   await acceptAddedFiles(host.page);
   const link = await waitForLink(host.page);
@@ -679,8 +684,8 @@ test('landing background is static when idle and avoids backdrop blur', async ({
   expect(filters.every((value) => value === 'none')).toBe(true);
 });
 
-test('window close shows an XP confirmation dialog; Cancel/outside stay and OK returns home', async ({ browser }) => {
-  const host = await openHost(browser);
+test('window close shows an XP confirmation dialog; Cancel/outside stay and OK returns home', async ({ browser, relay }) => {
+  const host = await openHost(browser, relay.baseURL);
   const page = host.page;
   const dialog = page.locator('.xp-dialog');
   const backdrop = page.locator('.xp-modal-backdrop');
@@ -708,12 +713,12 @@ test('window close shows an XP confirmation dialog; Cancel/outside stay and OK r
   await host.context.close();
 });
 
-test('desktop host keeps slots stable and paginates files using available height', async ({ browser }, testInfo) => {
+test('desktop host keeps slots stable and paginates files using available height', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const png = buildPng();
   const paths = [];
   for (let i = 1; i <= 6; i++) paths.push(writeFixture(dir, `page-${i}.png`, png));
-  const host = await openHost(browser);
+  const host = await openHost(browser, relay.baseURL);
   await host.page.setViewportSize({ width: 1440, height: 900 });
   await host.page.waitForTimeout(120);
   const link = await waitForLink(host.page);
