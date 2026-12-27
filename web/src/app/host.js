@@ -9,7 +9,7 @@ import { setWindowTitle, errorText } from './chrome.js';
 import { SpeedMeter, aggregateFileProgress, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
-import { RelaySocket } from '../net/signaling.js';
+import { RelaySocket, RELAY_PROTOCOL_VERSION } from '../net/signaling.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../net/retry.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
@@ -730,7 +730,7 @@ export class HostController {
     const relay = new RelaySocket({
       onOpen: () => {
         if (gen !== this.connGen || attempt !== this.roomAttempt) return;
-        relay.send({ type: 'create', v: 3 });
+        relay.send({ type: 'create', v: RELAY_PROTOCOL_VERSION });
       },
       onMessage: (msg) => {
         if (gen !== this.connGen || attempt !== this.roomAttempt) return;

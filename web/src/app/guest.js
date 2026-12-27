@@ -8,7 +8,7 @@ import { FileSaver } from './file-saver.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
-import { RelaySocket } from '../net/signaling.js';
+import { RelaySocket, RELAY_PROTOCOL_VERSION } from '../net/signaling.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { SecureSession } from '../protocol/session.js';
@@ -316,7 +316,7 @@ export class GuestController {
         if (gen !== this.connGen) return;
         this.wsOnline = true;
         if (purpose === 'join' && this.identity) {
-          relay.send({ type: 'join', v: 3, room: this.roomId, pub: b64uEncode(this.identity.publicKeyRaw) });
+          relay.send({ type: 'join', v: RELAY_PROTOCOL_VERSION, room: this.roomId, pub: b64uEncode(this.identity.publicKeyRaw) });
         } else if (purpose === 'resume' && this.sessionTicket) {
           relay.send({ type: 'resume', ticket: this.sessionTicket });
         }
