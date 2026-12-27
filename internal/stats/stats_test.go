@@ -112,6 +112,21 @@ func TestOpenRejectsMalformedAndOutOfRangeFiles(t *testing.T) {
 	}
 }
 
+func TestOpenRejectsSymlink(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "stats")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	if _, err := Open(link); err == nil {
+		t.Fatal("stats symlink was accepted")
+	}
+}
+
 func TestOpenFailsForMissingDirectory(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "stats")
 	if _, err := Open(path); err == nil {

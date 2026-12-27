@@ -65,10 +65,13 @@ type Hub struct {
 	secret []byte
 	stats  *stats.Store
 
-	mu       sync.Mutex
-	rooms    map[string]*room
-	sessions map[string]*session
-	clients  map[*client]struct{}
+	mu          sync.Mutex
+	rooms       map[string]*room
+	sessions    map[string]*session
+	clients     map[*client]struct{}
+	clientsByIP map[string]int
+	roomsByIP   map[string]int
+	activeSess  int
 
 	createLimiter *rateLimiter
 	joinLimiter   *rateLimiter
@@ -88,6 +91,8 @@ func NewHub(cfg config.Config, store *stats.Store) *Hub {
 		rooms:         make(map[string]*room),
 		sessions:      make(map[string]*session),
 		clients:       make(map[*client]struct{}),
+		clientsByIP:   make(map[string]int),
+		roomsByIP:     make(map[string]int),
 		createLimiter: newRateLimiter(0.5, 10), // 30 rooms/min, burst 10
 		joinLimiter:   newRateLimiter(1, 30),
 		now:           time.Now,
@@ -131,8 +136,6 @@ func (h *Hub) cleanupLoop() {
 
 func (h *Hub) cleanup(now time.Time) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
 	for c := range h.clients {
 		if c.role == "" && c.room == nil && now.Sub(c.createdAt) > unboundLifetime {
 			c.closeImmediate(websocket.StatusPolicyViolation, "unbound")
@@ -150,8 +153,11 @@ func (h *Hub) cleanup(now time.Time) {
 			}
 		}
 	}
-	h.createLimiter.cleanup(now)
-	h.joinLimiter.cleanup(now)
+	h.mu.Unlock()
+	// Limiter sweeps can touch up to maxRateLimiterEntries entries; keep them
+	// outside the hub mutex and throttled so they cannot stall signaling.
+	h.createLimiter.maybeCleanup(now, rateLimiterSweepInterval)
+	h.joinLimiter.maybeCleanup(now, rateLimiterSweepInterval)
 }
 
 // originAllowed enforces an exact configured origin allowlist or, by default,
@@ -198,13 +204,42 @@ func (h *Hub) clientIP(r *http.Request) string {
 }
 
 func (h *Hub) clientsForIPLocked(ip string) int {
-	n := 0
-	for c := range h.clients {
-		if c.ip == ip {
-			n++
-		}
+	return h.clientsByIP[ip]
+}
+
+func (h *Hub) addClientLocked(c *client) {
+	h.clients[c] = struct{}{}
+	h.clientsByIP[c.ip]++
+}
+
+func (h *Hub) removeClientConnLocked(c *client) {
+	if _, ok := h.clients[c]; !ok {
+		return
 	}
-	return n
+	delete(h.clients, c)
+	if n := h.clientsByIP[c.ip]; n <= 1 {
+		delete(h.clientsByIP, c.ip)
+	} else {
+		h.clientsByIP[c.ip] = n - 1
+	}
+}
+
+func (h *Hub) sessionActiveLocked(r *room, rc *roomClient) bool {
+	return r != nil && r.host != nil && rc != nil && rc.accepted && rc.sess != nil && rc.guest != nil
+}
+
+func (h *Hub) adjustActiveLocked(delta int) {
+	h.activeSess += delta
+	if h.activeSess < 0 {
+		h.activeSess = 0
+	}
+}
+
+// hostError reports a non-fatal per-command error to the host. A stale or
+// invalid slot reference must never tear down the host room and every guest.
+func (h *Hub) hostError(c *client, code, clientID string) bool {
+	c.send(serverMsg{Type: "error", Code: code, Client: clientID})
+	return true
 }
 
 // HandleWS upgrades and serves one WebSocket signaling connection.
@@ -238,7 +273,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 		_ = ws.Close(websocket.StatusTryAgainLater, "busy")
 		return
 	}
-	h.clients[c] = struct{}{}
+	h.addClientLocked(c)
 	h.mu.Unlock()
 
 	go c.writeLoop()
@@ -248,7 +283,7 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 func (h *Hub) disconnect(c *client) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	delete(h.clients, c)
+	h.removeClientConnLocked(c)
 
 	if c.role == "h" && c.room != nil {
 		r := c.room
@@ -260,6 +295,9 @@ func (h *Hub) disconnect(c *client) {
 		c.rc = nil
 		c.room = nil
 		if rc.guest == c {
+			if h.sessionActiveLocked(r, rc) {
+				h.adjustActiveLocked(-1)
+			}
 			rc.guest = nil
 		}
 		if !rc.accepted {
@@ -478,13 +516,7 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			if len(h.rooms) >= h.cfg.MaxRooms {
 				return h.reject(c, "busy", websocket.StatusTryAgainLater)
 			}
-			roomsForIP := 0
-			for _, existing := range h.rooms {
-				if existing.host != nil && existing.host.ip == c.ip {
-					roomsForIP++
-				}
-			}
-			if roomsForIP >= maxRoomsPerIP {
+			if h.roomsByIP[c.ip] >= maxRoomsPerIP {
 				return h.reject(c, "busy", websocket.StatusTryAgainLater)
 			}
 			id, err := randomID()
@@ -498,6 +530,7 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			}
 			r := &room{id: id, host: c, clients: make(map[string]*roomClient)}
 			h.rooms[id] = r
+			h.roomsByIP[c.ip]++
 			c.role = "h"
 			c.room = r
 			c.send(serverMsg{Type: "created", Room: id})
@@ -558,7 +591,7 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			}
 			rc := r.clients[m.Client]
 			if rc == nil || rc.accepted || rc.guest == nil {
-				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+				return h.hostError(c, "stale_client", m.Client)
 			}
 			if *m.Accept {
 				return h.acceptClientLocked(r, rc, now)
@@ -574,7 +607,7 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			}
 			rc := r.clients[m.Client]
 			if rc == nil {
-				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+				return h.hostError(c, "stale_client", m.Client)
 			}
 			h.removeClientLocked(rc, "removed")
 			return true
@@ -590,7 +623,7 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			}
 			rc := r.clients[m.Client]
 			if rc == nil || !rc.accepted || rc.sess == nil {
-				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+				return h.hostError(c, "stale_client", m.Client)
 			}
 			if !rc.sess.counted {
 				rc.sess.counted = true
@@ -599,18 +632,33 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			return true
 
 		case "signal":
-			if !validID(m.Client) || m.Data == "" || len(m.Data) > maxSignalBytes {
+			if !validID(m.Client) {
 				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			if m.Data == "" {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			if len(m.Data) > maxSignalBytes {
+				return h.hostError(c, "signal_too_large", m.Client)
+			}
+			if !c.allowSignalBytes(len(m.Data), now) {
+				return h.hostError(c, "rate_limited", m.Client)
 			}
 			rc := r.clients[m.Client]
 			if rc == nil || !rc.accepted || rc.sess == nil {
-				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+				return h.hostError(c, "stale_client", m.Client)
 			}
 			if rc.guest == nil {
 				c.send(serverMsg{Type: "error", Code: "peer_offline", Client: rc.id})
 				return true
 			}
-			rc.guest.send(serverMsg{Type: "signal", Data: m.Data})
+			tooLarge, sent := rc.guest.trySend(serverMsg{Type: "signal", Data: m.Data})
+			if tooLarge {
+				return h.hostError(c, "signal_too_large", m.Client)
+			}
+			if !sent {
+				return h.hostError(c, "peer_busy", m.Client)
+			}
 			return true
 		default:
 			return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
@@ -627,11 +675,20 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			if m.Client != "" || m.Data == "" || len(m.Data) > maxSignalBytes {
 				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
 			}
+			if !c.allowSignalBytes(len(m.Data), now) {
+				return h.reject(c, "rate_limited", websocket.StatusPolicyViolation)
+			}
 			host := rc.room.host
 			if host == nil || !rc.accepted || rc.sess == nil {
 				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
 			}
-			host.send(serverMsg{Type: "signal", Client: rc.id, Data: m.Data})
+			tooLarge, sent := host.trySend(serverMsg{Type: "signal", Client: rc.id, Data: m.Data})
+			if tooLarge {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			if !sent {
+				return h.reject(c, "rate_limited", websocket.StatusPolicyViolation)
+			}
 			return true
 		default:
 			return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
@@ -656,13 +713,16 @@ func (h *Hub) handleResumeLocked(c *client, raw string, now time.Time) bool {
 	if old != nil && old != c {
 		old.rc = nil
 		old.room = nil
-		old.role = ""
+		old.role = "closed"
 		old.closeImmediate(websocket.StatusPolicyViolation, "replaced")
 	}
 	c.role = "g"
 	c.room = s.room
 	c.rc = rc
 	rc.guest = c
+	if old == nil {
+		h.adjustActiveLocked(1)
+	}
 	c.send(serverMsg{Type: "resumed", Session: s.id, PeerOnline: true, ExpiresIn: secondsUntil(time.Unix(p.Exp, 0), now)})
 	s.room.host.send(serverMsg{Type: "peer_online", Client: rc.id})
 	return true
@@ -670,8 +730,11 @@ func (h *Hub) handleResumeLocked(c *client, raw string, now time.Time) bool {
 
 func (h *Hub) acceptClientLocked(r *room, rc *roomClient, now time.Time) bool {
 	host, guest := r.host, rc.guest
-	if host == nil || guest == nil {
-		return h.reject(host, "bad_message", websocket.StatusPolicyViolation)
+	if host == nil {
+		return false
+	}
+	if guest == nil {
+		return h.hostError(host, "stale_client", rc.id)
 	}
 	sid, err := randomID()
 	if err != nil {
@@ -698,6 +761,7 @@ func (h *Hub) acceptClientLocked(r *room, rc *roomClient, now time.Time) bool {
 	rc.sess = s
 	rc.accepted = true
 	rc.pendingSince = time.Time{}
+	h.adjustActiveLocked(1)
 	host.send(serverMsg{Type: "accepted", Client: rc.id})
 	guest.send(serverMsg{Type: "accepted", Session: sid, Ticket: guestTicket, ExpiresIn: secondsUntil(exp, now)})
 	return true
@@ -709,6 +773,9 @@ func (h *Hub) removeClientLocked(rc *roomClient, reason string) {
 		return
 	}
 	r := rc.room
+	if h.sessionActiveLocked(r, rc) {
+		h.adjustActiveLocked(-1)
+	}
 	if r != nil && r.clients[rc.id] == rc {
 		delete(r.clients, rc.id)
 	}
@@ -740,8 +807,16 @@ func (h *Hub) closeRoomLocked(r *room, reason string) {
 		r.host = nil
 		host.room = nil
 		host.role = ""
+		if n := h.roomsByIP[host.ip]; n <= 1 {
+			delete(h.roomsByIP, host.ip)
+		} else {
+			h.roomsByIP[host.ip] = n - 1
+		}
 	}
 	for _, rc := range r.clients {
+		if rc.accepted && rc.sess != nil && rc.guest != nil {
+			h.adjustActiveLocked(-1)
+		}
 		if rc.sess != nil {
 			if h.sessions[rc.sess.id] == rc.sess {
 				delete(h.sessions, rc.sess.id)
@@ -762,7 +837,7 @@ func (h *Hub) closeRoomLocked(r *room, reason string) {
 func (h *Hub) finishLocked(c *client, typ, reason string) {
 	// Drop the connection from the hub's active set immediately; the writer
 	// still flushes the final JSON frame and completes the close handshake.
-	delete(h.clients, c)
+	h.removeClientConnLocked(c)
 	c.sendAndClose(serverMsg{Type: typ, Reason: reason}, websocket.StatusNormalClosure, reason)
 }
 
@@ -776,16 +851,7 @@ func (h *Hub) StatsEnabled() bool {
 // guest socket attached). Pending and offline slots are excluded.
 func (h *Hub) Stats() (completed uint64, active int) {
 	h.mu.Lock()
-	for _, r := range h.rooms {
-		if r.host == nil {
-			continue
-		}
-		for _, rc := range r.clients {
-			if rc.accepted && rc.sess != nil && rc.guest != nil {
-				active++
-			}
-		}
-	}
+	active = h.activeSess
 	h.mu.Unlock()
 	if h.stats != nil {
 		completed = h.stats.Value()
@@ -833,24 +899,32 @@ type bucket struct {
 }
 
 type rateLimiter struct {
-	mu      sync.Mutex
-	entries map[string]*bucket
-	rate    float64
-	burst   float64
+	mu          sync.Mutex
+	entries     map[string]*bucket
+	rate        float64
+	burst       float64
+	lastCleanup time.Time
 }
 
 func newRateLimiter(perSecond, burst float64) *rateLimiter {
 	return &rateLimiter{entries: make(map[string]*bucket), rate: perSecond, burst: burst}
 }
 
-const maxRateLimiterEntries = 100000
+const (
+	maxRateLimiterEntries    = 100000
+	rateLimiterSweepInterval = time.Second
+)
 
 func (l *rateLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if _, exists := l.entries[key]; !exists && len(l.entries) >= maxRateLimiterEntries {
-		// Bound memory under a large source-IP set; reclaim stale entries first.
-		l.cleanupLocked(now)
+		// Bound memory under a large source-IP set; reclaim stale entries, but
+		// throttle the sweep so a full map does not scan on every request.
+		if l.lastCleanup.IsZero() || now.Sub(l.lastCleanup) >= rateLimiterSweepInterval {
+			l.cleanupLocked(now)
+			l.lastCleanup = now
+		}
 		if len(l.entries) >= maxRateLimiterEntries {
 			return false
 		}
@@ -882,4 +956,15 @@ func (l *rateLimiter) cleanup(now time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.cleanupLocked(now)
+	l.lastCleanup = now
+}
+
+func (l *rateLimiter) maybeCleanup(now time.Time, minInterval time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.lastCleanup.IsZero() && now.Sub(l.lastCleanup) < minInterval {
+		return
+	}
+	l.cleanupLocked(now)
+	l.lastCleanup = now
 }

@@ -467,12 +467,122 @@ func TestSignalingSizeAndRoleEnforcement(t *testing.T) {
 	guest, id := joinRequest(t, base, room, testPub(9), host)
 	acceptClientAndGuest(t, host, guest, id)
 
-	// Signaling for an unknown client id is malformed.
-	other := testPub(20)
+	// Signaling for an unknown client id is a non-fatal stale slot error; the
+	// room and existing guests must survive.
 	writeJSON(t, host, map[string]any{"type": "signal", "client": "AAAAAAAAAAAAAAAAAAAAAA", "data": "x"})
-	expectClosed(t, host, "bad_message")
-	expectClosed(t, guest, "host_left")
-	_ = other
+	if m := expectType(t, host, "error"); m["code"] != "stale_client" || m["client"] != "AAAAAAAAAAAAAAAAAAAAAA" {
+		t.Fatalf("unexpected stale signal error: %v", m)
+	}
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": "still-here"})
+	if m := expectType(t, guest, "signal"); m["data"] != "still-here" {
+		t.Fatalf("guest was disconnected by stale host signal: %v", m)
+	}
+}
+
+func TestOversizedEscapedSignalDoesNotCloseHost(t *testing.T) {
+	t.Parallel()
+	_, _, base := newTestServer(t, nil)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	guest, id := joinRequest(t, base, room, testPub(12), host)
+	acceptClientAndGuest(t, host, guest, id)
+
+	// Find a peer string whose inbound frame fits below the read limit but whose
+	// escaped outbound host frame would exceed it after adding the client id.
+	measure := func(n int) (int, int) {
+		candidate := strings.Repeat(`"`, n)
+		inbound, err := json.Marshal(map[string]any{"type": "signal", "data": candidate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		outbound, err := json.Marshal(serverMsg{Type: "signal", Client: id, Data: candidate})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(inbound), len(outbound)
+	}
+	lo, hi := 1, maxSignalBytes
+	for lo < hi {
+		mid := (lo + hi) / 2
+		if _, outbound := measure(mid); outbound > maxInboundBytes {
+			hi = mid
+		} else {
+			lo = mid + 1
+		}
+	}
+	inLen, outLen := measure(lo)
+	if inLen > maxInboundBytes || outLen <= maxInboundBytes {
+		t.Fatalf("could not construct boundary escaped signal: in=%d out=%d n=%d", inLen, outLen, lo)
+	}
+	data := strings.Repeat(`"`, lo)
+	writeJSON(t, guest, map[string]any{"type": "signal", "data": data})
+	// The sender is rejected, not the host.
+	expectClosed(t, guest, "bad_message")
+	if m := expectType(t, host, "peer_offline"); m["client"] != id {
+		t.Fatalf("host did not stay connected after rejected guest signal: %v", m)
+	}
+	// Host signaling still works on the surviving room.
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": "x"})
+	if m := expectType(t, host, "error"); m["code"] != "peer_offline" {
+		t.Fatalf("room did not survive rejected oversized signal: %v", m)
+	}
+}
+
+func TestOversizedHostSignalIsNonFatal(t *testing.T) {
+	t.Parallel()
+	_, _, base := newTestServer(t, nil)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	guest, id := joinRequest(t, base, room, testPub(13), host)
+	acceptClientAndGuest(t, host, guest, id)
+
+	// A host signal over the per-signal data bound is rejected per command
+	// without closing the host or room.
+	data := strings.Repeat("a", maxSignalBytes+1)
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": data})
+	if m := expectType(t, host, "error"); m["code"] != "signal_too_large" {
+		t.Fatalf("unexpected oversized host signal reply: %v", m)
+	}
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": "ok"})
+	if m := expectType(t, guest, "signal"); m["data"] != "ok" {
+		t.Fatalf("host room was closed by oversized signal: %v", m)
+	}
+}
+
+func TestStaleHostSlotCommandsKeepRoomAlive(t *testing.T) {
+	t.Parallel()
+	_, _, base := newTestServer(t, nil)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	accepted, id := joinRequest(t, base, room, testPub(14), host)
+	acceptClientAndGuest(t, host, accepted, id)
+
+	// A pending guest disconnects; the host's later decision for that vanished
+	// slot must not close the host connection or disturb accepted guests.
+	pending, pendingID := joinRequest(t, base, room, testPub(15), host)
+	if err := pending.Close(websocket.StatusNormalClosure, "leave"); err != nil {
+		t.Fatal(err)
+	}
+	if m := expectType(t, host, "request_closed"); m["client"] != pendingID || m["reason"] != "guest_left" {
+		t.Fatalf("unexpected request_closed: %v", m)
+	}
+	writeJSON(t, host, map[string]any{"type": "decision", "client": pendingID, "accept": true})
+	if m := expectType(t, host, "error"); m["code"] != "stale_client" || m["client"] != pendingID {
+		t.Fatalf("unexpected stale decision error: %v", m)
+	}
+	writeJSON(t, host, map[string]any{"type": "remove", "client": pendingID})
+	if m := expectType(t, host, "error"); m["code"] != "stale_client" {
+		t.Fatalf("unexpected stale remove error: %v", m)
+	}
+	writeJSON(t, host, map[string]any{"type": "complete", "client": "AAAAAAAAAAAAAAAAAAAAAA"})
+	if m := expectType(t, host, "error"); m["code"] != "stale_client" {
+		t.Fatalf("unexpected stale complete error: %v", m)
+	}
+	// The accepted guest and host socket are still usable.
+	writeJSON(t, host, map[string]any{"type": "signal", "client": id, "data": "alive"})
+	if m := expectType(t, accepted, "signal"); m["data"] != "alive" {
+		t.Fatalf("accepted guest lost signaling after stale host commands: %v", m)
+	}
 }
 
 func TestStatsTracksCompletedSessionsOnceAndLiveSessions(t *testing.T) {
@@ -570,10 +680,17 @@ func TestStatsRejectsPendingUnknownAndGuestReports(t *testing.T) {
 	room := createRoom(t, host)
 	guest, id := joinRequest(t, base, room, testPub(43), host)
 
-	// Pending slots are not completed transfers and the invalid report closes the host room.
+	// Pending slots are not completed transfers; stale reports are non-fatal
+	// per-command errors and never count.
 	writeJSON(t, host, map[string]any{"type": "complete", "client": id})
-	expectClosed(t, host, "bad_message")
-	expectClosed(t, guest, "host_left")
+	if m := expectType(t, host, "error"); m["code"] != "stale_client" || m["client"] != id {
+		t.Fatalf("unexpected pending complete error: %v", m)
+	}
+	writeJSON(t, host, map[string]any{"type": "complete", "client": "AAAAAAAAAAAAAAAAAAAAAA"})
+	if m := expectType(t, host, "error"); m["code"] != "stale_client" {
+		t.Fatalf("unexpected unknown complete error: %v", m)
+	}
+	acceptClientAndGuest(t, host, guest, id)
 
 	host2 := dial(t, base)
 	room2 := createRoom(t, host2)
@@ -584,13 +701,12 @@ func TestStatsRejectsPendingUnknownAndGuestReports(t *testing.T) {
 	writeJSON(t, guest2, map[string]any{"type": "complete", "client": id2})
 	expectClosed(t, guest2, "bad_message")
 	expectType(t, host2, "peer_offline")
-	if completed, active := hub.Stats(); completed != 0 || active != 0 {
-		t.Fatalf("after guest report stats = (%d, %d), want (0, 0)", completed, active)
+	if completed, active := hub.Stats(); completed != 0 || active != 1 {
+		t.Fatalf("after guest report stats = (%d, %d), want (0, 1)", completed, active)
 	}
 
-	// Unknown client ids and extra fields are malformed.
+	// Extra fields remain malformed and close the offending host.
 	for _, extra := range []map[string]any{
-		{"client": "AAAAAAAAAAAAAAAAAAAAAA"},
 		{"data": "extra"},
 		{"v": 3},
 	} {
@@ -598,12 +714,9 @@ func TestStatsRejectsPendingUnknownAndGuestReports(t *testing.T) {
 		room3 := createRoom(t, host3)
 		guest3, id3 := joinRequest(t, base, room3, testPub(45), host3)
 		acceptClientAndGuest(t, host3, guest3, id3)
-		msg := map[string]any{"type": "complete"}
+		msg := map[string]any{"type": "complete", "client": id3}
 		for k, v := range extra {
 			msg[k] = v
-		}
-		if _, ok := extra["client"]; !ok {
-			msg["client"] = id3
 		}
 		writeJSON(t, host3, msg)
 		expectClosed(t, host3, "bad_message")
@@ -729,6 +842,33 @@ func TestParseInboundRejectsAmbiguousJSON(t *testing.T) {
 	m, err := parseInbound([]byte(`{"type":"join","v":2,"room":"AAAAAAAAAAAAAAAAAAAAAA","pub":"abc"}`))
 	if err != nil || m.Type != "join" || m.V != 2 || m.Room != "AAAAAAAAAAAAAAAAAAAAAA" || m.Pub != "abc" {
 		t.Fatalf("valid join rejected: %+v %v", m, err)
+	}
+}
+
+func TestTrySendDropsPeerMessageWithoutClosingRecipient(t *testing.T) {
+	c := &client{out: make(chan outbound), done: make(chan struct{})}
+	tooLarge, sent := c.trySend(serverMsg{Type: "signal", Data: "x"})
+	if tooLarge || sent {
+		t.Fatalf("trySend on full queue = (tooLarge=%v, sent=%v), want (false, false)", tooLarge, sent)
+	}
+	select {
+	case <-c.done:
+		t.Fatal("trySend closed the recipient")
+	default:
+	}
+}
+
+func TestClientSignalByteRateLimit(t *testing.T) {
+	c := &client{}
+	now := time.Unix(1000, 0)
+	if !c.allowSignalBytes(int(signalByteBurst), now) {
+		t.Fatal("signal byte burst rejected")
+	}
+	if c.allowSignalBytes(1, now) {
+		t.Fatal("signal byte burst was not limited")
+	}
+	if !c.allowSignalBytes(int(signalByteRate), now.Add(time.Second)) {
+		t.Fatal("refilled signal byte budget rejected")
 	}
 }
 

@@ -38,6 +38,9 @@ func Open(path string) (*Store, error) {
 		return nil, nil
 	}
 	s := &Store{path: path}
+	if info, err := os.Lstat(path); err == nil && (info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular()) {
+		return nil, fmt.Errorf("stats path is not a regular file")
+	}
 	data, err := readBounded(path)
 	switch {
 	case err == nil:

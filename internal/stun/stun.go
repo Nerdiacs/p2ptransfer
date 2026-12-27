@@ -44,6 +44,9 @@ const (
 	defaultGlobalBurst = 10000
 	maxSourceEntries   = 10000
 	sourceStaleAfter   = 10 * time.Minute
+	// Bound cleanup work per packet under a spoofed-source flood: a full map
+	// scans at most once per interval instead of once per new source.
+	sourceCleanupInterval = time.Second
 )
 
 // Server is a stateless UDP STUN Binding responder with bounded token-bucket
@@ -291,11 +294,12 @@ type tokenBucket struct {
 }
 
 type rateLimiter struct {
-	entries map[netip.Addr]*tokenBucket
-	rate    float64
-	burst   float64
-	max     int
-	stale   time.Duration
+	entries     map[netip.Addr]*tokenBucket
+	rate        float64
+	burst       float64
+	max         int
+	stale       time.Duration
+	lastCleanup time.Time
 }
 
 func newRateLimiter(rate, burst float64, max int, stale time.Duration) *rateLimiter {
@@ -312,7 +316,10 @@ func (l *rateLimiter) allow(key netip.Addr, now time.Time) bool {
 	bucket := l.entries[key]
 	if bucket == nil {
 		if len(l.entries) >= l.max {
-			l.cleanup(now)
+			if l.lastCleanup.IsZero() || now.Sub(l.lastCleanup) >= sourceCleanupInterval {
+				l.cleanup(now)
+				l.lastCleanup = now
+			}
 			if len(l.entries) >= l.max {
 				return false
 			}

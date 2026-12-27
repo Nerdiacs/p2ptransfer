@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -21,6 +23,20 @@ import (
 
 // version is set at build time via -ldflags; it is informational only.
 var version = "dev"
+
+func newHTTPServer(cfg config.Config, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              cfg.Listen,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    32 << 10,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
+		// The default net/http logger writes TLS handshake and panic messages
+		// containing remote addresses. Logging must stay metadata-minimal.
+		ErrorLog: log.New(io.Discard, "", 0),
+	}
+}
 
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -60,14 +76,7 @@ func main() {
 		go func() { stunErrCh <- stunServer.Serve(context.Background()) }()
 	}
 
-	srv := &http.Server{
-		Addr:              cfg.Listen,
-		Handler:           devserver.Wrap(app.Handler()),
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       120 * time.Second,
-		MaxHeaderBytes:    32 << 10,
-		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS12},
-	}
+	srv := newHTTPServer(cfg, devserver.Wrap(app.Handler()))
 
 	errCh := make(chan error, 1)
 	go func() {

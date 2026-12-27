@@ -17,6 +17,10 @@ const (
 	maxQueuedBytes = 512 * 1024
 	messageRate    = 100.0
 	messageBurst   = 200.0
+	// Bound how much opaque signaling one connection can push in a burst while
+	// still accommodating SDP plus trickled ICE candidates.
+	signalByteRate  = 64.0 * 1024
+	signalByteBurst = 256.0 * 1024
 )
 
 type outbound struct {
@@ -33,6 +37,8 @@ type client struct {
 	createdAt time.Time
 	msgTokens float64
 	msgLast   time.Time
+	sigTokens float64
+	sigLast   time.Time
 
 	// The following fields are guarded by hub.mu.
 	role string // "", "h", "g"
@@ -76,6 +82,21 @@ func (c *client) allowMessage(now time.Time) bool {
 	return true
 }
 
+func (c *client) allowSignalBytes(n int, now time.Time) bool {
+	if c.sigLast.IsZero() {
+		c.sigTokens = signalByteBurst
+		c.sigLast = now
+	} else if now.After(c.sigLast) {
+		c.sigTokens = math.Min(signalByteBurst, c.sigTokens+now.Sub(c.sigLast).Seconds()*signalByteRate)
+		c.sigLast = now
+	}
+	if float64(n) > c.sigTokens {
+		return false
+	}
+	c.sigTokens -= float64(n)
+	return true
+}
+
 func marshal(v any) []byte {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -92,7 +113,8 @@ func (c *client) send(v any) {
 		return
 	}
 	if len(data) > maxInboundBytes {
-		c.shutdown(websocket.StatusPolicyViolation, "oversize")
+		// Never tear down a recipient because a peer-controlled payload would
+		// expand the outbound frame. Callers validate and reject the sender.
 		return
 	}
 	c.outMu.Lock()
@@ -114,6 +136,31 @@ func (c *client) send(v any) {
 		c.closing = true
 		c.outMu.Unlock()
 		c.shutdown(websocket.StatusPolicyViolation, "slow")
+	}
+}
+
+// trySend enqueues a message without treating a full queue as a fatal slow
+// recipient. Used for peer-controlled signaling so accepted guests cannot push
+// the host or another guest into a queue-overflow disconnect. It reports
+// whether the encoded frame was too large separately from a busy queue.
+func (c *client) trySend(v any) (tooLarge bool, sent bool) {
+	data := marshal(v)
+	if data == nil || len(data) > maxInboundBytes {
+		return true, false
+	}
+	c.outMu.Lock()
+	if c.closing || c.outBytes+len(data) > maxQueuedBytes {
+		c.outMu.Unlock()
+		return false, false
+	}
+	select {
+	case c.out <- outbound{data: data}:
+		c.outBytes += len(data)
+		c.outMu.Unlock()
+		return false, true
+	default:
+		c.outMu.Unlock()
+		return false, false
 	}
 }
 

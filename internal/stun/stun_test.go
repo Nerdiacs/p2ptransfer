@@ -270,6 +270,31 @@ func TestRateLimiterBoundsAndRefill(t *testing.T) {
 	}
 }
 
+func TestRateLimiterThrottlesFullMapCleanup(t *testing.T) {
+	t.Parallel()
+	limiter := newRateLimiter(1, 1, 1, time.Minute)
+	now := time.Unix(100, 0)
+	old := netip.MustParseAddr("192.0.2.1")
+	fresh := netip.MustParseAddr("192.0.2.2")
+	if !limiter.allow(old, now) {
+		t.Fatal("initial entry rejected")
+	}
+	checkTime := now.Add(3 * time.Minute) // old is stale
+	limiter.lastCleanup = checkTime       // cleanup ran at the same instant
+	if limiter.allow(fresh, checkTime) {
+		t.Fatal("full limiter admitted a new source before the cleanup interval elapsed")
+	}
+	if _, ok := limiter.entries[old]; !ok {
+		t.Fatal("throttled path unexpectedly swept entries")
+	}
+	if !limiter.allow(fresh, checkTime.Add(sourceCleanupInterval)) {
+		t.Fatal("new source was not admitted after the cleanup interval")
+	}
+	if len(limiter.entries) != 1 {
+		t.Fatalf("entries after throttled cleanup = %d, want 1", len(limiter.entries))
+	}
+}
+
 func TestServerLimitsResponsesBySource(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(100, 0)
