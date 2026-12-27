@@ -17,6 +17,8 @@ import { MAX_FILES, MAX_MANIFEST_REV, sanitizeFilename, validateManifest } from 
 import { SecureSession } from '../protocol/session.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction } from '../preview/entry-actions.js';
+import { KeySetupRun, renderKeySetupPanel, syncKeySetupTimer } from './key-setup.js';
+import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EDITABLE = new Set(['idle', 'waiting']);
 
@@ -80,6 +82,7 @@ export class HostController {
     this.stripDefault = true;
 
     this.identity = null;
+    this.setupRun = null;
     this.room = null;
     this.relay = null;
     this.connGen = 0;
@@ -249,6 +252,7 @@ export class HostController {
   dispose() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.cancelKeySetup();
     this.player.close(false);
     this.roomAttempt += 1;
     for (const c of this.clients.values()) {
@@ -379,10 +383,10 @@ export class HostController {
   continueFromDisclaimer() {
     if (this.phase !== 'disclaimer') return;
     this.consented = true;
-    this.phase = 'idle';
+    this.phase = 'setup';
     this.notice = null;
     this.disclaimerDropBlocked = false;
-    void this.createRoom();
+    this.startKeySetup();
   }
 
   // ------------------------------------------------------------- file handling
@@ -654,32 +658,66 @@ export class HostController {
     this.relay?.send({ type: 'decision', client: id, accept });
   }
 
-  async createRoom() {
+  cancelKeySetup() {
+    const run = this.setupRun;
+    this.setupRun = null;
+    if (run) run.cancel();
+  }
+
+  startKeySetup() {
     if (this.destroyed || !this.consented) return;
+    this.cancelKeySetup();
+    this.clearRelayTimers();
+    this.dropRelay();
+    this.roomAttempt += 1;
+    this.relayState = 'idle';
+    this.relayFailures = 0;
+    this.identity = null;
+    this.room = null;
+    this.phase = 'setup';
+    this.notice = null;
+    const run = new KeySetupRun({ onTick: (elapsed) => this.onKeySetupTick(elapsed) });
+    this.setupRun = run;
+    const task = run.run(() => generateIdentity());
+    this.render();
+    this.updateBg();
+    task.then((identity) => {
+      if (this.destroyed || this.setupRun !== run || this.phase !== 'setup' || !identity) return;
+      this.setupRun = null;
+      this.identity = identity;
+      this.createRoom();
+    }, () => {
+      if (this.destroyed || this.setupRun !== run || this.phase !== 'setup') return;
+      this.setupRun = null;
+      this.relayState = 'idle';
+      this.phase = 'idle';
+      this.notice = { key: 'app.roomError' };
+      this.render();
+      this.updateBg();
+    });
+  }
+
+  onKeySetupTick(elapsedMs) {
+    if (this.destroyed || this.phase !== 'setup') return;
+    syncKeySetupTimer(this.root, elapsedMs);
+  }
+
+  createRoom() {
+    if (this.destroyed || !this.consented) return;
+    if (!this.identity) {
+      this.startKeySetup();
+      return;
+    }
     const attempt = ++this.roomAttempt;
+    this.clearRelayTimers();
     this.dropRelay();
     this.relayState = 'connecting';
     this.relayFailures = 0;
-    this.identity = null;
     this.room = null;
     this.phase = 'preparing';
     this.notice = null;
     this.render();
     this.updateBg();
-    let identity;
-    try {
-      identity = await generateIdentity();
-    } catch {
-      if (attempt === this.roomAttempt && !this.destroyed) {
-        this.phase = 'idle';
-        this.relayState = 'idle';
-        this.notice = { key: 'app.roomError' };
-        this.render();
-      }
-      return;
-    }
-    if (attempt !== this.roomAttempt || this.destroyed) return;
-    this.identity = identity;
     this.openRoomRelay(attempt);
   }
 
@@ -878,7 +916,7 @@ export class HostController {
     const c = {
       key, id, relayKey: roomKey, name: clientNameFromPublicKey(guestPub), pub: guestPub, connection, sas: connection.sas,
       accepted: false, pending: true, status: 'pending', peerOnline: true, transportOnline: false,
-      session: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
+      connectionPath: 'checking', session: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
     };
     this.clients.set(key, c);
     this.clientPage = Number.MAX_SAFE_INTEGER;
@@ -959,6 +997,7 @@ export class HostController {
     c.status = 'connecting';
     c.peerOnline = true;
     c.transportOnline = false;
+    c.connectionPath = 'checking';
     const total = items.reduce((sum, f) => sum + f.size, 0);
     c.fileStates = new Map(items.map((f) => [f.id, { status: 'queued', bytes: 0 }]));
     c.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: total };
@@ -977,6 +1016,10 @@ export class HostController {
           this.render();
           this.updateBg();
         }
+        return;
+      case 'connection-path':
+        c.connectionPath = normalizeConnectionPath(detail?.state);
+        if (this.phase !== 'ended') this.updateClientProgressUI();
         return;
       case 'manifest-accepted':
         c.status = 'transfer';
@@ -1122,7 +1165,7 @@ export class HostController {
     const accepted = this.progressClients();
     const summary = this.hasAcceptedClients() ? summarizeFiles(this.sharedFiles) : this.acceptedSummary();
     let mode = 'idle';
-    if (this.phase === 'preparing') mode = 'connecting';
+    if (this.phase === 'setup' || this.phase === 'preparing') mode = 'connecting';
     else if (this.phase === 'waiting') {
       if (accepted.length) {
         if (accepted.every((c) => c.status === 'complete')) mode = 'complete';
@@ -1162,6 +1205,13 @@ export class HostController {
       }
       const bar = this.root.querySelector(`[data-client-bar="${c.key}"]`);
       if (bar) bar.value = this.clientRatio(c);
+      const path = this.root.querySelector(`[data-client-path="${c.key}"]`);
+      if (path) {
+        const state = normalizeConnectionPath(c.connectionPath);
+        path.className = `connection-path path-${state}`;
+        const label = path.querySelector('.connection-path-text');
+        if (label) label.textContent = t(connectionPathKey(state));
+      }
     }
     for (const f of this.sharedFiles) {
       const info = this.fileProgressInfo(f);
@@ -1266,6 +1316,7 @@ export class HostController {
     if (this.destroyed) return;
     switch (this.phase) {
       case 'disclaimer': this.renderDisclaimer(); break;
+      case 'setup': this.renderSetup(); break;
       case 'idle': this.renderIdle(); break;
       case 'preparing': this.renderPreparing(); break;
       case 'waiting':
@@ -1310,6 +1361,7 @@ export class HostController {
       el('div', { class: 'xp-panel disclaimer-panel' },
         el('ul', { class: 'notice-list' },
           item('app.disclaimerFilesTitle', 'app.disclaimerFiles'),
+          item('app.disclaimerServerTitle', 'app.disclaimerServer'),
           item('app.disclaimerIpTitle', 'app.disclaimerIp'),
           item('app.disclaimerLinkTitle', 'app.disclaimerLink'),
         ),
@@ -1325,6 +1377,10 @@ export class HostController {
           : null,
       ),
     );
+  }
+
+  renderSetup() {
+    this.screen(el('div', { class: 'setup-stage' }, renderKeySetupPanel(this.setupRun?.elapsedMs ?? 0)));
   }
 
   renderPreparing() {
@@ -1816,6 +1872,7 @@ export class HostController {
               : null,
           ),
           this.clientSas(c.sas),
+          c.accepted ? this.clientPath(c) : null,
         ),
         el('div', { class: 'client-actions' },
           pending
@@ -1841,6 +1898,14 @@ export class HostController {
         : null,
     );
     return row;
+  }
+
+  clientPath(c) {
+    const state = normalizeConnectionPath(c.connectionPath);
+    return el('div', { class: `connection-path path-${state}`, dataset: { clientPath: c.key } },
+      el('span', { class: 'connection-path-dot', 'aria-hidden': 'true' }),
+      el('span', { class: 'connection-path-text', text: t(connectionPathKey(state)) }),
+    );
   }
 
   clientSas(sas) {

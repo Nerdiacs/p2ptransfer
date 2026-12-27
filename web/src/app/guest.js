@@ -16,6 +16,8 @@ import { openStagingStore, StorageError } from '../staging/store.js';
 import { createMemoryFileSink } from '../staging/memory.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction, saveAction } from '../preview/entry-actions.js';
+import { KeySetupRun, renderKeySetupPanel, syncKeySetupTimer } from './key-setup.js';
+import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 
 const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;
 const CLOSED_BODY = {
@@ -48,6 +50,8 @@ export class GuestController {
     this.identity = null;
     this.connection = null;
     this.sas = null;
+    this.setupRun = null;
+    this.connectionPath = 'checking';
     this.clientName = '';
 
     this.relay = null;
@@ -103,12 +107,13 @@ export class GuestController {
   }
 
   shouldGuardExit() {
-    return !this.destroyed && !['boot', 'joining', 'ended'].includes(this.phase);
+    return !this.destroyed && !['boot', 'setup', 'joining', 'ended'].includes(this.phase);
   }
 
   dispose() {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.cancelKeySetup();
     this.player.close(false);
     this.saver.clear();
     this.clearReconnectTimer();
@@ -251,23 +256,47 @@ export class GuestController {
       return;
     }
     this.roomId = roomId;
+    this.phase = 'setup';
+    const run = new KeySetupRun({ onTick: (elapsed) => this.onKeySetupTick(elapsed) });
+    this.setupRun = run;
+    this.render();
+    this.updateBg();
+    let result;
+    try {
+      result = await run.run(async () => {
+        const identity = await generateIdentity();
+        const connection = await deriveConnection({
+          privateKey: identity.privateKey, hostPubRaw: hostPub, guestPubRaw: identity.publicKeyRaw, roomId, role: 'g',
+        });
+        return { identity, connection };
+      });
+    } catch {
+      if (this.destroyed || this.setupRun !== run) return;
+      this.setupRun = null;
+      this.invalid('app.invalidLink.key');
+      return;
+    }
+    if (this.destroyed || this.setupRun !== run || !result) return;
+    this.setupRun = null;
+    this.identity = result.identity;
+    this.connection = result.connection;
+    this.sas = result.connection.sas;
+    this.clientName = clientNameFromPublicKey(this.identity.publicKeyRaw);
     this.phase = 'joining';
     this.render();
     this.updateBg();
-
-    try {
-      this.identity = await generateIdentity();
-      this.clientName = clientNameFromPublicKey(this.identity.publicKeyRaw);
-      this.connection = await deriveConnection({
-        privateKey: this.identity.privateKey, hostPubRaw: hostPub, guestPubRaw: this.identity.publicKeyRaw, roomId, role: 'g',
-      });
-      this.sas = this.connection.sas;
-    } catch {
-      if (!this.destroyed) this.invalid('app.invalidLink.key');
-      return;
-    }
-    if (this.destroyed) return;
     this.openRelay('join');
+  }
+
+  cancelKeySetup() {
+    const run = this.setupRun;
+    this.setupRun = null;
+    if (run) run.cancel();
+  }
+
+  onKeySetupTick(elapsedMs) {
+    if (this.destroyed || this.phase !== 'setup') return;
+    syncKeySetupTimer(this.root, elapsedMs);
   }
 
   invalid(reasonKey) {
@@ -446,6 +475,7 @@ export class GuestController {
     this.sessionTicket = msg.ticket;
     this.transportOnline = false;
     this.peerOnline = true;
+    this.connectionPath = 'checking';
     this.reconnectDelay = 500;
     this.phase = 'connecting';
     this.render();
@@ -469,6 +499,10 @@ export class GuestController {
           this.render();
           this.updateBg();
         }
+        return;
+      case 'connection-path':
+        this.connectionPath = normalizeConnectionPath(detail?.state);
+        this.updateConnectionPathUI();
         return;
       case 'manifest':
         this.player.close(false);
@@ -668,6 +702,7 @@ export class GuestController {
     let clients = 0;
     let progress = 0;
     switch (this.phase) {
+      case 'setup': mode = 'connecting'; break;
       case 'joining': mode = 'joining'; clients = 1; break;
       case 'waiting': mode = 'waiting'; clients = 1; break;
       case 'connecting': mode = 'connecting'; clients = 1; break;
@@ -778,6 +813,31 @@ export class GuestController {
     );
   }
 
+  guestPathBadge() {
+    const state = normalizeConnectionPath(this.connectionPath);
+    return el('span', { class: `connection-path path-${state}`, dataset: { guestPath: '' } },
+      el('span', { class: 'connection-path-dot', 'aria-hidden': 'true' }),
+      el('span', { class: 'connection-path-text', text: t(connectionPathKey(state)) }),
+    );
+  }
+
+  updateConnectionPathUI() {
+    if (this.destroyed) return;
+    const state = normalizeConnectionPath(this.connectionPath);
+    for (const node of this.root.querySelectorAll('[data-guest-path]')) {
+      node.className = `connection-path path-${state}`;
+      const label = node.querySelector('.connection-path-text');
+      if (label) label.textContent = t(connectionPathKey(state));
+    }
+  }
+
+  guestRequirementNotice() {
+    return el('div', { class: 'callout callout-info guest-requirement', role: 'status' },
+      el('strong', { text: t('app.guestRequirementTitle') }),
+      el('p', { text: t('app.guestRequirementBody') }),
+    );
+  }
+
   // -------------------------------------------------------------- pagination
 
   isCompactLayout() {
@@ -828,6 +888,7 @@ export class GuestController {
       case 'boot':
         this.screen(this.renderWorkspace([el('div', { class: 'guest-center' }, el('p', { class: 'muted', text: t('app.loading') }))]));
         break;
+      case 'setup': this.renderSetup(); break;
       case 'joining': this.renderJoining(); break;
       case 'waiting': this.renderWaiting(); break;
       case 'connecting':
@@ -841,6 +902,10 @@ export class GuestController {
         this.screen(this.renderWorkspace([el('div', { class: 'guest-center' }, el('p', { class: 'muted', text: t('app.loading') }))]));
     }
     this.schedulePagination();
+  }
+
+  renderSetup() {
+    this.screen(this.renderWorkspace(el('div', { class: 'setup-stage' }, renderKeySetupPanel(this.setupRun?.elapsedMs ?? 0))));
   }
 
   renderJoining() {
@@ -949,7 +1014,7 @@ export class GuestController {
           el('h2', { text: t('app.transferTitle') }),
           el('p', { class: 'panel-sub guest-wrap', text: t('app.manifestBody') }),
         ),
-        this.guestNameBadge(),
+        el('div', { class: 'guest-session-meta' }, this.guestNameBadge(), this.guestPathBadge()),
       ),
       el('div', { class: 'guest-session-row' },
         this.sas ? this.sasCompact(this.sas) : null,
@@ -958,6 +1023,7 @@ export class GuestController {
           el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.manifestDecline'), onclick: () => { void this.declineFiles(); } }),
         ),
       ),
+      this.guestRequirementNotice(),
     );
     this.screen(this.renderWorkspace([panel, this.renderGuestFilesPanel(files, true)], overlays));
     this.updateProgressUI();
@@ -1009,12 +1075,15 @@ export class GuestController {
       ]
       : [el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.leave'), onclick: () => { void this.leave(); } })];
     const panel = el('section', { class: 'xp-panel guest-session-panel' },
-      el('div', { class: 'panel-head guest-session-head' }, heading, this.guestNameBadge()),
+      el('div', { class: 'panel-head guest-session-head' }, heading,
+        el('div', { class: 'guest-session-meta' }, this.guestNameBadge(), this.guestPathBadge()),
+      ),
       el('div', { class: 'guest-session-row' },
         this.sas ? this.sasCompact(this.sas) : null,
         el('span', { id: 'guest-progress-file', class: 'progress-file' }),
         el('div', { class: 'guest-session-actions' }, ...actions),
       ),
+      this.phase === 'connecting' ? this.guestRequirementNotice() : null,
       complete ? null : el('p', { class: 'guest-session-note', text: t(storageBlocked ? 'app.storageBlockedNote' : 'app.stayOpen') }),
     );
     this.screen(this.renderWorkspace([panel, this.renderGuestFilesPanel(files, true)], overlays));

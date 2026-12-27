@@ -19,6 +19,7 @@ import {
 import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } from '../core/padding.js';
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
+import { classifySelectedCandidatePair } from '../net/connection-path.js';
 
 const HELLO_PREFIX = 'p2pft1:hello:';
 const HELLO_RE = /^p2pft1:hello:([A-Za-z0-9_-]{22})$/;
@@ -30,6 +31,8 @@ const OFFER_TIMEOUT_MS = 15000;
 const DISCONNECT_GRACE_MS = 1500;
 const RETRY_MIN_MS = 500;
 const RETRY_MAX_MS = 5000;
+const PATH_PROBE_DELAY_MS = 200;
+const PATH_PROBE_ATTEMPTS = 4;
 
 function isObject(v) {
   return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -146,6 +149,7 @@ export class SecureSession {
     this.retryTimer = null;
     this.retryDelay = RETRY_MIN_MS;
     this.authCount = 0;
+    this.connectionPathState = 'checking';
 
     // Host state
     this.manifest = null;
@@ -368,6 +372,7 @@ export class SecureSession {
       const pc = new RTCPeerConnection({ iceServers: this.iceServers });
       t = this._newTransport('h', randomId(8), randomBytes(16), pc);
       this.t = t;
+      this._setConnectionPath('checking');
       const dc = pc.createDataChannel('p2pft', { ordered: true });
       dc.binaryType = 'arraybuffer';
       this._attachDataChannel(t, dc);
@@ -406,7 +411,7 @@ export class SecureSession {
       ownAuth: false, peerAuth: false, authenticated: false, authQueued: false,
       candidateBuffer: [], localSignaled: false, pendingRemoteCandidates: [],
       answerApplying: false, remoteSet: false,
-      offerTimer: null, disconnectTimer: null,
+      offerTimer: null, disconnectTimer: null, pathTimer: null,
       runner: null,
     };
   }
@@ -420,6 +425,7 @@ export class SecureSession {
       const pc = new RTCPeerConnection({ iceServers: this.iceServers });
       t = this._newTransport('g', msg.id, null, pc);
       this.t = t;
+      this._setConnectionPath('checking');
       pc.ondatachannel = (ev) => {
         if (this.t === t && !t.closed) this._attachDataChannel(t, ev.channel);
       };
@@ -452,6 +458,7 @@ export class SecureSession {
     const t = this.t;
     if (!t) return;
     this._teardownTransport(t);
+    this._setConnectionPath('checking');
     this.emit('transport', { state: 'offline' });
   }
 
@@ -1571,6 +1578,7 @@ export class SecureSession {
       }
     } else if (state === 'connected') {
       this._clearTimer(t, 'disconnectTimer');
+      void this._probeConnectionPath(t, 0);
     }
   }
 
@@ -1578,8 +1586,45 @@ export class SecureSession {
     if (!t || t !== this.t || t.closed) return;
     this._teardownTransport(t);
     if (this.ended) return;
+    this._setConnectionPath('checking');
     this.emit('transport', { state: 'offline', reason });
     this._scheduleRetry();
+  }
+
+  _setConnectionPath(state) {
+    if (this.ended || this.connectionPathState === state) return;
+    this.connectionPathState = state;
+    this.emit('connection-path', { state });
+  }
+
+  async _probeConnectionPath(t, attempt) {
+    if (this.ended || !t || t !== this.t || t.closed) return;
+    this._clearTimer(t, 'pathTimer');
+    let state = null;
+    try {
+      const stats = await t.pc.getStats();
+      if (this.ended || t !== this.t || t.closed) return;
+      state = classifySelectedCandidatePair(stats);
+    } catch {
+      state = null;
+    }
+    if (this.ended || t !== this.t || t.closed) return;
+    if (state) {
+      this._setConnectionPath(state);
+      return;
+    }
+    if (t.pc.connectionState !== 'connected') return;
+    if (attempt + 1 < PATH_PROBE_ATTEMPTS) {
+      this._clearTimer(t, 'pathTimer');
+      t.pathTimer = setTimeout(() => {
+        t.pathTimer = null;
+        if (this.t === t && !t.closed && !this.ended && t.pc.connectionState === 'connected') {
+          void this._probeConnectionPath(t, attempt + 1);
+        }
+      }, PATH_PROBE_DELAY_MS);
+      return;
+    }
+    this._setConnectionPath('unavailable');
   }
 
   _scheduleRetry() {
@@ -1597,6 +1642,7 @@ export class SecureSession {
     t.closed = true;
     this._clearTimer(t, 'offerTimer');
     this._clearTimer(t, 'disconnectTimer');
+    this._clearTimer(t, 'pathTimer');
     this._cancelRunner(t);
     if (this.t === t) this.t = null;
     try { if (t.dc) t.dc.close(); } catch { /* ignore */ }
