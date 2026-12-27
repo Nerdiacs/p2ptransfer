@@ -1,6 +1,6 @@
 # P2PTransfer - private peer-to-peer file transfer
 
-P2PTransfer is a self-hostable browser tool for sending files directly between one host browser and as many as 20 approved clients. The Go relay only helps browsers meet; files, filenames, metadata and keys never touch the server. The UI is a dependency-free JavaScript app with a dark XP-inspired theme and a lightweight background driven by aggregate transfer state.
+P2PTransfer is a self-hostable browser tool for sending files directly between one host browser and as many as 20 approved clients. The Go relay only helps browsers meet; files, filenames, metadata and keys never touch the server. The UI is a dependency-free JavaScript app with a dark XP-inspired theme and a lightweight background: a locally seeded decorative animation on the landing page and an aggregate-transfer-driven scene in the app.
 
 ## What it does
 

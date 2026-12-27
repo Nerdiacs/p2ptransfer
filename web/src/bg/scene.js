@@ -55,7 +55,7 @@ export function buildScene(input = {}) {
 }
 
 export function sceneLaneCount(scene) {
-  // Idle landing gets a calm fixed composition; activity adds lanes per client
+  // Idle app views get a calm fixed composition; activity adds lanes per client
   // and per file, capped so geometry and drawing remain cheap.
   const base = scene.mode === 'idle' ? 5 : 4;
   const fromClients = scene.clients * 2;

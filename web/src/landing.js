@@ -100,8 +100,8 @@ async function boot() {
   if (configResult.status === 'fulfilled') config = configResult.value;
   startStatsTimer();
   bg = new FieldBackground(document.getElementById('bg'));
-  // Static idle composition: no animation timer runs on the landing page.
-  bg.set({ mode: 'idle', files: 0, clients: 0, progress: 0, speed: 0 });
+  // Decorative, locally seeded motion. It never reads stats or transfer data.
+  bg.setAmbient();
   initChrome(config);
 }
 

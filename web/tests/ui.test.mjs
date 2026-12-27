@@ -4,6 +4,10 @@ import {
   FILE_KINDS, SpeedMeter, aggregateFileProgress, emptyTypeMix, fileKind, summarizeFiles,
 } from '../src/app/metrics.js';
 import { MODES, buildScene, sceneLaneCount, scenePulseCount } from '../src/bg/scene.js';
+import {
+  ambientPointFade, ambientRibbonOffset, buildAmbientScene, randomAmbientSeed,
+  sampleAmbientLane, sampleAmbientPoint,
+} from '../src/bg/ambient.js';
 import { clientNameFromPublicKey } from '../src/app/client-name.js';
 import { pageSlice, fitPageSize } from '../src/app/pagination.js';
 import { formatCount, parseCount } from '../src/app/format.js';
@@ -135,6 +139,70 @@ test('scene builder clamps hostile input and stays within render bounds', () => 
   assert.equal(empty.mode, 'idle');
   assert.equal(empty.files, 0);
   assert.equal(empty.mixShare.other, 1);
+});
+
+test('ambient background parameters are seeded, bounded and separate from transfer data', () => {
+  const scene = buildAmbientScene(123456789);
+  assert.deepEqual(buildAmbientScene(123456789), scene);
+  assert.notDeepEqual(buildAmbientScene(987654321), scene);
+  assert.deepEqual(buildAmbientScene(Number.NaN), buildAmbientScene(0));
+  assert.ok(scene.lanes.length >= 6 && scene.lanes.length <= 9);
+  assert.ok(scene.ribbons.length >= 2 && scene.ribbons.length <= 3);
+  assert.ok(scene.points.length >= 5 && scene.points.length <= 9);
+  assert.ok(scene.speed >= 0.72 && scene.speed <= 1.08);
+  assert.ok(scene.gridAlpha >= 0.028 && scene.gridAlpha <= 0.04);
+  for (const lane of scene.lanes) {
+    assert.ok(lane.y > 0.08 && lane.y < 0.92);
+    assert.ok(lane.amplitude >= 0.022 && lane.amplitude <= 0.058);
+    assert.ok(lane.width >= 0.7 && lane.width <= 1.45);
+    assert.ok(lane.alpha >= 0.075 && lane.alpha <= 0.135);
+    assert.ok(Number.isInteger(lane.color) && lane.color >= 0 && lane.color <= 3);
+    assert.ok(Number.isFinite(sampleAmbientLane(lane, 0.37, 12.5)));
+  }
+  for (const ribbon of scene.ribbons) {
+    assert.ok(Number.isFinite(ambientRibbonOffset(ribbon, 3.25)));
+  }
+  for (const point of scene.points) {
+    assert.ok(point.lane >= 0 && point.lane < scene.lanes.length);
+    assert.ok(Number.isFinite(sampleAmbientPoint(point, 7.5)));
+  }
+  const limited = buildAmbientScene(123456789, 2);
+  assert.ok(limited.lanes.every((lane) => lane.color < 2));
+  assert.ok(limited.ribbons.every((ribbon) => ribbon.color < 2));
+  assert.ok(limited.points.every((point) => point.color < 2));
+  assert.equal('mode' in scene, false);
+  assert.equal('files' in scene, false);
+  const seed = randomAmbientSeed();
+  assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff);
+});
+
+test('ambient background motion is continuous and points fade at wrap edges', () => {
+  const scene = buildAmbientScene(42);
+  const step = 1 / 30;
+  for (const lane of scene.lanes) {
+    let previous = sampleAmbientLane(lane, 0.42, 0);
+    for (let i = 1; i <= 180; i++) {
+      const current = sampleAmbientLane(lane, 0.42, i * step);
+      assert.ok(Math.abs(current - previous) < 0.006, `lane jumped at step ${i}`);
+      previous = current;
+    }
+  }
+  for (const point of scene.points) {
+    const top = sampleAmbientPoint(point, 0);
+    assert.ok(top >= 0 && top < 1);
+    assert.ok(ambientPointFade(0) < 0.001 && ambientPointFade(1) < 0.001);
+    const firstU = sampleAmbientPoint(point, 0);
+    let previous = firstU * ambientPointFade(firstU);
+    for (let i = 1; i <= 180; i++) {
+      const time = i * step;
+      const u = sampleAmbientPoint(point, time);
+      const fade = ambientPointFade(u);
+      const visual = u * fade;
+      assert.ok(fade >= 0 && fade <= 1);
+      assert.ok(Math.abs(visual - previous) < 0.01, `point jumped at step ${i}`);
+      previous = visual;
+    }
+  }
 });
 
 test('client names derive deterministically from the public key', () => {

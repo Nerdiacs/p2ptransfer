@@ -1,6 +1,15 @@
-// Low-cost abstract flow-field background. It only receives aggregate numbers
-// (never names, IDs, keys or hashes) and paints a static image when idle.
+// Low-cost abstract flow-field background. The app scene receives aggregate
+// numbers only (never names, IDs, keys or hashes); the landing scene is a
+// seeded decorative animation with no data inputs. Both share visibility
+// gating and paint only while rendered on screen.
 import { buildScene, sceneLaneCount, scenePulseCount } from './scene.js';
+import {
+  ambientPointFade,
+  ambientRibbonOffset,
+  buildAmbientScene,
+  sampleAmbientLane,
+  sampleAmbientPoint,
+} from './ambient.js';
 
 const TYPE_COLORS = {
   image: [106, 169, 255],
@@ -13,7 +22,12 @@ const ACCENT = [25, 118, 252];
 const INK = [237, 243, 255];
 const RUST = [217, 119, 87];
 const AMBER = [224, 190, 105];
+const AMBIENT_COLORS = [ACCENT, TYPE_COLORS.image, TYPE_COLORS.media, TYPE_COLORS.document];
+const AMBIENT_HIGHLIGHT_COLORS = AMBIENT_COLORS.map((color) => mix(color, INK, 0.35));
+const TAU = Math.PI * 2;
 const FRAME_MS = 100;
+const AMBIENT_FRAME_MS = 33;
+const MAX_FRAME_DT = 0.25;
 const MAX_WIDTH = 1280;
 const MAX_HEIGHT = 720;
 
@@ -56,27 +70,35 @@ export class FieldBackground {
     this.canvas = canvas;
     this.ctx = canvas?.getContext?.('2d', { alpha: false }) ?? null;
     this.scene = buildScene({ mode: 'idle' });
+    this.ambient = null;
+    this.visible = false;
+    this.animate = false;
     this.time = 0;
     this.timer = null;
-    this.pendingFrame = 0;
+    this.raf = null;
+    this.pendingFrame = null;
     this.resizeTimer = null;
+    this.resizeDirty = true;
+    this.intersecting = false;
     this.destroyed = false;
     this.lastTick = 0;
+    this.lastRaf = 0;
+    this.lastPaint = 0;
     this.w = 1;
     this.h = 1;
     this.reducedMq = mediaQuery('(prefers-reduced-motion: reduce)');
     this.coveredMq = mediaQuery('(max-width: 1180px), (max-height: 760px), (pointer: coarse)');
     this.reduced = Boolean(this.reducedMq?.matches);
     this.onResize = () => {
-      if (this.resizeTimer) clearTimeout(this.resizeTimer);
+      if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
       this.resizeTimer = setTimeout(() => {
         this.resizeTimer = null;
-        this.resize();
-        this.requestDraw();
+        if (this.destroyed) return;
+        this.resizeDirty = true;
+        this.sync();
       }, 120);
     };
     this.onVisibility = () => {
-      this.lastTick = 0;
       this.sync();
     };
     this.onMotion = () => {
@@ -88,8 +110,18 @@ export class FieldBackground {
       document.addEventListener('visibilitychange', this.onVisibility);
       this.reducedMq?.addEventListener?.('change', this.onMotion);
       this.coveredMq?.addEventListener?.('change', this.onMotion);
-      this.resize();
-      this.requestDraw();
+      if (typeof IntersectionObserver === 'function') {
+        this.observer = new IntersectionObserver((entries) => {
+          const entry = entries[entries.length - 1];
+          if (!entry) return;
+          this.intersecting = Boolean(entry.isIntersecting && entry.intersectionRatio > 0);
+          this.sync();
+        }, { threshold: 0 });
+        this.observer.observe(this.canvas);
+      } else {
+        this.intersecting = true;
+      }
+      this.sync();
     }
   }
 
@@ -102,101 +134,165 @@ export class FieldBackground {
     this.h = Math.max(1, Math.round(cssH * scale));
     this.canvas.width = this.w;
     this.canvas.height = this.h;
+    this.resizeDirty = false;
   }
 
   /** @param {object} aggregate see scene.js buildScene */
   set(aggregate = {}) {
+    this.ambient = null;
     this.scene = buildScene(aggregate);
-    if (this.timer) {
-      if (!this.shouldAnimate()) this.stopTimer();
-    } else if (this.shouldAnimate()) {
-      this.startTimer();
-    }
-    this.requestDraw();
+    this.sync();
+  }
+
+  /**
+   * Switch to a decorative landing scene. The optional seed exists for
+   * deterministic tests; normal callers omit it and get a fresh composition.
+   * @param {number} [seed]
+   */
+  setAmbient(seed) {
+    this.time = 0;
+    this.ambient = buildAmbientScene(seed, AMBIENT_COLORS.length);
+    this.sync();
   }
 
   covered() {
     return document.body?.classList.contains('page-app') && Boolean(this.coveredMq?.matches);
   }
 
-  shouldAnimate() {
-    return Boolean(
-      this.ctx && this.scene.active && !this.reduced && !document.hidden && !this.covered(),
-    );
+  canvasRendered() {
+    const canvas = this.canvas;
+    if (!canvas?.isConnected) return false;
+    const view = canvas.ownerDocument?.defaultView;
+    if (!view) return false;
+    const style = view.getComputedStyle(canvas);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+    const opacity = Number.parseFloat(style.opacity);
+    if (Number.isFinite(opacity) && opacity <= 0) return false;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const viewportW = view.innerWidth || canvas.ownerDocument.documentElement?.clientWidth || 0;
+    const viewportH = view.innerHeight || canvas.ownerDocument.documentElement?.clientHeight || 0;
+    return rect.right > 0 && rect.bottom > 0 && rect.left < viewportW && rect.top < viewportH;
   }
 
   sync() {
-    if (this.shouldAnimate()) this.startTimer();
-    else this.stopTimer();
-    this.requestDraw();
+    if (!this.ctx || this.destroyed) return;
+    const canvasVisible = this.intersecting && this.canvasRendered();
+    this.visible = canvasVisible && !document.hidden && !this.covered();
+    this.animate = this.visible && !this.reduced && Boolean(this.ambient || this.scene.active);
+    if (this.visible && this.resizeDirty) this.resize();
+    if (this.animate) {
+      this.cancelDraw();
+      if (this.ambient) {
+        this.stopTransferTimer();
+        this.startAmbientLoop();
+      } else {
+        this.stopAmbientLoop();
+        this.startTransferTimer();
+      }
+      return;
+    }
+    this.stopAnimation();
+    if (this.visible) this.requestDraw();
+    else this.cancelDraw();
   }
 
-  startTimer() {
-    if (this.timer || this.destroyed) return;
-    this.lastTick = 0;
+  startAmbientLoop() {
+    if (this.raf !== null || this.destroyed) return;
+    this.lastRaf = 0;
+    this.lastPaint = 0;
     const tick = (now) => {
+      this.raf = null;
+      if (this.destroyed || !this.animate || !this.ambient) return;
+      if (this.lastRaf > 0) {
+        const dt = Math.min(MAX_FRAME_DT, Math.max(0, (now - this.lastRaf) / 1000));
+        this.time += dt * this.ambient.speed;
+      }
+      this.lastRaf = now;
+      if (this.lastPaint === 0 || now - this.lastPaint >= AMBIENT_FRAME_MS) {
+        this.lastPaint = now;
+        this.draw();
+      }
+      if (!this.destroyed && this.animate && this.ambient) {
+        this.raf = requestAnimationFrame(tick);
+      }
+    };
+    this.raf = requestAnimationFrame(tick);
+  }
+
+  stopAmbientLoop() {
+    if (this.raf !== null) cancelAnimationFrame(this.raf);
+    this.raf = null;
+    this.lastRaf = 0;
+    this.lastPaint = 0;
+  }
+
+  startTransferTimer() {
+    if (this.timer !== null || this.destroyed) return;
+    this.lastTick = 0;
+    const tick = () => {
       this.timer = null;
-      if (this.destroyed || !this.shouldAnimate()) return;
+      if (this.destroyed || !this.animate || this.ambient) return;
+      const now = performance.now();
       const dt = this.lastTick ? Math.min(0.3, (now - this.lastTick) / 1000) : FRAME_MS / 1000;
       this.lastTick = now;
       const pace = 0.45 + this.scene.speedScale * 1.1 + this.scene.clientScale * 0.25;
       this.time += dt * pace;
       this.draw();
-      this.timer = setTimeout(() => tick(performance.now()), FRAME_MS);
+      if (!this.destroyed && this.animate && !this.ambient) {
+        this.timer = setTimeout(tick, FRAME_MS);
+      }
     };
-    this.timer = setTimeout(() => tick(performance.now()), FRAME_MS);
+    this.timer = setTimeout(tick, FRAME_MS);
   }
 
-  stopTimer() {
-    if (this.timer) clearTimeout(this.timer);
+  stopTransferTimer() {
+    if (this.timer !== null) clearTimeout(this.timer);
     this.timer = null;
     this.lastTick = 0;
   }
 
+  stopAnimation() {
+    this.stopAmbientLoop();
+    this.stopTransferTimer();
+  }
+
+  cancelDraw() {
+    if (this.pendingFrame !== null) cancelAnimationFrame(this.pendingFrame);
+    this.pendingFrame = null;
+  }
+
   requestDraw() {
-    if (!this.ctx || this.destroyed || this.pendingFrame) return;
-    if (this.covered()) return;
+    if (!this.ctx || this.destroyed || this.pendingFrame !== null) return;
+    if (!this.visible) return;
     this.pendingFrame = requestAnimationFrame(() => {
-      this.pendingFrame = 0;
-      if (!this.destroyed && !this.covered()) this.draw();
+      this.pendingFrame = null;
+      if (!this.destroyed && this.visible) this.draw();
     });
   }
 
-  draw() {
+  paintSurface(washA, washB, alphaA, alphaB) {
     const ctx = this.ctx;
-    if (!ctx) return;
     const W = this.w;
     const H = this.h;
-    const scene = this.scene;
-    const time = this.reduced ? 0 : this.time;
-    const idle = scene.mode === 'idle';
-
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'source-over';
     ctx.fillStyle = '#080c14';
     ctx.fillRect(0, 0, W, H);
-
-    // Broad, quiet diagonal bands: the main abstract field, not a card motif.
-    const accent = scene.mode === 'error' ? RUST : scene.mode === 'paused' ? AMBER : typeColor(scene, 0);
     const wash = ctx.createLinearGradient(0, 0, W, H);
-    wash.addColorStop(0, rgba(accent, idle ? 0.055 : 0.075 + scene.sizeScale * 0.03));
+    wash.addColorStop(0, rgba(washA, alphaA));
     wash.addColorStop(0.46, 'rgba(8,12,20,0)');
-    wash.addColorStop(1, rgba(typeColor(scene, 2), idle ? 0.035 : 0.05));
+    wash.addColorStop(1, rgba(washB, alphaB));
     ctx.fillStyle = wash;
     ctx.fillRect(0, 0, W, H);
+  }
 
-    ctx.save();
-    ctx.translate(W * 0.5, H * 0.5);
-    ctx.rotate(-0.34);
-    ctx.fillStyle = rgba(accent, 0.025 + scene.sizeScale * 0.02);
-    ctx.fillRect(-W * 0.8, -H * (0.12 + scene.sizeScale * 0.13), W * 1.6, H * (0.24 + scene.sizeScale * 0.26));
-    ctx.fillStyle = rgba(INK, 0.018);
-    ctx.fillRect(-W * 0.8, H * 0.28, W * 1.6, H * 0.06);
-    ctx.restore();
-
-    // Fine structural grid keeps the composition modern and technical.
+  paintGrid(alpha) {
+    const ctx = this.ctx;
+    const W = this.w;
+    const H = this.h;
     ctx.lineWidth = 1;
-    ctx.strokeStyle = rgba(INK, 0.035);
+    ctx.strokeStyle = rgba(INK, alpha);
     ctx.beginPath();
     for (let i = 1; i < 6; i++) {
       const y = (H * i) / 6;
@@ -209,6 +305,97 @@ export class FieldBackground {
       ctx.lineTo(x, H);
     }
     ctx.stroke();
+  }
+
+  draw() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const time = this.reduced ? 0 : this.time;
+    if (this.ambient) this.drawAmbient(time);
+    else this.drawTransfer(time);
+  }
+
+  drawAmbient(time) {
+    const ctx = this.ctx;
+    const W = this.w;
+    const H = this.h;
+    const scene = this.ambient;
+
+    this.paintSurface(
+      AMBIENT_COLORS[scene.washA], AMBIENT_COLORS[scene.washB],
+      scene.washAlphaA, scene.washAlphaB,
+    );
+
+    for (const ribbon of scene.ribbons) {
+      const centerY = H * (ribbon.y - 0.5 + ambientRibbonOffset(ribbon, time));
+      ctx.save();
+      ctx.translate(W * 0.5, H * 0.5);
+      ctx.rotate(ribbon.angle);
+      ctx.fillStyle = rgba(AMBIENT_COLORS[ribbon.color], ribbon.alpha);
+      ctx.fillRect(-W * 0.85, centerY - H * ribbon.height * 0.5, W * 1.7, H * ribbon.height);
+      ctx.restore();
+    }
+
+    this.paintGrid(scene.gridAlpha);
+
+    const samples = W < 560 ? 26 : 42;
+    for (const lane of scene.lanes) {
+      const color = AMBIENT_COLORS[lane.color];
+      ctx.beginPath();
+      for (let i = 0; i <= samples; i++) {
+        const u = i / samples;
+        const y = H * (lane.y + sampleAmbientLane(lane, u, time));
+        if (i === 0) ctx.moveTo(0, y);
+        else ctx.lineTo(u * W, y);
+      }
+      ctx.lineWidth = lane.width;
+      ctx.strokeStyle = rgba(color, lane.alpha);
+      ctx.stroke();
+      if (lane.highlight) {
+        ctx.lineWidth = Math.max(0.6, lane.width * 0.45);
+        ctx.strokeStyle = rgba(AMBIENT_HIGHLIGHT_COLORS[lane.color], lane.alpha * 0.75);
+        ctx.stroke();
+      }
+    }
+
+    const pointScale = W < 560 ? 0.82 : 1;
+    for (const point of scene.points) {
+      const u = sampleAmbientPoint(point, time);
+      const fade = ambientPointFade(u);
+      if (fade < 0.01) continue;
+      const lane = scene.lanes[point.lane];
+      const y = H * (lane.y + sampleAmbientLane(lane, u, time));
+      ctx.beginPath();
+      ctx.arc(u * W, y, point.size * pointScale, 0, TAU);
+      ctx.fillStyle = rgba(AMBIENT_COLORS[point.color], point.alpha * fade);
+      ctx.fill();
+    }
+  }
+
+  drawTransfer(time) {
+    const ctx = this.ctx;
+    const W = this.w;
+    const H = this.h;
+    const scene = this.scene;
+    const idle = scene.mode === 'idle';
+    const accent = scene.mode === 'error' ? RUST : scene.mode === 'paused' ? AMBER : typeColor(scene, 0);
+    const washA = idle ? 0.055 : 0.075 + scene.sizeScale * 0.03;
+    const washB = idle ? 0.035 : 0.05;
+
+    this.paintSurface(accent, typeColor(scene, 2), washA, washB);
+
+    // Broad, quiet diagonal bands: the main abstract field, not a card motif.
+    ctx.save();
+    ctx.translate(W * 0.5, H * 0.5);
+    ctx.rotate(-0.34);
+    ctx.fillStyle = rgba(accent, 0.025 + scene.sizeScale * 0.02);
+    ctx.fillRect(-W * 0.8, -H * (0.12 + scene.sizeScale * 0.13), W * 1.6, H * (0.24 + scene.sizeScale * 0.26));
+    ctx.fillStyle = rgba(INK, 0.018);
+    ctx.fillRect(-W * 0.8, H * 0.28, W * 1.6, H * 0.06);
+    ctx.restore();
+
+    // Fine structural grid keeps the composition modern and technical.
+    this.paintGrid(0.035);
 
     const lanes = sceneLaneCount(scene);
     const samples = W < 560 ? 26 : 42;
@@ -305,9 +492,12 @@ export class FieldBackground {
 
   dispose() {
     this.destroyed = true;
-    this.stopTimer();
-    if (this.pendingFrame) cancelAnimationFrame(this.pendingFrame);
-    if (this.resizeTimer) clearTimeout(this.resizeTimer);
+    this.stopAnimation();
+    this.cancelDraw();
+    if (this.resizeTimer !== null) clearTimeout(this.resizeTimer);
+    this.resizeTimer = null;
+    this.observer?.disconnect();
+    this.observer = null;
     window.removeEventListener('resize', this.onResize);
     document.removeEventListener('visibilitychange', this.onVisibility);
     this.reducedMq?.removeEventListener?.('change', this.onMotion);
