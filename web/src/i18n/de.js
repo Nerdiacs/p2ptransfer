@@ -86,6 +86,7 @@ export default {
   'app.confirmShareHint': 'Nimm die Dateien an, die du teilen willst. Geteilte Dateien kannst du später hinzufügen oder entfernen.',
   'app.filesLiveHint': 'Dateien hinzufügen oder entfernen, während Clients verbunden sind. Der Fortschritt je Datei fasst Clients zusammen, die diesen Download begonnen haben.',
   'app.fileLimitNotice': 'Eine Übertragung kann bis zu 32 Dateien gleichzeitig teilen. Entferne eine Datei, bevor du eine weitere hinzufügst.',
+  'app.duplicateFileNotice': 'Diese Datei ist bereits in der Liste: {name}',
   'app.dropAnywhere': 'Dateien zum Hinzufügen hier ablegen',
   'app.dropAnywhereHint': 'Funktioniert überall in diesem Fenster.',
   'app.dropBlockedTitle': 'Zuerst bestätigen',

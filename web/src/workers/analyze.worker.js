@@ -21,12 +21,13 @@ async function analyze(msg) {
   const extMismatch = supported && !extensionMatches(format, name);
   let eligible = supported;
 
-  const finish = async ({ output, rootBytes = null, inspected, needsAck, error, entries, notes, eligibleValue = eligible }) => {
+  const finish = async ({ output, rootBytes = null, sourceHash = null, inspected, needsAck, error, entries, notes, eligibleValue = eligible }) => {
     const root = rootToB64(rootBytes ? await computeMerkleRootFromBytes(rootBytes) : await computeMerkleRoot(output));
     const finalNotes = [...new Set(notes || [])];
     if (extMismatch) finalNotes.push('extensionMismatch');
     return {
       requestId: msg.requestId, id, ok: true, name, size: output.size, root,
+      sourceHash: sourceHash || root,
       blob: output, inspected, needsAck, format, supported, eligible: eligibleValue,
       strip, error: error || null, entries: entries || [], notes: finalNotes,
     };
@@ -53,6 +54,8 @@ async function analyze(msg) {
     throw new Error('read_failed');
   }
 
+  const sourceHash = strip ? rootToB64(await computeMerkleRootFromBytes(bytes)) : null;
+
   let result;
   try {
     result = processFormat(bytes, format, strip);
@@ -64,7 +67,7 @@ async function analyze(msg) {
         notes: ['malformedKept'], error: code,
       });
     }
-    return { requestId: msg.requestId, id, ok: false, error: code, format, supported, eligible };
+    return { requestId: msg.requestId, id, ok: false, error: code, format, supported, eligible, sourceHash };
   }
 
   const notes = [...result.report.notes];
@@ -77,7 +80,7 @@ async function analyze(msg) {
   }
   return finish({
     output: new Blob([result.output], { type: 'application/octet-stream' }),
-    rootBytes: result.output, inspected: true, needsAck: false,
+    rootBytes: result.output, sourceHash, inspected: true, needsAck: false,
     entries: result.report.entries, notes,
   });
 }

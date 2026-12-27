@@ -400,7 +400,7 @@ export class HostController {
       const entry = {
         key: this.nextKey++, file, stripMetadata: this.stripDefault, eligible: null,
         acceptOnReady: false, ack: false, shareAccepted: false,
-        status: 'analyzing', requestId: 0, result: null, error: null,
+        status: 'analyzing', requestId: 0, sourceHash: null, result: null, error: null,
       };
       this.files.push(entry);
       this.queueAnalysis(entry);
@@ -576,10 +576,24 @@ export class HostController {
     });
   }
 
+  isDuplicateFile(entry) {
+    return Boolean(entry.sourceHash && this.files.some((f) => f !== entry && f.sourceHash === entry.sourceHash));
+  }
+
   onWorkerResult(res) {
     if (this.destroyed || !res || typeof res !== 'object') return;
     const entry = this.files.find((f) => f.key === res.id);
     if (!entry || entry.requestId !== res.requestId) return;
+    entry.sourceHash = typeof res.sourceHash === 'string' && res.sourceHash.length > 0 && res.sourceHash.length <= 128
+      ? res.sourceHash
+      : null;
+    if (this.isDuplicateFile(entry)) {
+      const name = entry.result?.name || sanitizeFilename(entry.file.name);
+      this.files = this.files.filter((f) => f !== entry);
+      this.notice = { key: 'app.duplicateFileNotice', vars: { name } };
+      this.onFilesChanged();
+      return;
+    }
     entry.eligible = res.eligible !== undefined ? Boolean(res.eligible) : Boolean(res.supported);
     if (!res.ok) {
       entry.status = 'error';
@@ -1379,7 +1393,7 @@ export class HostController {
   }
 
   noticeOverlay() {
-    return this.notice ? this.calloutBox(t(this.notice.key), 'warn') : null;
+    return this.notice ? this.calloutBox(t(this.notice.key, this.notice.vars), 'warn') : null;
   }
 
   renderDisclaimer() {

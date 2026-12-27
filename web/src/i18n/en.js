@@ -86,6 +86,7 @@ export default {
   'app.confirmShareHint': 'Accept the files you want to share. You can add or remove shared files later.',
   'app.filesLiveHint': 'Add or remove files while clients are connected. File progress combines clients that started that download.',
   'app.fileLimitNotice': 'A transfer can share up to 32 files at once. Remove a file before adding another.',
+  'app.duplicateFileNotice': 'This file is already in the list: {name}',
   'app.dropAnywhere': 'Drop files to add them',
   'app.dropAnywhereHint': 'Works anywhere in this window.',
   'app.dropBlockedTitle': 'Acknowledge first',

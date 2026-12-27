@@ -168,6 +168,19 @@ test('host reconnect status shows Connecting instead of Transferring without a t
   assert.equal(host.clientStatus(client), 'Complete');
 });
 
+test('host detects duplicate files by content hash', () => {
+  const host = Object.create(HostController.prototype);
+  const first = { key: 1, sourceHash: 'abc' };
+  const pending = { key: 2, sourceHash: null };
+  const duplicate = { key: 3, sourceHash: 'abc' };
+  host.files = [first, pending, duplicate];
+  assert.equal(host.isDuplicateFile(first), true);
+  assert.equal(host.isDuplicateFile(pending), false);
+  assert.equal(host.isDuplicateFile(duplicate), true);
+  host.files = [first, pending];
+  assert.equal(host.isDuplicateFile(first), false);
+});
+
 test('desktop pagination clamps pages and measures row fit', () => {
   const last = pageSlice([1, 2, 3, 4, 5], 2, 99, false);
   assert.deepEqual(last, { items: [5], page: 3, pages: 3 });

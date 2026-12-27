@@ -388,6 +388,33 @@ test('added files require share acceptance, support accept all/deny, and accept 
   await host.context.close();
 });
 
+test('duplicate files are skipped by content hash even across names and strip choices', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const png = buildPng();
+  const firstPath = writeFixture(dir, 'duplicate-a.png', png);
+  const secondPath = writeFixture(dir, 'duplicate-b.png', png);
+  const host = await openHost(browser, relay.baseURL);
+  await host.page.locator('input[type=file]').setInputFiles([firstPath, secondPath]);
+  await expect(host.page.locator('li.file-row')).toHaveCount(1);
+  await expect(host.page.locator('.host-toast')).toContainText('already in the list');
+
+  const row = host.page.locator('li.file-row').first();
+  const toggle = row.locator('.file-strip input[type=checkbox]');
+  if (await toggle.count()) {
+    await toggle.uncheck();
+    await expect(row.locator('.file-status')).toHaveCount(0);
+  }
+  await host.page.locator('input[type=file]').setInputFiles(secondPath);
+  await expect(host.page.locator('li.file-row')).toHaveCount(1);
+
+  await row.getByRole('button', { name: 'Deny' }).click();
+  await expect(host.page.locator('li.file-row')).toHaveCount(0);
+  await host.page.locator('input[type=file]').setInputFiles(secondPath);
+  await expect(host.page.locator('li.file-row')).toHaveCount(1);
+  await expectNoConsoleErrors(host.errors);
+  await host.context.close();
+});
+
 test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets to the relay', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const originalPng = Buffer.from(buildPng());
