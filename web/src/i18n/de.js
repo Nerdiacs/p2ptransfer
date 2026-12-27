@@ -181,7 +181,6 @@ export default {
   'app.clientError': 'Gestoppt',
   'app.clientSynced': '{done} von {total} Dateien synchronisiert',
   'app.clientProgressLabel': 'Fortschritt für {name}',
-  'app.filesReadyHint': 'Angenommene Dateien werden an Clients übertragen und Listenänderungen automatisch gesendet.',
   'app.prevPage': 'Zurück',
   'app.nextPage': 'Weiter',
   'app.pageStatus': 'Seite {page} von {pages}',

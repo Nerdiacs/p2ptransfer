@@ -1691,13 +1691,11 @@ export class HostController {
     const active = this.hasAcceptedClients();
     const canAcceptSome = pending.some((f) => f.status === 'ready' && f.eligible !== false && !f.shareAccepted && this.canShareMore(f));
     const globalStrip = this.globalStripState();
+    const hint = active ? t('app.filesLiveHint') : pending.length ? t('app.confirmShareHint') : null;
     panel.append(el('div', { class: 'panel-head files-head' },
       el('div', { class: 'files-head-copy' },
         el('h2', { class: 'section-label', text: t('app.metadataTitle') }),
-        el('p', {
-          class: 'panel-sub',
-          text: active ? t('app.filesLiveHint') : pending.length ? t('app.confirmShareHint') : t('app.filesReadyHint'),
-        }),
+        hint && el('p', { class: 'panel-sub', text: hint }),
       ),
       el('div', { class: 'files-head-controls' },
         toggleSwitch({
