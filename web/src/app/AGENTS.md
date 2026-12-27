@@ -3,6 +3,7 @@ Host/guest state machines, DOM helpers, chrome/config and local-only UI metrics.
 
 - `key-setup.js`: shared private-key setup panel/timer used before host and guest workspaces. The step stays visible for at least 2 s (`KeySetupRun`); a slower key operation shows real elapsed seconds with an indeterminate `<progress>` instead of a fake percentage. No signaling, server, STUN/TURN or hole-punching copy lives on this panel; cancellation on dispose/phase change drops the run.
 
+- `route.js`: single source for the `/receive/<room>` client route: host link generation (`receiveLink`) and guest pathname parsing (`receiveRoom`).
 - `config.js`: fetch `/api/config` once; validates ICE list/flags/TTL defaults, `maxClients` (fallback 20), and `stats` (strict boolean, fallback false). `legalPages(config, lang)` returns local links only. `loadStats()` fetches `/api/stats` once for the landing page, validates strict decimal-string counts via `parseCount` and returns BigInts or `null` when disabled; counts are never cached across page loads.
 - `format.js`: `formatBytes`, `formatDuration`, `percent` using `Intl` + en/de locale; `parseCount` validates canonical uint64 decimal strings and `formatCount` formats BigInt integers with `Intl.NumberFormat` (en comma, de dot grouping), preserving precision above `2^53 - 1`.
 - `metrics.js`: pure/local `fileKind` coarse classifier (`image|document|media|archive|other`), `summarizeFiles` → `{count,totalBytes,typeMix}`, and rolling `SpeedMeter` (bytes/s smoothing, ignores regressions). Never send these values to the relay.

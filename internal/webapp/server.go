@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"p2pft"
+	"p2pft/internal/approute"
 	"p2pft/internal/config"
 	"p2pft/internal/signaling"
 )
@@ -345,9 +346,8 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", previewCSP(r.Host, s.cfg.PublicOrigins))
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		s.writeHTML(w, r, s.preview)
-	case strings.HasPrefix(r.URL.Path, "/t/"):
-		rest := strings.TrimPrefix(r.URL.Path, "/t/")
-		if rest == "" || len(rest) > 64 || strings.Contains(rest, "/") {
+	case strings.HasPrefix(r.URL.Path, approute.ReceivePrefix):
+		if _, ok := approute.ReceiverRoom(r.URL.Path); !ok {
 			http.NotFound(w, r)
 			return
 		}

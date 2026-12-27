@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"os"
 	"strings"
+
+	"p2pft/internal/approute"
 )
 
 const (
@@ -91,8 +93,8 @@ func isPage(path string) bool {
 	if path == "/" || path == "/send" {
 		return true
 	}
-	rest, ok := strings.CutPrefix(path, "/t/")
-	return ok && rest != "" && len(rest) <= 64 && !strings.Contains(rest, "/")
+	_, ok := approute.ReceiverRoom(path)
+	return ok
 }
 
 type captureWriter struct {

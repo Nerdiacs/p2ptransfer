@@ -67,7 +67,7 @@ func get(t *testing.T, url string) (*http.Response, string) {
 func TestSecurityHeadersAndRoutes(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t, "")
-	for _, path := range []string{"/", "/send", "/t/AAAAAAAAAAAAAAAAAAAAAA", "/api/config", "/api/stats"} {
+	for _, path := range []string{"/", "/send", "/receive/AAAAAAAAAAAAAAAAAAAAAA", "/api/config", "/api/stats"} {
 		res, body := get(t, ts.URL+path)
 		if res.StatusCode != http.StatusOK {
 			t.Fatalf("%s: status %d", path, res.StatusCode)
@@ -380,7 +380,7 @@ func TestAssetServingAndTraversal(t *testing.T) {
 	if got := res.Header.Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
 		t.Fatalf("main asset CORP = %q, want same-origin", got)
 	}
-	for _, p := range []string{"/assets/missing.js", "/assets/../manifest.json", "/assets/APP.JS", "/assets/%2e%2e/x.js", "/nope", "/t/", "/t/a/b", "/t/" + strings.Repeat("A", 65)} {
+	for _, p := range []string{"/assets/missing.js", "/assets/../manifest.json", "/assets/APP.JS", "/assets/%2e%2e/x.js", "/nope", "/receive/", "/receive/a/b", "/receive/" + strings.Repeat("A", 65), "/t/", "/t/AAAAAAAAAAAAAAAAAAAAAA", "/t/a/b", "/t/" + strings.Repeat("A", 65)} {
 		res, _ := get(t, ts.URL+p)
 		if res.StatusCode != http.StatusNotFound {
 			t.Errorf("%s: expected 404, got %d", p, res.StatusCode)

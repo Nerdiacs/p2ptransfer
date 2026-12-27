@@ -18,7 +18,7 @@ func TestWrapInjectsReloadScriptIntoPages(t *testing.T) {
 	})
 	handler := Wrap(base)
 
-	for _, path := range []string{"/", "/send", "/t/room"} {
+	for _, path := range []string{"/", "/send", "/receive/room"} {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK {
@@ -51,7 +51,7 @@ func TestWrapLeavesOtherResponsesAndStatusesAlone(t *testing.T) {
 	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		status := http.StatusOK
-		if r.URL.Path == "/missing" {
+		if r.URL.Path == "/missing" || r.URL.Path == "/t/room" || r.URL.Path == "/receive/" {
 			status = http.StatusNotFound
 		}
 		w.WriteHeader(status)
@@ -65,10 +65,12 @@ func TestWrapLeavesOtherResponsesAndStatusesAlone(t *testing.T) {
 		t.Fatal("injected reload script into a non-GET response")
 	}
 
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/missing", nil))
-	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "/__p2pft_dev/reload.js") {
-		t.Fatalf("non-page response changed: status %d body %s", rec.Code, rec.Body.String())
+	for _, path := range []string{"/missing", "/t/room", "/receive/"} {
+		rec = httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "/__p2pft_dev/reload.js") {
+			t.Fatalf("%s response changed: status %d body %s", path, rec.Code, rec.Body.String())
+		}
 	}
 
 	js := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

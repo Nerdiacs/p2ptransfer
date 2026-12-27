@@ -73,7 +73,7 @@ All settings are environment variables. Defaults are safe for local evaluation.
 - Configure self-hosted STUN/TURN. Symmetric NATs need TURN; TURN relays encrypted traffic and sees IPs/volume. Prefer `P2PFT_TURN_URLS` + `P2PFT_TURN_SECRET` (coturn `static-auth-secret`/`use-auth-secret`) over long-lived static credentials in `P2PFT_ICE_SERVERS`.
 - Supply legal pages if your jurisdiction requires them. Landing and privacy copy disclose what the relay sees.
 - The aggregate transfer counter is enabled by default at `<temp>/p2pft-stats` (for example `/tmp/p2pft-stats`). For durable counts across restarts/reboots, set `P2PFT_STATS_FILE` to a path on a writable persistent volume and mount its parent writable; set it to an empty string to disable stats. Only one integer is stored; deleting it intentionally resets the completed count. Values are not unique users and can be inflated by scripted hosts.
-- Keep the container non-root/read-only/no-capabilities, disable access logging of room URLs (`/t/...`) or redact paths, and publish reproducible builds.
+- Keep the container non-root/read-only/no-capabilities, disable access logging of room URLs (`/receive/...`) or redact paths, and publish reproducible builds.
 - Do not advertise Tor anonymity. Tor Browser cannot safely tunnel WebRTC UDP; a Tor-safe mode would require an encrypted relay over an onion service (not implemented, not P2P).
 
 ## How it works

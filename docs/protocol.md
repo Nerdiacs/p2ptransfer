@@ -8,7 +8,7 @@ This is the normative description of what the browsers and relay implement. Rela
 - **Client/guest** (`g`): opens the link, requests to join, compares its verification code with the host, and receives data.
 - **Relay**: untrusted WebSocket rendezvous/signaling service. It never receives file content, manifests, names, hashes, private keys, shared secrets, or verification codes.
 
-Link: `https://<origin>/t/<roomId>#k=<hostPub>`
+Link: `https://<origin>/receive/<roomId>#k=<hostPub>`
 
 - `roomId`: 16 random bytes from a CSPRNG, encoded as 22-character unpadded base64url.
 - `hostPub`: 65-byte uncompressed P-256 public key (`0x04 || X || Y`), unpadded base64url.

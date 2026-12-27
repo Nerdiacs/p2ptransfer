@@ -18,6 +18,7 @@ import { PreviewPlayer } from '../preview/player.js';
 import { previewAction, saveAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupTimer } from './key-setup.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
+import { receiveRoom } from './route.js';
 
 const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;
 const CLOSED_BODY = {
@@ -228,8 +229,7 @@ export class GuestController {
     let roomId = null;
     let hostPub = null;
     try {
-      const m = /^\/t\/([^/]+)$/.exec(location.pathname);
-      roomId = m ? m[1] : null;
+      roomId = receiveRoom(location.pathname);
       const params = new URLSearchParams(location.hash.replace(/^#/, ''));
       const keyText = params.get('k');
       try { history.replaceState(null, '', location.pathname + location.search); } catch { /* ignore */ }

@@ -19,6 +19,7 @@ import { PreviewPlayer } from '../preview/player.js';
 import { previewAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupTimer } from './key-setup.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
+import { receiveLink } from './route.js';
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EDITABLE = new Set(['idle', 'waiting']);
 
@@ -797,7 +798,7 @@ export class HostController {
       case 'created': {
         if ((this.phase !== 'preparing' && this.phase !== 'waiting') || !this.identity || typeof msg.room !== 'string' || !ID_RE.test(msg.room)) return;
         this.clearRelayTimers();
-        const link = `${location.origin}/t/${msg.room}#k=${b64uEncode(this.identity.publicKeyRaw)}`;
+        const link = receiveLink(location.origin, msg.room, b64uEncode(this.identity.publicKeyRaw));
         this.roomSeq += 1;
         this.room = { id: msg.room, link, key: this.roomSeq };
         this.relayState = 'online';
