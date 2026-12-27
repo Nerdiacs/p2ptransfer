@@ -1562,16 +1562,7 @@ export class HostController {
   }
 
   renderSession() {
-    const activeNow = this.progressClients().filter((c) => c.status !== 'complete');
-    const allPaused = activeNow.length > 0 && activeNow.every((c) => c.status === 'paused');
-    const overlays = [this.noticeOverlay()];
-    if (allPaused) {
-      overlays.push(el('div', { class: 'callout callout-warn' },
-        el('strong', { text: t('app.pausedTitle') }),
-        el('p', { text: t('app.pausedHost') }),
-      ));
-    }
-    this.screen(this.renderWorkspace(this.renderHostStream(), overlays));
+    this.screen(this.renderWorkspace(this.renderHostStream(), [this.noticeOverlay()]));
     this.updateClientProgressUI();
     this.player.refresh(this.previewItems());
   }
@@ -2000,6 +1991,13 @@ export class HostController {
     return !c.transportOnline && !c.peerOnline;
   }
 
+  clientVisualState(c) {
+    if (this.clientOffline(c)) return 'offline';
+    if (c.status === 'complete') return 'complete';
+    if (c.status === 'paused') return 'paused';
+    return 'active';
+  }
+
   clientStatus(c) {
     if (!c.accepted) {
       if (c.status === 'accepting') return t('app.clientConnecting');
@@ -2018,9 +2016,9 @@ export class HostController {
   }
 
   renderClientRow(c) {
-    const offline = this.clientOffline(c);
+    const visual = this.clientVisualState(c);
     const pending = !c.accepted;
-    const cls = `client-row${pending ? ' is-pending' : ' is-accepted'}${offline ? ' is-offline' : ''}${c.status === 'complete' && !offline ? ' is-complete' : ''}`;
+    const cls = `client-row${pending ? ' is-pending' : ' is-accepted'}${visual === 'offline' ? ' is-offline' : ''}${visual === 'complete' ? ' is-complete' : ''}${visual === 'paused' ? ' is-paused' : ''}`;
     const canControlPause = c.accepted && c.session && !this.clientTerminal(c) && c.status !== 'complete';
     const paused = c.status === 'paused';
     const pauseDisabled = paused ? !this.canResumeClient(c) : !this.canPauseClient(c);
@@ -2031,7 +2029,7 @@ export class HostController {
           el('div', { class: 'client-title' },
             el('strong', { class: 'client-name', text: c.name }),
             el('span', {
-              class: `client-status${offline ? ' is-offline' : ''}`,
+              class: `client-status${visual === 'offline' ? ' is-offline' : ''}`,
               text: this.clientStatus(c),
               ...(c.status === 'error' && c.error ? { title: t(fatalReasonKey(c.error), { code: c.error }) } : {}),
             }),

@@ -874,6 +874,10 @@ export class GuestController {
     return { retained, fs, ready, requested, canDownload, saveState, ratio };
   }
 
+  guestFilePaused(view) {
+    return this.phase === 'paused' && !view.ready;
+  }
+
   guestFileStatus(view) {
     const saveStatus = view.saveState?.status;
     if (view.retained) return t('app.saved');
@@ -882,10 +886,10 @@ export class GuestController {
     if (saveStatus === 'error') return t('app.fileStatusSaveFailed');
     if (view.ready) return t('app.fileStatusReady');
     const ratio = Math.round(view.ratio * 100);
+    if (this.guestFilePaused(view)) {
+      return ratio > 0 ? t('app.fileStatusPaused', { percent: ratio }) : t('app.clientPaused');
+    }
     if (view.requested) {
-      if (this.phase === 'paused') {
-        return view.ratio > 0 ? t('app.fileStatusPaused', { percent: ratio }) : t('app.fileStatusDownloading', { percent: ratio });
-      }
       if (view.fs?.status === 'receiving' || (view.fs?.bytes || 0) > 0) {
         return t('app.fileStatusDownloading', { percent: ratio });
       }
@@ -899,8 +903,6 @@ export class GuestController {
     const file = this.visibleFiles().find((f) => f.id === fileId);
     if (!file) return;
     const view = this.guestFileView(file);
-    const row = this.root.querySelector(`[data-guest-id="${Number(fileId)}"]`);
-    if (row) row.classList.toggle('is-complete', view.ready);
     const status = this.root.querySelector(`[data-guest-status="${Number(fileId)}"]`);
     if (status) status.textContent = this.guestFileStatus(view);
     const bar = this.root.querySelector(`[data-guest-bar="${Number(fileId)}"]`);
@@ -1126,7 +1128,7 @@ export class GuestController {
     const view = this.guestFileView(file);
     const ext = file.name.includes('.') ? file.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
     const status = this.guestFileStatus(view);
-    const row = el('li', { class: `file-row transfer-row${view.ready ? ' is-complete' : ''}${view.retained ? ' is-retained' : ''}`, dataset: { guestId: file.id } },
+    const row = el('li', { class: `file-row transfer-row${view.ready ? ' is-complete' : ''}${this.guestFilePaused(view) ? ' is-paused' : ''}${view.retained ? ' is-retained' : ''}`, dataset: { guestId: file.id } },
       el('div', { class: 'file-top' },
         el('div', { class: 'file-info' },
           el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
@@ -1206,12 +1208,7 @@ export class GuestController {
     } else if (this.session && !this.wsOnline && !this.hostGone && !storageBlocked) {
       overlays.push(this.calloutBox(t('app.signalingInterrupted'), 'info'));
     }
-    if (this.phase === 'paused') {
-      overlays.push(el('div', { class: 'callout callout-warn' },
-        el('strong', { text: t('app.pausedTitle') }),
-        el('p', { text: t('app.pausedGuest') }),
-      ));
-    } else if (this.phase === 'connecting') {
+    if (this.phase === 'connecting') {
       overlays.push(this.calloutBox(this.transportOnline ? t('app.waitingManifestGuest') : t('app.connecting'), 'info'));
     }
     this.screen(this.renderWorkspace([

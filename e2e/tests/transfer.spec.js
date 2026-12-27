@@ -1080,8 +1080,10 @@ test('pause, resume, and interrupted transport recover from committed bytes', as
     return true;
   });
   expect(pausedClicked).toBe(true);
-  await expect(host.page.getByText('Transfer paused', { exact: true })).toBeVisible({ timeout: 30000 });
-  await expect(guest.page.locator('.callout-warn strong')).toHaveText('Transfer paused', { timeout: 30000 });
+  await expect(host.page.locator('.client-row.is-paused')).toHaveCount(1, { timeout: 30000 });
+  await expect(host.page.getByText('Transfer paused', { exact: true })).toHaveCount(0);
+  await expect(guest.page.locator('li.transfer-row.is-paused')).toHaveCount(1, { timeout: 30000 });
+  await expect(guest.page.locator('.callout-warn')).toHaveCount(0);
   await expect(host.page.getByRole('button', { name: 'Pause all', exact: true })).toHaveCount(0);
   await expect(host.page.getByRole('button', { name: 'Resume all', exact: true })).toHaveCount(1);
   await expect(host.page.locator('.client-row.is-accepted .client-actions')).toContainText('Resume');
@@ -1093,7 +1095,7 @@ test('pause, resume, and interrupted transport recover from committed bytes', as
   expect(Math.abs(stillPausedAt - pausedAt)).toBeLessThan(0.05);
 
   await host.page.getByRole('button', { name: 'Resume all' }).click();
-  await expect(guest.page.locator('.callout-warn strong')).toHaveCount(0, { timeout: 15000 });
+  await expect(guest.page.locator('li.transfer-row.is-paused')).toHaveCount(0, { timeout: 15000 });
   await host.page.waitForFunction((min) => {
     const p = document.querySelector('[data-client-bar]');
     return p && Number(p.value) > min;
@@ -1161,9 +1163,12 @@ test('a specific client can be paused and resumed without pausing the others', a
   const otherRow = host.page.locator('.client-row.is-accepted').nth(pausedIndex === 0 ? 1 : 0);
   const pausedGuest = pausedIndex === 0 ? guest1 : guest2;
   await expect(firstRow.locator('.client-status')).toHaveText('Paused', { timeout: 30000 });
+  await expect(firstRow).toHaveClass(/is-paused/);
   await expect(firstRow.getByRole('button', { name: 'Resume', exact: true })).toBeEnabled();
   await expect(otherRow.locator('.client-status')).not.toHaveText('Paused');
-  await expect(pausedGuest.page.locator('.callout-warn strong')).toHaveText('Transfer paused', { timeout: 30000 });
+  await expect(otherRow).not.toHaveClass(/is-paused/);
+  await expect(pausedGuest.page.locator('li.transfer-row.is-paused').first()).toBeVisible({ timeout: 30000 });
+  await expect(pausedGuest.page.locator('.callout-warn')).toHaveCount(0);
 
   await firstRow.getByRole('button', { name: 'Resume', exact: true }).click();
   await expect(guest1.page.locator('li.transfer-row.is-complete').first()).toBeVisible({ timeout: 90000 });
@@ -1712,7 +1717,8 @@ test('host file progress averages client progress and resumes synchronized edits
     return true;
   });
   expect(pausedClicked).toBe(true);
-  await expect(host.page.getByText('Transfer paused', { exact: true })).toBeVisible({ timeout: 30000 });
+  await expect(host.page.locator('.client-row.is-paused')).toHaveCount(2, { timeout: 30000 });
+  await expect(host.page.getByText('Transfer paused', { exact: true })).toHaveCount(0);
   await expect(host.page.getByRole('button', { name: 'Pause all', exact: true })).toHaveCount(0);
   await expect(host.page.getByRole('button', { name: 'Resume all', exact: true })).toHaveCount(1);
   const clientBars = await host.page.locator('[data-client-bar]').evaluateAll((bars) => bars.map((bar) => Number(bar.value)));

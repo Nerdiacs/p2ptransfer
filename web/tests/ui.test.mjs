@@ -267,6 +267,42 @@ test('host client status, offline state and pause controls follow the direct tra
   assert.equal(host.clientOffline(client), true);
 });
 
+test('host client color state follows pause, completion and offline precedence', () => {
+  const host = Object.create(HostController.prototype);
+  const client = { accepted: true, status: 'connecting', peerOnline: true, transportOnline: true };
+  assert.equal(host.clientVisualState(client), 'active');
+  client.status = 'transfer';
+  assert.equal(host.clientVisualState(client), 'active');
+  client.status = 'paused';
+  assert.equal(host.clientVisualState(client), 'paused');
+  client.status = 'complete';
+  assert.equal(host.clientVisualState(client), 'complete');
+  client.transportOnline = false;
+  client.peerOnline = false;
+  assert.equal(host.clientVisualState(client), 'offline');
+});
+
+test('guest paused file rows report pause at any progress and keep completion distinct', () => {
+  const guest = Object.create(GuestController.prototype);
+  guest.phase = 'paused';
+  const view = {
+    retained: false, ready: false, requested: false, ratio: 0, saveState: null, fs: null,
+  };
+  assert.equal(guest.guestFilePaused(view), true);
+  assert.equal(guest.guestFileStatus(view), 'Paused');
+  view.requested = true;
+  view.ratio = 0.25;
+  view.fs = { status: 'receiving', bytes: 25 };
+  assert.equal(guest.guestFileStatus(view), 'Paused at 25%');
+  guest.phase = 'transfer';
+  assert.equal(guest.guestFilePaused(view), false);
+  assert.equal(guest.guestFileStatus(view), 'Downloading 25%');
+  guest.phase = 'paused';
+  view.ready = true;
+  assert.equal(guest.guestFilePaused(view), false);
+  assert.equal(guest.guestFileStatus(view), 'Ready to save');
+});
+
 test('host reconnect status shows Connecting instead of Transferring without a transport', () => {
   const host = Object.create(HostController.prototype);
   const client = { key: 'c2', accepted: true, status: 'transfer', peerOnline: true, transportOnline: false };

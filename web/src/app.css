@@ -579,6 +579,7 @@ button { color: inherit; }
 .file-row.is-pending { background: #2a1814; border-color: #8f4033; box-shadow: inset 0 0 0 1px #8f4033; }
 .file-row.is-error { border-color: #6d392f; }
 .file-row.is-complete, .transfer-row.is-complete { border-color: #4e682a; background: #182013; }
+.file-row.is-paused { border-color: #665831; background: #1b1a12; }
 .file-top { display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; flex-wrap: wrap; }
 .file-info { display: flex; align-items: center; gap: 0.65rem; min-width: 0; flex: 1; }
 .file-badge {
@@ -619,6 +620,8 @@ button { color: inherit; }
 .client-row.is-pending { border-left-color: var(--amber); background: #1b1a12; }
 .client-row.is-accepted { border-left-color: var(--accent); }
 .client-row.is-complete { border-left-color: #78cb54; }
+.client-row.is-paused { border-left-color: var(--amber); }
+.client-row.is-paused .client-status { color: var(--amber); }
 .client-row.is-offline { border-left-color: #596985; background: #121522; opacity: 0.62; filter: saturate(0.35); }
 .client-main { display: flex; align-items: center; gap: 8px; padding: 7px 9px 6px; }
 .client-avatar {
@@ -657,11 +660,18 @@ button { color: inherit; }
 .client-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 5px; margin-left: 2px; }
 .client-actions .btn { min-height: 28px; padding: 0.18rem 0.5rem; font-size: 0.8rem; }
 .client-progress-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-ui); font-size: 0.74rem; color: var(--muted); }
-.progress { appearance: none; -webkit-appearance: none; width: 100%; height: 9px; border: 1px solid #080b15; border-radius: 2px; overflow: hidden; background: #0c1120; display: block; }
+.progress {
+  --progress-fill: linear-gradient(180deg, var(--accent-bright) 0%, var(--accent) 100%);
+  appearance: none; -webkit-appearance: none; width: 100%; height: 9px; border: 1px solid #080b15; border-radius: 2px; overflow: hidden; background: #0c1120; display: block;
+}
 .progress::-webkit-progress-bar { background: #0c1120; }
-.progress::-webkit-progress-value { background: linear-gradient(180deg, var(--accent-bright) 0%, var(--accent) 100%); }
-.progress::-moz-progress-bar { background: linear-gradient(180deg, var(--accent-bright) 0%, var(--accent) 100%); }
+.progress::-webkit-progress-value { background: var(--progress-fill); }
+.progress::-moz-progress-bar { background: var(--progress-fill); }
 .client-progress, .file-progress { width: 100%; height: 8px; border: 0; border-top: 1px solid #080b15; border-radius: 0; }
+.client-row.is-complete .client-progress,
+.file-row.is-complete .file-progress { --progress-fill: linear-gradient(180deg, #a8e087 0%, var(--accept) 100%); }
+.client-row.is-paused .client-progress,
+.file-row.is-paused .file-progress { --progress-fill: linear-gradient(180deg, #f2d792 0%, var(--amber) 100%); }
 .transfer-row { flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0; padding: 0; overflow: hidden; }
 .transfer-row .file-top { padding: 7px 9px 6px; display: flex; align-items: center; justify-content: space-between; gap: 0.7rem; flex-wrap: wrap; }
 .transfer-row > .file-top:last-child { padding-bottom: 7px; }
@@ -687,6 +697,7 @@ button { color: inherit; }
 .file-sub > :first-child::after { content: "·"; margin-left: 0.45rem; color: var(--faint); }
 .file-row-status { color: var(--muted); font-family: var(--font-ui); font-size: 0.8rem; }
 .file-row.is-complete .file-row-status { color: #b9db9f; }
+.file-row.is-paused .file-row-status { color: #f0dfb6; }
 
 .complete-card { text-align: center; padding: clamp(18px, 2.4vw, 28px); margin-top: 10px; }
 .complete-mark {
