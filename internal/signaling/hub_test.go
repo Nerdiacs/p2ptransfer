@@ -403,6 +403,38 @@ func TestGuestResumeAndHostAuthority(t *testing.T) {
 	}
 }
 
+func TestHostExpireRemovesAcceptedClientAndRejectsLateResume(t *testing.T) {
+	t.Parallel()
+	hub, _, base := newTestServer(t, nil)
+	host := dial(t, base)
+	room := createRoom(t, host)
+	pending, pendingID := joinRequest(t, base, room, testPub(12), host)
+	guest, id := joinRequest(t, base, room, testPub(13), host)
+	ticket := acceptClientAndGuest(t, host, guest, id)
+
+	writeJSON(t, host, map[string]any{"type": "expire", "client": pendingID})
+	if msg := expectType(t, host, "error"); msg["code"] != "stale_client" || msg["client"] != pendingID {
+		t.Fatalf("pending expire should be stale: %v", msg)
+	}
+
+	writeJSON(t, host, map[string]any{"type": "expire", "client": id})
+	expectClosed(t, guest, "connection_lost")
+	// The pending slot and host room remain usable.
+	writeJSON(t, host, map[string]any{"type": "remove", "client": pendingID})
+	expectClosed(t, pending, "removed")
+
+	writeJSON(t, host, map[string]any{"type": "expire", "client": id})
+	if msg := expectType(t, host, "error"); msg["code"] != "stale_client" || msg["client"] != id {
+		t.Fatalf("duplicate expire should be stale: %v", msg)
+	}
+	late := dial(t, base)
+	writeJSON(t, late, map[string]any{"type": "resume", "ticket": ticket})
+	expectClosed(t, late, "invalid_ticket")
+	if rooms, sessions, _ := hubCounts(hub); rooms != 1 || sessions != 0 {
+		t.Fatalf("expired session leaked: rooms=%d sessions=%d", rooms, sessions)
+	}
+}
+
 func TestResumeRejectsForgedAndRoleTickets(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig()

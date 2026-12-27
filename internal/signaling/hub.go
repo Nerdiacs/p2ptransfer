@@ -351,6 +351,7 @@ var typeFields = map[string]map[string]bool{
 	"resume":   {"type": true, "ticket": true},
 	"decision": {"type": true, "client": true, "accept": true},
 	"remove":   {"type": true, "client": true},
+	"expire":   {"type": true, "client": true},
 	"close":    {"type": true},
 	"complete": {"type": true, "client": true},
 	"signal":   {"type": true, "client": true, "data": true},
@@ -610,6 +611,17 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 				return h.hostError(c, "stale_client", m.Client)
 			}
 			h.removeClientLocked(rc, "removed")
+			return true
+
+		case "expire":
+			if !validID(m.Client) {
+				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
+			}
+			rc := r.clients[m.Client]
+			if rc == nil || !rc.accepted || rc.sess == nil {
+				return h.hostError(c, "stale_client", m.Client)
+			}
+			h.removeClientLocked(rc, "connection_lost")
 			return true
 
 		case "close":

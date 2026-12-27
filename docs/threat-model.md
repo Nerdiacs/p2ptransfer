@@ -47,7 +47,7 @@ E2EE runs in code delivered by the web origin. An attacker who persistently modi
 
 ### T4. Unauthorized client / link leakage
 
-- 128-bit room ids and uniform `unavailable` limit enumeration; <=20 pending+accepted slots with individual removal; tickets invalidate on removal. Pending deny/timeout/disconnect frees only that request.
+- 128-bit room ids and uniform `unavailable` limit enumeration; <=20 pending+accepted slots with individual removal; tickets invalidate on removal. Pending deny/timeout/disconnect frees only that request. Accepted-session recovery has one shared 60 s window (no reset by signaling resume); host expiry removes the slot/ticket and closes the guest, while the guest enforces the same local deadline. A healthy direct session is not torn down by signaling loss.
 - Each client gets an independent ephemeral key/transcript/SAS/keys. Bearer links work for holders; host compares each client SAS and MUST deny mismatch. Sessions start only after local Accept; forged relay `accepted` for pending slots is ignored. Replacing the link with an attacker-controlled host-equivalent peer can only be detected by out-of-band SAS comparison. Controls: SEC-04, SEC-05, SEC-11.
 
 ### T5. Malicious or buggy peer sends arbitrary data
