@@ -227,6 +227,9 @@ test('manifest updates are immutable, append-only, monotonic and never reuse ids
   // highestSeen also blocks reuse after earlier removals.
   const emptied = { t: 'manifest', rev: 3, files: [] };
   assert.deepEqual(validateManifestTransition(prev, { t: 'manifest', rev: 2, files: [] }, 5).removed, 2);
+  assert.deepEqual(validateManifestTransition(emptied, { t: 'manifest', rev: 4, files: [
+    { id: 6, name: 'first.txt', size: 0, root },
+  ] }, 5), { added: 1, removed: 0 });
   assert.throws(() => validateManifestUpdate({ t: 'manifest_update', rev: 4, files: [
     { id: 5, name: 'reused.txt', size: 0, root },
   ] }, emptied, 5));

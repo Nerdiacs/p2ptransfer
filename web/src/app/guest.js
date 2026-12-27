@@ -736,8 +736,14 @@ export class GuestController {
       case 'joining': mode = 'joining'; clients = 1; break;
       case 'waiting': mode = 'waiting'; clients = 1; break;
       case 'connecting': mode = 'connecting'; clients = 1; break;
-      case 'manifest': mode = 'verifying'; clients = 1; break;
-      case 'transfer': mode = 'transferring'; clients = 1; progress = this.progressRatio(); break;
+      case 'manifest':
+        mode = 'verifying'; clients = 1; break;
+      case 'transfer':
+        if (!files.length) mode = 'waiting';
+        else mode = 'transferring';
+        clients = 1;
+        progress = this.progressRatio();
+        break;
       case 'paused': mode = 'paused'; clients = 1; progress = this.progressRatio(); break;
       case 'complete': mode = 'complete'; clients = 1; progress = 1; break;
       case 'storage': mode = 'error'; clients = 0; break;
@@ -800,6 +806,7 @@ export class GuestController {
   windowTitleKey() {
     if (this.phase === 'ended') return this.terminal?.titleKey || 'app.endedTitle';
     if (this.phase === 'complete') return 'app.completeGuestTitle';
+    if (this.phase === 'transfer' && (this.manifest?.files || []).length === 0) return 'app.waitingFilesTitle';
     if (this.phase === 'connecting' || this.phase === 'transfer' || this.phase === 'paused' || this.phase === 'storage') return 'app.transferTitle';
     return 'app.titleGuest';
   }
@@ -1023,20 +1030,24 @@ export class GuestController {
 
   renderManifest() {
     const files = this.manifest?.files || [];
+    const empty = files.length === 0;
     const overlays = [];
     if (!this.transportOnline) overlays.push(this.calloutBox(t('app.connectionInterrupted'), 'warn'));
     const panel = el('section', { class: 'xp-panel guest-session-panel' },
       el('div', { class: 'panel-head guest-session-head' },
         el('div', { class: 'files-head-copy' },
-          el('h2', { text: t('app.transferTitle') }),
-          el('p', { class: 'panel-sub guest-wrap', text: t('app.manifestBody') }),
+          el('h2', { text: t(empty ? 'app.manifestEmptyTitle' : 'app.transferTitle') }),
+          el('p', { class: 'panel-sub guest-wrap', text: t(empty ? 'app.manifestEmptyBody' : 'app.manifestBody') }),
         ),
         el('div', { class: 'guest-session-meta' }, this.guestNameBadge(), this.guestPathBadge()),
       ),
       el('div', { class: 'guest-session-row' },
         this.sas ? this.sasCompact(this.sas) : null,
         el('div', { class: 'guest-session-actions' },
-          el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.manifestAccept'), onclick: () => this.acceptManifest() }),
+          el('button', {
+            type: 'button', class: 'btn btn-primary btn-small',
+            text: t(empty ? 'app.manifestAcceptEmpty' : 'app.manifestAccept'), onclick: () => this.acceptManifest(),
+          }),
           el('button', { type: 'button', class: 'btn btn-deny btn-small', text: t('app.manifestDecline'), onclick: () => { void this.declineFiles(); } }),
         ),
       ),
@@ -1050,6 +1061,7 @@ export class GuestController {
     const complete = this.phase === 'complete';
     const storageBlocked = this.phase === 'storage';
     const files = this.visibleFiles();
+    const waitingFiles = !complete && !storageBlocked && files.length === 0;
     const overlays = [];
     if (storageBlocked) {
       overlays.push(el('div', { class: 'callout callout-danger', role: 'alert' },
@@ -1082,8 +1094,8 @@ export class GuestController {
         el('p', { class: 'panel-sub guest-wrap', text: t('app.completeGuestBody') }),
       )
       : el('div', { class: 'files-head-copy' },
-        el('h2', { text: t('app.transferTitle') }),
-        el('p', { class: 'panel-sub guest-wrap', text: t('app.transferGuestSubtitle') }),
+        el('h2', { text: t(waitingFiles ? 'app.waitingFilesTitle' : 'app.transferTitle') }),
+        el('p', { class: 'panel-sub guest-wrap', text: t(waitingFiles ? 'app.waitingFilesBody' : 'app.transferGuestSubtitle') }),
       );
     const actions = complete
       ? [

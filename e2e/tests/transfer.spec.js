@@ -532,6 +532,85 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   await guest.context.close();
 });
 
+test('host accepts a client before any files exist and files added later reach waiting and reviewing guests', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const pngPath = writeFixture(dir, 'late.png', buildPng());
+  const host = await openHost(browser, relay.baseURL);
+  const guest = await openGuest(browser, relay.baseURL);
+  const reviewingGuest = await openGuest(browser, relay.baseURL);
+  const link = await waitForLink(host.page);
+  const beforeStats = await host.page.evaluate(() => fetch('/api/stats', { cache: 'no-store' }).then((res) => res.json()));
+  expect(beforeStats.enabled).toBe(true);
+
+  const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
+  expect(hostSas).toEqual(guestSas);
+
+  const pending = host.page.locator('.client-row.is-pending').last();
+  const accept = pending.getByRole('button', { name: 'Accept', exact: true });
+  await expect(accept).toBeEnabled();
+  await accept.click();
+
+  await guest.page.getByRole('button', { name: 'Accept & wait' }).waitFor({ state: 'visible', timeout: 25000 });
+  await expect(guest.page.getByRole('heading', { name: 'No files yet' })).toBeVisible();
+  await expect(guest.page.locator('.guest-session-panel')).toContainText('files the host adds later in this session will be received automatically');
+  await expect(guest.page.locator('.files-panel')).toContainText('No files yet. Files added by the host will appear here automatically.');
+  await expect(guest.page.getByRole('button', { name: 'Accept & receive' })).toHaveCount(0);
+  await expect(host.page.locator('.client-row.is-accepted .client-status')).toHaveText('Connected', { timeout: 25000 });
+
+  await guest.page.getByRole('button', { name: 'Accept & wait' }).click();
+  await expect(guest.page.getByRole('heading', { name: 'Waiting for files', level: 2 })).toBeVisible();
+  await expect(guest.page.locator('#window-title')).toHaveText('Waiting for files');
+  await expect(host.page.locator('#window-title')).toHaveText('Direct transfer');
+  await expect(host.page.locator('.client-row.is-accepted .client-status')).toHaveText('Connected');
+  await expect(host.page.locator('.client-row.is-accepted')).toContainText('Waiting for files');
+  await expect(host.page.locator('.client-row.is-complete')).toHaveCount(0);
+  await host.page.waitForTimeout(750);
+  await expect(host.page.locator('#window-title')).toHaveText('Direct transfer');
+  await expect(host.page.locator('.client-row.is-complete')).toHaveCount(0);
+  const unchangedStats = await host.page.evaluate(() => fetch('/api/stats', { cache: 'no-store' }).then((res) => res.json()));
+  expect(unchangedStats.completedTransfers).toBe(beforeStats.completedTransfers);
+
+  // Approve a second client that stays on the empty review screen while the host adds a file.
+  const reviewingSas = await joinAsGuest(host.page, reviewingGuest.page, link);
+  expect(reviewingSas.hostSas).toEqual(reviewingSas.guestSas);
+  await host.page.locator('.client-row.is-pending').last().getByRole('button', { name: 'Accept', exact: true }).click();
+  await reviewingGuest.page.getByRole('button', { name: 'Accept & wait' }).waitFor({ state: 'visible', timeout: 25000 });
+  const acceptedRows = host.page.locator('.client-row.is-accepted');
+  await expect(acceptedRows).toHaveCount(2);
+  await expect(acceptedRows.nth(1).locator('.client-status')).toHaveText('Connected', { timeout: 25000 });
+
+  await host.page.locator('input[type=file]').setInputFiles(pngPath);
+  await acceptAddedFiles(host.page);
+  await expect(guest.page.locator('li.file-row.transfer-row')).toContainText('late.png', { timeout: 30000 });
+  await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  await expect(guest.page.getByRole('button', { name: 'Accept & wait' })).toHaveCount(0);
+  await expect(reviewingGuest.page.getByRole('button', { name: 'Accept & receive' })).toBeVisible({ timeout: 30000 });
+  await expect(reviewingGuest.page.getByRole('heading', { name: 'No files yet' })).toHaveCount(0);
+  await expect(reviewingGuest.page.locator('li.file-row.transfer-row')).toContainText('late.png');
+  await expect(acceptedRows.nth(1).locator('.client-status')).toHaveText('Connected');
+  await expect(host.page.locator('#window-title')).toHaveText('Direct transfer');
+  await expect(acceptedRows.nth(0)).toHaveClass(/is-complete/);
+  await expect(acceptedRows.nth(1)).not.toHaveClass(/is-complete/);
+
+  const oneCompleted = (BigInt(beforeStats.completedTransfers) + 1n).toString();
+  await expect.poll(() => host.page.evaluate(() => fetch('/api/stats', { cache: 'no-store' }).then((res) => res.json()).then((s) => s.completedTransfers))).toBe(oneCompleted);
+
+  await reviewingGuest.page.getByRole('button', { name: 'Accept & receive' }).click();
+  await expect(reviewingGuest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 30000 });
+  await expect(host.page.locator('.client-row.is-complete')).toHaveCount(2);
+  const expectedCompleted = (BigInt(beforeStats.completedTransfers) + 2n).toString();
+  await expect.poll(() => host.page.evaluate(() => fetch('/api/stats', { cache: 'no-store' }).then((res) => res.json()).then((s) => s.completedTransfers))).toBe(expectedCompleted);
+  const downloaded = await saveGuestFile(guest.page, 'late.png');
+  expect(downloaded.name).toBe('late.png');
+  expect(downloaded.data.length).toBeGreaterThan(0);
+
+  await expectNoConsoleErrors([...host.errors, ...guest.errors, ...reviewingGuest.errors]);
+  await host.context.close();
+  await guest.context.close();
+  await reviewingGuest.context.close();
+});
+
 test('per-file strip is locked on accept and the global toggle replicates state', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const originalJpeg = Buffer.from(buildJpeg({ tiff: sampleExif(true), extra: true }));

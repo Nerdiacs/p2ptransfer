@@ -37,6 +37,92 @@ async function hostSession() {
   });
 }
 
+test('host awaits a verified file before completion and keeps completion idempotent', async () => {
+  const events = [];
+  const { hostConn } = await pair('h');
+  const s = new SecureSession({
+    role: 'h', connection: hostConn, iceServers: [], sendSignal: () => true,
+    onEvent: (type) => events.push(type), files: [],
+  });
+  s.t = fakeTransport('h');
+  s.manifestAccepted = true;
+  s.guestRev = s.manifest.rev;
+  s.guestFiles = new Map();
+  assert.equal(s._maybeMarkComplete(), false);
+  assert.equal(s.completed, false);
+  assert.deepEqual(events, []);
+
+  const data = new Uint8Array([1, 2]);
+  const root = rootToB64(await computeMerkleRoot(new Blob([data])));
+  s.manifest = { t: 'manifest', rev: 2, files: [{ id: 1, name: 'a.bin', size: data.length, root }] };
+  s.guestRev = 2;
+  s.guestFiles = new Map([[1, { bytes: 0, epoch: 0, verified: false }]]);
+  assert.equal(s._completeSyncedIfDone(), false);
+  assert.equal(s.completed, false);
+  assert.equal(events.includes('complete'), false);
+
+  // A claimed verified state alone cannot complete a session that never delivered a file.
+  s.guestFiles.set(1, { bytes: data.length, epoch: 0, verified: true });
+  assert.equal(s._maybeMarkComplete(), false);
+  s.everVerifiedFile = true;
+  assert.equal(s._maybeMarkComplete(), true);
+  assert.equal(s.completed, true);
+  assert.deepEqual(events.filter((type) => type === 'complete'), ['complete']);
+  assert.equal(s._maybeMarkComplete(), true);
+  assert.equal(events.filter((type) => type === 'complete').length, 1);
+
+  // Removing already delivered files does not undo a completed session.
+  s.manifest = { t: 'manifest', rev: 3, files: [] };
+  s.guestRev = 3;
+  s.guestFiles = new Map();
+  assert.equal(s._completeSyncedIfDone(), true);
+  assert.equal(s.completed, true);
+  assert.equal(events.filter((type) => type === 'complete').length, 1);
+});
+
+test('guest completes only after a file verifies and reopens on additions', async () => {
+  const events = [];
+  const { guestConn } = await pair('g');
+  const s = new SecureSession({
+    role: 'g', connection: guestConn, iceServers: [], sendSignal: () => true,
+    onEvent: (type) => events.push(type),
+  });
+  const t = fakeTransport('g');
+  s.t = t;
+  s._queueControl = async () => true;
+  const data = new Uint8Array([1, 2]);
+  const root = rootToB64(await computeMerkleRoot(new Blob([data])));
+  const file = (id, name) => ({ id, name, size: data.length, root });
+  const completeCount = () => events.filter((type) => type === 'complete').length;
+
+  await s._handleManifest(t, { t: 'manifest', rev: 1, files: [] });
+  assert.equal(s.acceptManifest(), true);
+  assert.equal(s.completed, false);
+
+  // Adding and then removing an unverified file never completes an empty session.
+  await s._handleManifestUpdate(t, { t: 'manifest_update', rev: 2, files: [file(1, 'a.bin')] });
+  assert.equal(s.completed, false);
+  await s._handleManifestUpdate(t, { t: 'manifest_update', rev: 3, files: [] });
+  assert.equal(s.completed, false);
+  assert.equal(completeCount(), 0);
+
+  // A real verified file completes; removing a later unverified addition re-completes.
+  await s._handleManifestUpdate(t, { t: 'manifest_update', rev: 4, files: [file(2, 'b.bin')] });
+  const state = s.guestFiles.get(2);
+  state.verified = true;
+  state.bytes = data.length;
+  state.blob = new Blob([data]);
+  s._announceGuestFile(s.manifest.files[0], state);
+  assert.equal(s.completed, true);
+  assert.equal(completeCount(), 1);
+
+  await s._handleManifestUpdate(t, { t: 'manifest_update', rev: 5, files: [file(2, 'b.bin'), file(3, 'c.bin')] });
+  assert.equal(s.completed, false);
+  await s._handleManifestUpdate(t, { t: 'manifest_update', rev: 6, files: [file(2, 'b.bin')] });
+  assert.equal(s.completed, true);
+  assert.equal(completeCount(), 2);
+});
+
 test('host rejects resume reset after acceptance and epoch reuse', async () => {
   const s = await hostSession();
   const t = fakeTransport();

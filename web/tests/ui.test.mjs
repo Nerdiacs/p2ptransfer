@@ -131,6 +131,8 @@ test('host client status, offline state and pause controls follow the direct tra
   host.clients = new Map([[client.key, client]]);
   assert.equal(host.clientOffline(client), false, 'active direct transport is not offline without relay presence');
   assert.equal(host.clientStatus(client), 'Connected');
+  host.sharedFiles = [];
+  assert.equal(host.clientProgressText(client), 'Waiting for files');
   assert.equal(host.canPauseClient(client), false);
   assert.equal(host.globalPauseState().disabled, true);
 

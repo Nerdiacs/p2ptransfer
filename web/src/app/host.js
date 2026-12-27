@@ -144,10 +144,6 @@ export class HostController {
 
   // ------------------------------------------------------------------ helpers
 
-  allReady() {
-    return this.files.length > 0 && this.files.every((f) => f.status === 'ready' && f.shareAccepted);
-  }
-
   pendingFiles() {
     return this.files.filter((f) => f.status !== 'ready' || !f.shareAccepted);
   }
@@ -450,7 +446,13 @@ export class HostController {
         ...c.progress, fileId: 0, size: 0, bytes: 0, totalBytes: counts.sent, totalSize: counts.total,
       };
       const hasIncomplete = items.some((item) => next.get(item.id)?.status !== 'complete');
-      if (c.status === 'complete' && hasIncomplete) c.status = c.transportOnline ? 'transfer' : 'connecting';
+      if (c.status === 'complete' && hasIncomplete) {
+        c.status = c.transportOnline ? 'transfer' : 'connecting';
+      } else if (c.status === 'connecting' && items.length > 0 && c.session?.manifestAccepted) {
+        c.status = 'transfer';
+      } else if (items.length === 0 && c.session && !c.session.completed && (c.status === 'transfer' || c.status === 'connecting')) {
+        c.status = 'connecting';
+      }
       if (c.session) {
         try {
           c.session.updateFiles(manifest, items);
@@ -941,7 +943,7 @@ export class HostController {
   acceptClient(key) {
     const c = this.clients.get(key);
     if (!c || !c.pending || c.status === 'accepting' || !this.clientOnCurrentRoom(c)) return;
-    if (!this.allReady() || this.clients.size > this.maxClients) return;
+    if (this.clients.size > this.maxClients) return;
     c.status = 'accepting';
     this.sendClientDecision(c.relayKey, c.id, true);
     this.render();
@@ -981,10 +983,10 @@ export class HostController {
   }
 
   startClientSession(c) {
-    if (!c || c.session || !this.allReady()) return;
+    if (!c || c.session) return;
     this.syncSharedManifest();
     const items = this.sharedFiles;
-    if (!this.sharedManifest || !items.length) {
+    if (!this.sharedManifest) {
       c.status = 'error';
       c.error = 'session_failed';
       this.render();
@@ -1035,7 +1037,7 @@ export class HostController {
         if (this.phase !== 'ended') this.updateClientProgressUI();
         return;
       case 'manifest-accepted':
-        c.status = 'transfer';
+        c.status = this.sharedFiles.length > 0 ? 'transfer' : 'connecting';
         for (const [id, st] of c.fileStates) {
           if (st.status !== 'complete') c.fileStates.set(id, { status: 'queued', bytes: 0 });
         }
@@ -1206,6 +1208,13 @@ export class HostController {
     return { done: counts.done, total: counts.totalFiles };
   }
 
+  clientProgressText(c) {
+    if (this.sharedFiles.length === 0 && ['connecting', 'transfer', 'paused'].includes(c.status)) {
+      return t('app.clientWaitingFiles');
+    }
+    return t('app.clientSynced', this.clientSynced(c));
+  }
+
   acceptedSummary() {
     const summary = summarizeFiles(this.files.map((f) => ({ name: f.result?.name || f.file.name, size: f.result?.size ?? f.file.size })));
     return summary;
@@ -1246,11 +1255,9 @@ export class HostController {
     if (this.destroyed) return;
     const accepted = this.acceptedClients();
     for (const c of accepted) {
-      const counts = this.clientSynced(c);
-      const { done, total } = counts;
       const text = this.root.querySelector(`[data-client-progress="${c.key}"]`);
       if (text) {
-        const synced = t('app.clientSynced', { done, total });
+        const synced = this.clientProgressText(c);
         text.textContent = synced;
         text.title = synced;
       }
@@ -1917,7 +1924,7 @@ export class HostController {
             c.accepted
               ? el('span', {
                 class: 'client-progress-text', 'data-client-progress': c.key,
-                title: t('app.clientSynced', this.clientSynced(c)), text: t('app.clientSynced', this.clientSynced(c)),
+                title: this.clientProgressText(c), text: this.clientProgressText(c),
               })
               : null,
           ),
@@ -1929,7 +1936,7 @@ export class HostController {
             ? [
               el('button', {
                 type: 'button', class: 'btn btn-accept btn-small', text: t('app.acceptGuest'),
-                disabled: c.status === 'accepting' || !this.clientOnCurrentRoom(c) || !this.allReady(),
+                disabled: c.status === 'accepting' || !this.clientOnCurrentRoom(c),
                 onclick: () => this.acceptClient(c.key),
               }),
               el('button', {
