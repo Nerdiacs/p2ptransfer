@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/coder/websocket"
 
@@ -23,11 +24,13 @@ import (
 )
 
 const (
-	maxInboundBytes = 70 * 1024
-	maxSignalBytes  = 64 * 1024
-	unboundLifetime = 20 * time.Second
-	cleanupInterval = 200 * time.Millisecond
-	protocolVersion = 3
+	maxConnectionsPerIP = 64
+	maxRoomsPerIP       = 32
+	maxInboundBytes     = 70 * 1024
+	maxSignalBytes      = 64 * 1024
+	unboundLifetime     = 20 * time.Second
+	cleanupInterval     = 200 * time.Millisecond
+	protocolVersion     = 3
 )
 
 type room struct {
@@ -194,10 +197,28 @@ func (h *Hub) clientIP(r *http.Request) string {
 	return host
 }
 
+func (h *Hub) clientsForIPLocked(ip string) int {
+	n := 0
+	for c := range h.clients {
+		if c.ip == ip {
+			n++
+		}
+	}
+	return n
+}
+
 // HandleWS upgrades and serves one WebSocket signaling connection.
 func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet || !h.originAllowed(r) {
 		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	ip := h.clientIP(r)
+	h.mu.Lock()
+	busy := len(h.clients) >= h.cfg.MaxConnections || h.clientsForIPLocked(ip) >= maxConnectionsPerIP
+	h.mu.Unlock()
+	if busy {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
 		return
 	}
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
@@ -210,9 +231,9 @@ func (h *Hub) HandleWS(w http.ResponseWriter, r *http.Request) {
 	ws.SetReadLimit(maxInboundBytes)
 
 	now := h.now()
-	c := newClient(h, ws, h.clientIP(r), now)
+	c := newClient(h, ws, ip, now)
 	h.mu.Lock()
-	if len(h.clients) >= h.cfg.MaxConnections {
+	if len(h.clients) >= h.cfg.MaxConnections || h.clientsForIPLocked(ip) >= maxConnectionsPerIP {
 		h.mu.Unlock()
 		_ = ws.Close(websocket.StatusTryAgainLater, "busy")
 		return
@@ -281,15 +302,142 @@ type serverMsg struct {
 	PeerOnline bool   `json:"peerOnline,omitempty"`
 }
 
+var inboundFields = map[string]bool{
+	"type": true, "v": true, "room": true, "client": true, "pub": true,
+	"data": true, "ticket": true, "accept": true,
+}
+
+var typeFields = map[string]map[string]bool{
+	"create":   {"type": true, "v": true},
+	"join":     {"type": true, "v": true, "room": true, "pub": true},
+	"resume":   {"type": true, "ticket": true},
+	"decision": {"type": true, "client": true, "accept": true},
+	"remove":   {"type": true, "client": true},
+	"close":    {"type": true},
+	"complete": {"type": true, "client": true},
+	"signal":   {"type": true, "client": true, "data": true},
+}
+
+// parseInbound accepts exactly one JSON object with lowercase, unique, known
+// fields and valid UTF-8. encoding/json alone accepts duplicate keys,
+// case-variant names and invalid UTF-8 replacement, all of which create
+// ambiguity between validation and use.
 func parseInbound(data []byte) (inboundMsg, error) {
 	var m inboundMsg
+	if len(data) == 0 || !utf8.Valid(data) {
+		return m, errors.New("invalid utf8")
+	}
 	dec := json.NewDecoder(strings.NewReader(string(data)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&m); err != nil {
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
 		return m, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return m, errors.New("not an object")
+	}
+	raw := make(map[string]json.RawMessage)
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return m, err
+		}
+		key, ok := keyTok.(string)
+		if !ok || !inboundFields[key] {
+			return m, errors.New("unknown field")
+		}
+		if _, exists := raw[key]; exists {
+			return m, errors.New("duplicate field")
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return m, err
+		}
+		raw[key] = value
+	}
+	tok, err = dec.Token()
+	if err != nil {
+		return m, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '}' {
+		return m, errors.New("malformed object")
 	}
 	if err := dec.Decode(&struct{}{}); err != io.EOF {
 		return m, errors.New("trailing data")
+	}
+	decodeString := func(key string) (string, error) {
+		var v string
+		if err := json.Unmarshal(raw[key], &v); err != nil || v == "" {
+			return "", errors.New("invalid string field")
+		}
+		return v, nil
+	}
+	typeVal, ok := raw["type"]
+	if !ok {
+		return m, errors.New("missing type")
+	}
+	if err := json.Unmarshal(typeVal, &m.Type); err != nil {
+		return m, err
+	}
+	allowed, ok := typeFields[m.Type]
+	if !ok {
+		return m, errors.New("unknown type")
+	}
+	for key := range raw {
+		if !allowed[key] {
+			return m, errors.New("field not allowed for type")
+		}
+	}
+	for key := range raw {
+		switch key {
+		case "type":
+		case "v":
+			var n json.Number
+			if err := json.Unmarshal(raw[key], &n); err != nil {
+				return m, err
+			}
+			v, err := n.Int64()
+			if err != nil || v < 0 || v > 1<<30 {
+				return m, errors.New("invalid version")
+			}
+			m.V = int(v)
+		case "room":
+			v, err := decodeString(key)
+			if err != nil {
+				return m, err
+			}
+			m.Room = v
+		case "client":
+			v, err := decodeString(key)
+			if err != nil {
+				return m, err
+			}
+			m.Client = v
+		case "pub":
+			v, err := decodeString(key)
+			if err != nil {
+				return m, err
+			}
+			m.Pub = v
+		case "data":
+			v, err := decodeString(key)
+			if err != nil {
+				return m, err
+			}
+			m.Data = v
+		case "ticket":
+			v, err := decodeString(key)
+			if err != nil {
+				return m, err
+			}
+			m.Ticket = v
+		case "accept":
+			var b bool
+			if err := json.Unmarshal(raw[key], &b); err != nil {
+				return m, err
+			}
+			m.Accept = &b
+		}
 	}
 	return m, nil
 }
@@ -328,6 +476,15 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 				return h.reject(c, "rate_limited", websocket.StatusPolicyViolation)
 			}
 			if len(h.rooms) >= h.cfg.MaxRooms {
+				return h.reject(c, "busy", websocket.StatusTryAgainLater)
+			}
+			roomsForIP := 0
+			for _, existing := range h.rooms {
+				if existing.host != nil && existing.host.ip == c.ip {
+					roomsForIP++
+				}
+			}
+			if roomsForIP >= maxRoomsPerIP {
 				return h.reject(c, "busy", websocket.StatusTryAgainLater)
 			}
 			id, err := randomID()
@@ -423,15 +580,12 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 			return true
 
 		case "close":
-			if m.Client != "" || m.Data != "" || m.Ticket != "" || m.Pub != "" {
-				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
-			}
 			h.closeRoomLocked(r, "host_left")
 			h.finishLocked(c, "closed", "closed")
 			return false
 
 		case "complete":
-			if !validID(m.Client) || m.V != 0 || m.Room != "" || m.Pub != "" || m.Data != "" || m.Ticket != "" || m.Accept != nil {
+			if !validID(m.Client) {
 				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
 			}
 			rc := r.clients[m.Client]
@@ -470,7 +624,7 @@ func (h *Hub) handleInbound(c *client, data []byte) bool {
 		}
 		switch m.Type {
 		case "signal":
-			if m.Data == "" || len(m.Data) > maxSignalBytes {
+			if m.Client != "" || m.Data == "" || len(m.Data) > maxSignalBytes {
 				return h.reject(c, "bad_message", websocket.StatusPolicyViolation)
 			}
 			host := rc.room.host
@@ -689,9 +843,18 @@ func newRateLimiter(perSecond, burst float64) *rateLimiter {
 	return &rateLimiter{entries: make(map[string]*bucket), rate: perSecond, burst: burst}
 }
 
+const maxRateLimiterEntries = 100000
+
 func (l *rateLimiter) allow(key string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if _, exists := l.entries[key]; !exists && len(l.entries) >= maxRateLimiterEntries {
+		// Bound memory under a large source-IP set; reclaim stale entries first.
+		l.cleanupLocked(now)
+		if len(l.entries) >= maxRateLimiterEntries {
+			return false
+		}
+	}
 	b := l.entries[key]
 	if b == nil {
 		b = &bucket{tokens: l.burst, last: now}
@@ -707,12 +870,16 @@ func (l *rateLimiter) allow(key string, now time.Time) bool {
 	return true
 }
 
-func (l *rateLimiter) cleanup(now time.Time) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
+func (l *rateLimiter) cleanupLocked(now time.Time) {
 	for key, b := range l.entries {
 		if now.Sub(b.last) > 10*time.Minute {
 			delete(l.entries, key)
 		}
 	}
+}
+
+func (l *rateLimiter) cleanup(now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cleanupLocked(now)
 }

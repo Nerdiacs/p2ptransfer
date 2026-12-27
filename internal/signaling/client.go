@@ -3,6 +3,7 @@ package signaling
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"sync"
 	"time"
 
@@ -10,9 +11,12 @@ import (
 )
 
 const (
-	writeTimeout  = 10 * time.Second
-	pingInterval  = 25 * time.Second
-	sendQueueSize = 64
+	writeTimeout   = 10 * time.Second
+	pingInterval   = 25 * time.Second
+	sendQueueSize  = 64
+	maxQueuedBytes = 512 * 1024
+	messageRate    = 100.0
+	messageBurst   = 200.0
 )
 
 type outbound struct {
@@ -27,6 +31,8 @@ type client struct {
 	ws        *websocket.Conn
 	ip        string
 	createdAt time.Time
+	msgTokens float64
+	msgLast   time.Time
 
 	// The following fields are guarded by hub.mu.
 	role string // "", "h", "g"
@@ -35,6 +41,7 @@ type client struct {
 
 	outMu     sync.Mutex
 	closing   bool
+	outBytes  int
 	out       chan outbound
 	done      chan struct{}
 	closeOnce sync.Once
@@ -54,6 +61,21 @@ func newClient(h *Hub, ws *websocket.Conn, ip string, now time.Time) *client {
 	}
 }
 
+func (c *client) allowMessage(now time.Time) bool {
+	if c.msgLast.IsZero() {
+		c.msgTokens = messageBurst
+		c.msgLast = now
+	} else if now.After(c.msgLast) {
+		c.msgTokens = math.Min(messageBurst, c.msgTokens+now.Sub(c.msgLast).Seconds()*messageRate)
+		c.msgLast = now
+	}
+	if c.msgTokens < 1 {
+		return false
+	}
+	c.msgTokens--
+	return true
+}
+
 func marshal(v any) []byte {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -69,13 +91,24 @@ func (c *client) send(v any) {
 	if data == nil {
 		return
 	}
+	if len(data) > maxInboundBytes {
+		c.shutdown(websocket.StatusPolicyViolation, "oversize")
+		return
+	}
 	c.outMu.Lock()
 	if c.closing {
 		c.outMu.Unlock()
 		return
 	}
+	if c.outBytes+len(data) > maxQueuedBytes {
+		c.closing = true
+		c.outMu.Unlock()
+		c.shutdown(websocket.StatusPolicyViolation, "slow")
+		return
+	}
 	select {
 	case c.out <- outbound{data: data}:
+		c.outBytes += len(data)
 		c.outMu.Unlock()
 	default:
 		c.closing = true
@@ -87,7 +120,7 @@ func (c *client) send(v any) {
 // sendAndClose enqueues one final JSON message before closing the socket.
 func (c *client) sendAndClose(v any, code websocket.StatusCode, reason string) {
 	data := marshal(v)
-	if data == nil {
+	if data == nil || len(data) > maxInboundBytes {
 		c.closeImmediate(code, reason)
 		return
 	}
@@ -97,8 +130,14 @@ func (c *client) sendAndClose(v any, code websocket.StatusCode, reason string) {
 		return
 	}
 	c.closing = true
+	if c.outBytes+len(data) > maxQueuedBytes {
+		c.outMu.Unlock()
+		c.shutdown(code, reason)
+		return
+	}
 	select {
 	case c.out <- outbound{data: data, final: true, closeCode: code, reason: reason}:
+		c.outBytes += len(data)
 		c.outMu.Unlock()
 	default:
 		c.outMu.Unlock()
@@ -147,6 +186,12 @@ func (c *client) writeLoop() {
 			_ = c.ws.Close(code, reason)
 			return
 		case m := <-c.out:
+			c.outMu.Lock()
+			c.outBytes -= len(m.data)
+			if c.outBytes < 0 {
+				c.outBytes = 0
+			}
+			c.outMu.Unlock()
 			ctx, cancel := context.WithTimeout(context.Background(), writeTimeout)
 			err := c.ws.Write(ctx, websocket.MessageText, m.data)
 			cancel()
@@ -183,6 +228,10 @@ func (c *client) readLoop() {
 		}
 		if typ != websocket.MessageText || len(data) == 0 || len(data) > maxInboundBytes {
 			c.sendAndClose(serverMsg{Type: "closed", Reason: "bad_message"}, websocket.StatusPolicyViolation, "bad_message")
+			return
+		}
+		if !c.allowMessage(time.Now()) {
+			c.sendAndClose(serverMsg{Type: "closed", Reason: "rate_limited"}, websocket.StatusPolicyViolation, "rate_limited")
 			return
 		}
 		if !c.hub.handleInbound(c, data) {

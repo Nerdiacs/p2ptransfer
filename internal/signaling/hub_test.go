@@ -710,3 +710,40 @@ func TestDefaultOriginIsSameHost(t *testing.T) {
 		t.Fatal("cross-host origin accepted")
 	}
 }
+
+func TestParseInboundRejectsAmbiguousJSON(t *testing.T) {
+	cases := [][]byte{
+		[]byte(`{"type":"create","v":2,"type":"create"}`),
+		[]byte(`{"Type":"create","v":2}`),
+		[]byte("{\"type\":\"join\",\"v\":2,\"room\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"pub\":\"x\",\"ticket\":\"y\"}"),
+		[]byte(`{"type":"decision","client":"AAAAAAAAAAAAAAAAAAAAAA","accept":true,"v":2}`),
+		[]byte("{\"type\":\"create\",\"v\":2,\"x\":\"\xff\"}"),
+		[]byte(`{"type":"create","v":2.0}`),
+		[]byte(`{"type":"create","v":2} {}`),
+	}
+	for _, raw := range cases {
+		if _, err := parseInbound(raw); err == nil {
+			t.Fatalf("accepted ambiguous message %q", raw)
+		}
+	}
+	m, err := parseInbound([]byte(`{"type":"join","v":2,"room":"AAAAAAAAAAAAAAAAAAAAAA","pub":"abc"}`))
+	if err != nil || m.Type != "join" || m.V != 2 || m.Room != "AAAAAAAAAAAAAAAAAAAAAA" || m.Pub != "abc" {
+		t.Fatalf("valid join rejected: %+v %v", m, err)
+	}
+}
+
+func TestClientMessageRateLimit(t *testing.T) {
+	c := &client{}
+	now := time.Unix(1000, 0)
+	for i := 0; i < int(messageBurst); i++ {
+		if !c.allowMessage(now) {
+			t.Fatalf("burst message %d rejected", i)
+		}
+	}
+	if c.allowMessage(now) {
+		t.Fatal("message over burst accepted")
+	}
+	if !c.allowMessage(now.Add(time.Second)) {
+		t.Fatal("refilled token rejected")
+	}
+}
