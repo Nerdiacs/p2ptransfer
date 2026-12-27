@@ -9,18 +9,19 @@
 
 A push to `main` that changes `VERSION` starts `.github/workflows/release.yml`. Other pushes do not run the release path. The workflow is serialized per repository, so overlapping version changes cannot publish or prune against each other. If several changes queue before the workflow starts, the newest queued run supersedes older pending runs.
 
+Run the full local test suite before bumping `VERSION`. The release workflow intentionally does not run unit, integration or browser tests, which keeps GitHub Actions usage small.
+
 The release path:
 
 1. Validates the version and compares it with published GitHub Releases and GHCR package tags.
-2. Runs the complete `make check` suite at the commit that changed `VERSION`.
-3. Builds the candidate image and checks that a read-only, capability-dropped container answers `/healthz`.
-4. Creates a draft GitHub Release anchored to that commit.
-5. Pushes the immutable image version, verifies its version and revision labels plus its digest, and checks the pushed image again.
-6. Updates the draft with the image digest and publishes the stable GitHub Release.
-7. Moves `latest` to the verified digest.
-8. Verifies `latest`, then removes artifacts beyond the newest four released versions.
+2. Builds the candidate image and checks that a read-only, capability-dropped container answers `/healthz`.
+3. Creates a draft GitHub Release anchored to that commit.
+4. Pushes the immutable image version, verifies its version and revision labels plus its digest, and checks the pushed image again.
+5. Updates the draft with the image digest and publishes the stable GitHub Release.
+6. Moves `latest` to the verified digest.
+7. Verifies `latest`, then removes artifacts beyond the newest four released versions.
 
-A failure before step 5 leaves no public release. A failure after a push leaves the draft hidden for a retry. The workflow never overwrites an existing version tag or moves `latest` backwards. Re-running it with the same commit resumes an incomplete version while that version is still the newest; a retry for an older version stops rather than changing the current release line.
+A failure before step 4 leaves no public release. A failure after a push leaves the draft hidden for a retry. The workflow never overwrites an existing version tag or moves `latest` backwards. Re-running it with the same commit resumes an incomplete version while that version is still the newest; a retry for an older version stops rather than changing the current release line.
 
 ## Versions and tags
 
@@ -55,4 +56,4 @@ The example uses `ghcr.io/nerdiacs/p2ptransfer:latest`. Replace the owner for fo
 
 ## Local checks
 
-`make test` runs the release helper's version, state-machine and GitHub API tests alongside the other suites. The helper lives in `tools/release` and uses only the Go standard library. Its tests cover version parsing, stale and duplicate versions, resumable drafts, digest mismatches, paginated listing, retention of the newest four versions, protection of `latest` and shared tags, and idempotent publication requests.
+Testing is a local prerequisite, not part of the release workflow. `make check` covers docs validation, unit suites and browser E2E. `make test` runs the release helper's version, state-machine and GitHub API tests alongside the other unit suites. The helper lives in `tools/release` and uses only the Go standard library. Its tests cover version parsing, stale and duplicate versions, resumable drafts, digest mismatches, paginated listing, retention of the newest four versions, protection of `latest` and shared tags, and idempotent publication requests.
