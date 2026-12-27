@@ -137,7 +137,7 @@ export function validateManifestTransition(previous, next, highestSeen = 0) {
   }
   for (const f of previous.files) if (!nextIds.has(f.id)) removed += 1;
   if (added === 0 && removed === 0) fail('manifest_unchanged');
-  return { added, removed, highestSeen: lastNewId };
+  return { added, removed };
 }
 
 // Validates an untrusted manifest_update and returns a fresh canonical object.

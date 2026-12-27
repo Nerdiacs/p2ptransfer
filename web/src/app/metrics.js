@@ -38,16 +38,15 @@ export function summarizeFiles(files) {
   return { count, totalBytes, typeMix };
 }
 
-// Combine per-client states for one shared file. Queued clients count as 0%,
-// verified clients as 100%, and active receivers use their committed bytes.
+// Combine per-client states for one shared file. Clients that have not started
+// that file are passed with started=false and excluded from the denominator.
 export function aggregateFileProgress(size, states) {
-  const list = Array.isArray(states) ? states : [];
+  const list = (Array.isArray(states) ? states : []).filter((state) => state && state.started);
   if (!list.length) return { ratio: 0, done: 0, total: 0, downloading: false };
   let sum = 0;
   let done = 0;
   let downloading = false;
   for (const state of list) {
-    if (!state) continue;
     if (state.complete) {
       sum += 1;
       done += 1;

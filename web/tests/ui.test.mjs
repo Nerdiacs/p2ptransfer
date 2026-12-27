@@ -32,25 +32,29 @@ test('summarizeFiles produces count, bytes and a complete type mix', () => {
   assert.deepEqual(summarizeFiles(null), { count: 0, totalBytes: 0, typeMix: emptyTypeMix() });
 });
 
-test('aggregate file progress averages clients and marks active downloads', () => {
+test('aggregate file progress averages started clients and ignores not-started ones', () => {
   const mixed = aggregateFileProgress(100, [
-    { complete: false, bytes: 75, downloading: true },
-    { complete: false, bytes: 25, downloading: false },
+    { started: true, complete: false, bytes: 75, downloading: true },
+    { started: true, complete: false, bytes: 25, downloading: false },
+    { started: false, complete: false, bytes: 90, downloading: false },
   ]);
   assert.ok(Math.abs(mixed.ratio - 0.5) < 1e-9);
   assert.equal(mixed.done, 0);
   assert.equal(mixed.total, 2);
   assert.equal(mixed.downloading, true);
   const mixedStates = aggregateFileProgress(100, [
-    { complete: true, bytes: 100, downloading: false },
-    { complete: false, bytes: 25, downloading: false },
+    { started: true, complete: true, bytes: 100, downloading: false },
+    { started: true, complete: false, bytes: 25, downloading: false },
   ]);
   assert.ok(Math.abs(mixedStates.ratio - 0.625) < 1e-9);
   assert.equal(mixedStates.done, 1);
   assert.equal(mixedStates.downloading, false);
   assert.deepEqual(aggregateFileProgress(100, []), { ratio: 0, done: 0, total: 0, downloading: false });
-  assert.equal(aggregateFileProgress(0, [{ complete: false, bytes: 0 }]).ratio, 0);
-  assert.equal(aggregateFileProgress(0, [{ complete: true, bytes: 0 }]).ratio, 1);
+  assert.deepEqual(aggregateFileProgress(100, [{ started: false, complete: true, bytes: 100 }]), {
+    ratio: 0, done: 0, total: 0, downloading: false,
+  });
+  assert.equal(aggregateFileProgress(0, [{ started: true, complete: false, bytes: 0 }]).ratio, 0);
+  assert.equal(aggregateFileProgress(0, [{ started: true, complete: true, bytes: 0 }]).ratio, 1);
 });
 
 test('speed meter smooths over a rolling window and resets cleanly', () => {

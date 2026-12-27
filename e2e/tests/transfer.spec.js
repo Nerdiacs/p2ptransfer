@@ -1078,3 +1078,41 @@ test('host file progress averages client progress and resumes synchronized edits
   await guest1.context.close();
   await guest2.context.close();
 });
+
+test('host file progress excludes clients that have not started that download', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const pngPath = writeFixture(dir, 'counted.png', buildPng());
+  const host = await openHost(browser, relay.baseURL);
+  const guest1 = await openGuest(browser, relay.baseURL);
+  const guest2 = await openGuest(browser, relay.baseURL);
+  await host.page.locator('input[type=file]').setInputFiles(pngPath);
+  await acceptAddedFiles(host.page);
+  const link = await waitForLink(host.page);
+
+  await joinAsGuest(host.page, guest1.page, link);
+  await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
+  await guest1.page.getByRole('button', { name: 'Accept & receive' }).waitFor({ state: 'visible', timeout: 25000 });
+
+  const second = await joinAsGuest(host.page, guest2.page, link);
+  expect(second.hostSas).toEqual(second.guestSas);
+  await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
+  await guest2.page.getByRole('button', { name: 'Accept & receive' }).waitFor({ state: 'visible', timeout: 25000 });
+
+  // Only the first client starts the download; the second stays on manifest consent.
+  await guest1.page.getByRole('button', { name: 'Accept & receive' }).click();
+  await expect(guest1.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  const hostBar = host.page.locator('[data-transfer-bar]').first();
+  const hostState = host.page.locator('[data-transfer-state]').first();
+  await expect(hostBar).toHaveJSProperty('value', 1);
+  await expect(hostState).toHaveText('Verified');
+
+  // Once the second client accepts, its download joins the same file's progress.
+  await guest2.page.getByRole('button', { name: 'Accept & receive' }).click();
+  await expect(guest2.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 30000 });
+  await expect(hostBar).toHaveJSProperty('value', 1);
+  await expectNoConsoleErrors([...host.errors, ...guest1.errors, ...guest2.errors]);
+  await host.context.close();
+  await guest1.context.close();
+  await guest2.context.close();
+});

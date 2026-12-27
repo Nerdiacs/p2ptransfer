@@ -194,11 +194,7 @@ export class GuestController {
 
   onFileDownloaded(fileId) {
     this.downloadedFiles.add(fileId);
-    const retained = this.retainedFiles.get(fileId);
-    if (retained) {
-      retained.pendingSave = false;
-      this.render();
-    }
+    if (this.retainedFiles.has(fileId)) this.render();
   }
 
   onFileSaveSettled(fileId, outcome) {
@@ -498,7 +494,7 @@ export class GuestController {
           const downloaded = this.downloadedFiles.has(fileId);
           const saving = this.saver.isSaving(fileId);
           if ((downloaded || saving) && fs?.blob instanceof Blob) {
-            this.retainedFiles.set(fileId, { file, blob: fs.blob, pendingSave: saving && !downloaded });
+            this.retainedFiles.set(fileId, { file, blob: fs.blob });
             this.session?.retainRemovedFile(fileId);
           } else {
             this.session?.releaseRemovedFile(fileId);

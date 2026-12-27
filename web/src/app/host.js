@@ -92,7 +92,7 @@ export class HostController {
 
     this.clients = new Map();
     this.clientSeq = 0;
-    this.transferFiles = [];
+    this.sharedFiles = [];
     this.player = new PreviewPlayer();
     this.speed = new SpeedMeter();
     this.destroyed = false;
@@ -163,10 +163,6 @@ export class HostController {
     return EDITABLE.has(this.phase) && !this.terminal;
   }
 
-  sharedFiles() {
-    return this.files.filter((f) => f.shareAccepted && f.status === 'ready' && f.result && f.result.blob instanceof Blob);
-  }
-
   canShareMore(entry = null) {
     let count = 0;
     for (const f of this.files) {
@@ -176,12 +172,10 @@ export class HostController {
   }
 
   markShared(entry) {
-    if (!entry) return;
-    if (!entry.fileId) {
-      if (this.nextFileId > 0xffffffff) throw new Error('file_id_exhausted');
-      entry.fileId = this.nextFileId;
-      this.nextFileId += 1;
-    }
+    if (!entry || entry.fileId) return;
+    if (this.nextFileId > 0xffffffff) throw new Error('file_id_exhausted');
+    entry.fileId = this.nextFileId;
+    this.nextFileId += 1;
     entry.shareAccepted = true;
   }
 
@@ -189,7 +183,7 @@ export class HostController {
     let sent = 0;
     let total = 0;
     let done = 0;
-    for (const f of this.transferFiles) {
+    for (const f of this.sharedFiles) {
       const fs = c.fileStates.get(f.id);
       if (!fs) continue;
       total += f.size;
@@ -200,11 +194,11 @@ export class HostController {
         sent += Math.min(f.size, Number.isFinite(fs.bytes) ? Math.max(0, fs.bytes) : 0);
       }
     }
-    return { sent, total, done, totalFiles: this.transferFiles.length };
+    return { sent, total, done, totalFiles: this.sharedFiles.length };
   }
 
   totalSize() {
-    return this.transferFiles.reduce((sum, f) => sum + f.size, 0);
+    return this.sharedFiles.reduce((sum, f) => sum + f.size, 0);
   }
 
   totalSentBytes() {
@@ -232,6 +226,7 @@ export class HostController {
       const fs = c.fileStates.get(file.id);
       if (!fs) continue;
       states.push({
+        started: fs.status === 'transferring' || fs.status === 'complete' || c.status === 'complete',
         complete: fs.status === 'complete' || c.status === 'complete',
         bytes: fs.bytes || 0,
         downloading: c.status === 'transfer' && fs.status === 'transferring',
@@ -282,7 +277,7 @@ export class HostController {
 
   previewItems() {
     const out = [];
-    for (const f of this.transferFiles) {
+    for (const f of this.sharedFiles) {
       if (f.blob instanceof Blob) out.push({ id: f.id, name: f.name, blob: f.blob });
     }
     return out;
@@ -422,13 +417,6 @@ export class HostController {
     if (this.destroyed) return;
     const source = this.files.filter((f) => f.shareAccepted && f.status === 'ready' && f.result && f.result.blob instanceof Blob);
     if (source.length > MAX_FILES) return;
-    for (const entry of source) {
-      if (!entry.fileId) {
-        if (this.nextFileId > 0xffffffff) return;
-        entry.fileId = this.nextFileId;
-        this.nextFileId += 1;
-      }
-    }
     source.sort((a, b) => a.fileId - b.fileId);
     const items = source.map((entry) => ({
       id: entry.fileId, name: entry.result.name, size: entry.result.size, root: entry.result.root, blob: entry.result.blob,
@@ -446,7 +434,7 @@ export class HostController {
       return;
     }
     this.sharedManifest = manifest;
-    this.transferFiles = items;
+    this.sharedFiles = items;
     for (const c of this.clients.values()) {
       if (!c.accepted) continue;
       const next = new Map();
@@ -944,7 +932,7 @@ export class HostController {
   startClientSession(c) {
     if (!c || c.session || !this.allReady()) return;
     this.syncSharedManifest();
-    const items = this.transferFiles;
+    const items = this.sharedFiles;
     if (!this.sharedManifest || !items.length) {
       c.status = 'error';
       c.error = 'session_failed';
@@ -1011,7 +999,7 @@ export class HostController {
         this.updateClientProgressUI();
         return;
       case 'file-complete': {
-        const file = this.transferFiles.find((f) => f.id === detail.fileId);
+        const file = this.sharedFiles.find((f) => f.id === detail.fileId);
         const fs = c.fileStates.get(detail.fileId);
         if (fs) { fs.status = 'complete'; fs.bytes = file ? file.size : 0; }
         this.speed.sample(this.totalSentBytes(), nowMs());
@@ -1030,7 +1018,7 @@ export class HostController {
         return;
       case 'complete':
         c.status = 'complete';
-        for (const f of c.fileStates.keys()) c.fileStates.set(f, { status: 'complete', bytes: this.transferFiles.find((x) => x.id === f)?.size || 0 });
+        for (const f of c.fileStates.keys()) c.fileStates.set(f, { status: 'complete', bytes: this.sharedFiles.find((x) => x.id === f)?.size || 0 });
         if (this.statsEnabled && !c.statsReported && this.clientOnCurrentRoom(c) && this.relay?.send({ type: 'complete', client: c.id })) {
           c.statsReported = true;
         }
@@ -1102,7 +1090,7 @@ export class HostController {
     this.room = null;
     this.identity = null;
     this.sharedManifest = null;
-    this.transferFiles = [];
+    this.sharedFiles = [];
     this.speed.reset();
     this.player.close(false);
     this.phase = 'ended';
@@ -1132,7 +1120,7 @@ export class HostController {
 
   updateBg() {
     const accepted = this.progressClients();
-    const summary = this.hasAcceptedClients() ? summarizeFiles(this.transferFiles) : this.acceptedSummary();
+    const summary = this.hasAcceptedClients() ? summarizeFiles(this.sharedFiles) : this.acceptedSummary();
     let mode = 'idle';
     if (this.phase === 'preparing') mode = 'connecting';
     else if (this.phase === 'waiting') {
@@ -1175,7 +1163,7 @@ export class HostController {
       const bar = this.root.querySelector(`[data-client-bar="${c.key}"]`);
       if (bar) bar.value = this.clientRatio(c);
     }
-    for (const f of this.transferFiles) {
+    for (const f of this.sharedFiles) {
       const info = this.fileProgressInfo(f);
       const node = this.root.querySelector(`[data-transfer-state="${f.id}"]`);
       if (node) {
@@ -1304,7 +1292,7 @@ export class HostController {
     return [
       this.renderLinkSlot(),
       this.renderActionSlot(),
-      this.renderEditorPanel(),
+      this.renderFilesPanel(),
     ];
   }
 
@@ -1502,7 +1490,7 @@ export class HostController {
     return dropzone;
   }
 
-  renderEditorPanel() {
+  renderFilesPanel() {
     const panel = el('section', { class: 'xp-panel files-panel' });
     const pending = this.pendingFiles();
     const active = this.hasAcceptedClients();

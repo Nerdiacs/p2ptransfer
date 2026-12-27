@@ -67,8 +67,8 @@ function validateManifestUpdateOk(msg) {
   }
 }
 
-function validateStateEntries(list, code = 'resume_files') {
-  if (!Array.isArray(list) || list.length > MAX_FILES) fail(code);
+function validateStateEntries(list) {
+  if (!Array.isArray(list) || list.length > MAX_FILES) fail('resume_files');
   const seen = new Set();
   const entries = [];
   for (const raw of list) {
@@ -76,9 +76,9 @@ function validateStateEntries(list, code = 'resume_files') {
     try {
       entry = validateFileStateEntry(raw);
     } catch {
-      fail(code);
+      fail('resume_files');
     }
-    if (seen.has(entry.id)) fail(code);
+    if (seen.has(entry.id)) fail('resume_files');
     seen.add(entry.id);
     entries.push(entry);
   }
@@ -250,10 +250,21 @@ export class SecureSession {
       }
       return;
     }
-    this._maybeMarkComplete();
-    if (this.completed) return;
+    if (this._completeSyncedIfDone()) return;
     this._emitHostProgress(null, null);
     this._startRunner(t);
+  }
+
+  _completeSyncedIfDone() {
+    if (!this.manifestAccepted || this.guestRev !== this.manifest.rev) return false;
+    if (!this.manifest.files.every((f) => this.guestFiles.get(f.id)?.verified === true)) return false;
+    this.paused = false;
+    this.pauseRequested = false;
+    this.pendingResume = false;
+    this.resumeSent = false;
+    this._emitHostProgress(null, null);
+    this._maybeMarkComplete();
+    return true;
   }
 
   _maybeMarkComplete() {
@@ -265,7 +276,6 @@ export class SecureSession {
     }
     if (!this.completed) {
       this.completed = true;
-      this._emitHostProgress(null, null);
       this.emit('complete', {});
     }
     return true;
@@ -822,18 +832,8 @@ export class SecureSession {
     } else {
       fail('manifest_update_state');
     }
-    const allVerified = this.manifest.files.every((f) => states.get(f.id)?.verified === true);
-    if (allVerified) {
-      this.paused = false;
-      this.pauseRequested = false;
-      this.pendingResume = false;
-      this.resumeSent = false;
-      this._maybeMarkComplete();
-      this._emitHostProgress(null, null);
-      return;
-    }
+    if (this._completeSyncedIfDone()) return;
     this.completed = false;
-    this._emitHostProgress(null, null);
     this._afterSynced(t);
   }
 
@@ -880,15 +880,7 @@ export class SecureSession {
     this.initialPendingSync = false;
     this.resumeSent = false;
     if (!wasAccepted) this.emit('manifest-accepted', { resumed: true });
-    const allVerified = this.manifest.files.every((f) => states.get(f.id)?.verified === true);
-    if (allVerified) {
-      this.paused = false;
-      this.pauseRequested = false;
-      this.pendingResume = false;
-      this._maybeMarkComplete();
-      this._emitHostProgress(null, null);
-      return;
-    }
+    if (this._completeSyncedIfDone()) return;
     if (this.paused) {
       if (this.pendingResume) {
         this.pendingResume = false;
@@ -977,12 +969,7 @@ export class SecureSession {
         }
         if (runner.cancelled) return;
         if (t.runner === runner) t.runner = null;
-        this.paused = false;
-        this.pauseRequested = false;
-        this.pendingResume = false;
-        this.resumeSent = false;
-        this._emitHostProgress(null, null);
-        this._maybeMarkComplete();
+        this._completeSyncedIfDone();
       } catch (err) {
         if (runner.cancelled || t.closed || t !== this.t) return;
         if (t.runner === runner) t.runner = null;
