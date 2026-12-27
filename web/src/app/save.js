@@ -9,26 +9,35 @@ function aborted(signal) {
   return Boolean(signal && signal.aborted);
 }
 
-export async function saveBlobFile(blob, filename, { onProgress, signal } = {}) {
+export function hasSaveDestinationPicker() {
+  return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
+}
+
+export async function chooseSaveHandle(filename) {
+  if (!hasSaveDestinationPicker()) return { status: 'fallback' };
+  try {
+    const handle = await window.showSaveFilePicker({ suggestedName: filename });
+    return { status: 'handle', handle };
+  } catch (err) {
+    if (err && err.name === 'AbortError') return { status: 'cancelled' };
+    // Missing activation or permissions policy: fall back to the normal flow.
+    return { status: 'fallback' };
+  }
+}
+
+export async function saveBlobFile(blob, filename, { onProgress, signal, handle = null } = {}) {
   if (!(blob instanceof Blob)) throw new Error('not_a_file');
   if (aborted(signal)) return { status: 'cancelled' };
-  const picker = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function'
-    ? window.showSaveFilePicker.bind(window)
-    : null;
   const fallback = () => {
     downloadBlob(blob, filename);
     onProgress?.(1);
     return { status: 'started' };
   };
-  if (!picker) return fallback();
-  let handle = null;
-  try {
-    handle = await picker({ suggestedName: filename });
-  } catch (err) {
-    if (err && err.name === 'AbortError') return { status: 'cancelled' };
-    // Missing activation, permissions policy, or an unavailable picker: use
-    // the browser's normal download flow rather than leaving Save inert.
-    return fallback();
+  if (!handle) {
+    const picked = await chooseSaveHandle(filename);
+    if (picked.status === 'cancelled') return picked;
+    if (picked.status === 'fallback') return fallback();
+    handle = picked.handle;
   }
   if (aborted(signal)) return { status: 'cancelled' };
   let writable = null;

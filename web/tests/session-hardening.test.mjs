@@ -189,11 +189,12 @@ test('guest rejects replayed transport IDs and out-of-state pause controls', asy
   const t1 = fakeTransport('g');
   t1.transportId = null;
   s.t = t1;
-  await s._onHello(t1, `p2ptransfer2:hello:${id}`);
+  await assert.rejects(() => s._onHello(t1, `p2ptransfer2:hello:${id}`), /hello_format/);
+  await s._onHello(t1, `p2ptransfer3:hello:${id}`);
   const t2 = fakeTransport('g');
   t2.transportId = null;
   s.t = t2;
-  await assert.rejects(() => s._onHello(t2, `p2ptransfer2:hello:${id}`), /transport_replay/);
+  await assert.rejects(() => s._onHello(t2, `p2ptransfer3:hello:${id}`), /transport_replay/);
   const t3 = fakeTransport('g');
   s.t = t3;
   await assert.rejects(() => s._dispatchControl(t3, { t: 'resume_please' }), /resume_state/);
@@ -277,6 +278,7 @@ test('guest flushes staged bytes before acknowledging each record batch', async 
   s.manifestState = 'accepted';
   s.manifest = { t: 'manifest', rev: 1, files: [{ id: 1, name: 'a.bin', size: 200000, root }] };
   s.guestFiles = new Map([[1, s._newGuestFileState(s.manifest.files[0])]]);
+  s.guestFiles.get(1).requested = true;
   s._queueControl = async (_transport, control) => { controls.push(control); return true; };
   let flushCalls = 0;
   let markFlush;
@@ -309,4 +311,62 @@ test('guest flushes staged bytes before acknowledging each record batch', async 
   assert.equal(controls[0].t, 'ack');
   assert.equal(controls[0].next, 8);
   assert.equal(controls[0].bytes, 1);
+});
+
+test('host sends file data only after an explicit file request and prunes requests on removal', async () => {
+  const data = new Uint8Array([1, 2, 3, 4]);
+  const root = rootToB64(await computeMerkleRoot(new Blob([data])));
+  const make = (id, name) => ({ id, name, size: data.length, root, blob: new Blob([data]) });
+  const { hostConn } = await pair('h');
+  const events = [];
+  const s = new SecureSession({
+    role: 'h', connection: hostConn, iceServers: [], sendSignal: () => true,
+    onEvent: (type) => events.push(type), files: [make(1, 'a.bin'), make(2, 'b.bin')],
+  });
+  const t = fakeTransport('h');
+  s.t = t;
+  s.manifestAccepted = true;
+  s.guestRev = s.manifest.rev;
+  s.guestFiles = new Map([
+    [1, { bytes: 0, epoch: 0, verified: false }],
+    [2, { bytes: 0, epoch: 0, verified: false }],
+  ]);
+  s._startRunner(t);
+  assert.equal(t.runner, null, 'acceptance alone must not start sending');
+
+  s._startRunner = () => { events.push('runner'); };
+  s._handleFileRequest(t, { t: 'file_request', fileId: 2 });
+  assert.deepEqual(Array.from(s.hostRequested), [2]);
+  assert.deepEqual(events, ['file-requested', 'runner']);
+  s._handleFileRequest(t, { t: 'file_request', fileId: 2 });
+  s._handleFileRequest(t, { t: 'file_request', fileId: 99 });
+  assert.deepEqual(Array.from(s.hostRequested), [2]);
+  assert.deepEqual(events, ['file-requested', 'runner']);
+
+  assert.equal(s.updateFiles({ t: 'manifest', rev: 2, files: [make(1, 'a.bin')].map(({ id, name, size, root: r }) => ({ id, name, size, root: r })) }, [make(1, 'a.bin')]), true);
+  assert.equal(s.hostRequested.has(2), false, 'removed files cannot stay authorized');
+});
+
+test('guest marks one file requested and rejects unsolicited data', async () => {
+  const data = new Uint8Array([7]);
+  const root = rootToB64(await computeMerkleRoot(new Blob([data])));
+  const { guestConn } = await pair('g');
+  const controls = [];
+  const s = new SecureSession({ role: 'g', connection: guestConn, iceServers: [], sendSignal: () => true, onEvent: () => {} });
+  const t = fakeTransport('g');
+  s.t = t;
+  s.manifestState = 'accepted';
+  s.manifest = { t: 'manifest', rev: 1, files: [{ id: 1, name: 'a.bin', size: data.length, root }] };
+  s.guestFiles = new Map([[1, s._newGuestFileState(s.manifest.files[0])]]);
+  s._queueControl = async (_transport, control) => { controls.push(control); return true; };
+  const key = await deriveFileKey(s.masterKey, s.transcriptHash, 1, 0);
+  const frame = await encodeDataRecord(key, s.transcriptHash, {
+    fileId: 1, epoch: 0, counter: 0, kind: RECORD_DATA, data,
+  }, (length) => new Uint8Array(length));
+  await assert.rejects(() => s._onDataFrame(t, frame), /data_request/);
+  assert.equal(s.guestFiles.get(1).bytes, 0);
+  assert.equal(s.requestFile(99), false);
+  assert.equal(s.requestFile(1), true);
+  assert.equal(s.requestFile(1), true);
+  assert.deepEqual(controls, [{ t: 'file_request', fileId: 1 }]);
 });

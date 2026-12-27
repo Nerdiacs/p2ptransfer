@@ -9,31 +9,42 @@ function percentText(progress) {
   return `${Math.max(0, Math.min(100, Math.round(progress * 100)))}%`;
 }
 
-function applySaveState(button, name, ready, state) {
+function applyFileAction(button, view) {
+  const state = view?.saveState;
   const status = state?.status || 'idle';
   const saving = status === 'saving';
-  button.disabled = !ready || saving;
-  button.classList.toggle('btn-save-ready', Boolean(ready));
-  button.classList.toggle('is-saving', saving);
+  const ready = Boolean(view?.ready);
+  const requested = Boolean(view?.requested);
+  const percent = Math.round(Math.max(0, Math.min(1, view?.ratio || 0)) * 100);
+  button.disabled = saving || requested || (!ready && !view?.canDownload);
+  button.classList.toggle('btn-save-ready', ready);
+  button.classList.toggle('is-saving', saving || requested);
   button.classList.toggle('is-saved', status === 'saved');
   button.classList.toggle('is-error', status === 'error');
-  let text = t('app.save');
-  let aria = ready ? t('app.saveFileAria', { file: name }) : t('app.savePendingAria', { file: name });
-  let title = ready ? t('app.saveFile') : t('app.savePending');
-  if (saving) {
-    const percent = percentText(state.progress);
-    text = percent;
-    aria = percent === t('app.savingShort')
-      ? t('app.savingFileAria', { file: name })
-      : t('app.savingFilePercentAria', { file: name, percent });
+  let text = t('app.download');
+  let aria = t('app.downloadFileAria', { file: view.name });
+  let title = t('app.downloadFile');
+  if (requested) {
+    text = percent > 0 ? `${percent}%` : t('app.downloadingShort');
+    aria = percent > 0
+      ? t('app.downloadingFilePercentAria', { file: view.name, percent })
+      : t('app.downloadingFileAria', { file: view.name });
+    title = t('app.downloadingFile');
+  } else if (saving) {
+    const progress = percentText(state.progress);
+    text = progress;
+    aria = progress === t('app.savingShort')
+      ? t('app.savingFileAria', { file: view.name })
+      : t('app.savingFilePercentAria', { file: view.name, percent: progress });
     title = t('app.savingFile');
   } else if (status === 'saved') {
     text = t('app.saved');
-    aria = t('app.savedFileAria', { file: name });
+    aria = t('app.savedFileAria', { file: view.name });
     title = t('app.savedFile');
-  } else if (status === 'error') {
-    aria = t('app.saveFailedAria', { file: name });
-    title = t('app.saveFailed');
+  } else if (ready) {
+    text = t('app.save');
+    aria = status === 'error' ? t('app.saveFailedAria', { file: view.name }) : t('app.saveFileAria', { file: view.name });
+    title = status === 'error' ? t('app.saveFailed') : t('app.saveFile');
   }
   button.textContent = text;
   button.setAttribute('aria-label', aria);
@@ -59,22 +70,22 @@ export function previewAction({ id, name, ready, onOpen }) {
   return slot;
 }
 
-export function saveAction({ id, name, ready, state, onSave }) {
+export function fileAction({ id, name, view, onAction }) {
   const button = el('button', {
     type: 'button',
     class: 'btn btn-small btn-save',
     dataset: { saveId: id, saveName: name },
     onclick: () => {
-      if (!button.disabled) onSave(id);
+      if (!button.disabled) onAction(id);
     },
   });
-  applySaveState(button, name, ready, state);
+  applyFileAction(button, { ...view, name });
   return button;
 }
 
-export function updateSaveAction(root, id, name, ready, state) {
+export function updateFileAction(root, id, name, view) {
   if (!root) return;
   for (const button of root.querySelectorAll(`[data-save-id="${Number(id)}"]`)) {
-    applySaveState(button, name || button.dataset.saveName || '', ready, state);
+    applyFileAction(button, { ...view, name: name || button.dataset.saveName || '' });
   }
 }

@@ -1,6 +1,6 @@
 // Guest-only Save-operation state for verified file rows.
-import { saveBlobFile } from './save.js';
-import { updateSaveAction } from '../preview/entry-actions.js';
+import { chooseSaveHandle, saveBlobFile } from './save.js';
+import { updateFileAction } from '../preview/entry-actions.js';
 
 const ERROR_RESET_MS = 4500;
 
@@ -15,6 +15,7 @@ export class FileSaver {
     this.aborts = new Map();
     this.timers = new Map();
     this.saved = new Set();
+    this.prepared = new Map();
   }
 
   get(fileId) {
@@ -34,10 +35,33 @@ export class FileSaver {
     this.timers.clear();
     this.states.clear();
     this.saved.clear();
+    this.prepared.clear();
   }
 
   _update(fileId, entry, state) {
-    updateSaveAction(this.root, fileId, entry.name, true, state);
+    updateFileAction(this.root, fileId, entry.name, { ready: true, saveState: state });
+  }
+
+  /** Select the destination while the Download click still has user activation. */
+  async prepare(fileId) {
+    const entry = this.lookup(fileId);
+    if (!entry || typeof entry.name !== 'string') return { status: 'cancelled' };
+    if (this.prepared.has(fileId)) return { status: 'cancelled' };
+    const result = await chooseSaveHandle(entry.name);
+    if (result.status === 'handle') this.prepared.set(fileId, result.handle);
+    return result;
+  }
+
+  hasPrepared(fileId) {
+    return this.prepared.has(fileId);
+  }
+
+  forget(fileId) {
+    this.prepared.delete(fileId);
+  }
+
+  forgetPrepared() {
+    this.prepared.clear();
   }
 
   _set(fileId, entry, state, resetAfter = 0) {
@@ -64,6 +88,8 @@ export class FileSaver {
     const entry = this.lookup(fileId);
     if (!entry || !(entry.blob instanceof Blob)) return;
     if (this.states.get(fileId)?.status === 'saving') return;
+    const prepared = this.prepared.get(fileId) || null;
+    this.prepared.delete(fileId);
     const wasSaved = this.saved.has(fileId);
     const previous = this.aborts.get(fileId);
     if (previous) previous.abort();
@@ -74,6 +100,7 @@ export class FileSaver {
     try {
       const result = await saveBlobFile(entry.blob, entry.name, {
         signal: controller.signal,
+        handle: prepared,
         onProgress: (progress) => {
           if (this.aborts.get(fileId) !== controller) return;
           const state = this.states.get(fileId);

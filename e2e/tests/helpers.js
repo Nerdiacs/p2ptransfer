@@ -107,10 +107,30 @@ export async function acceptGuest(host, guest) {
   await expect(guest.locator('[data-guest-path]')).toContainText('Direct connection', { timeout: 25000 });
 }
 
-export async function saveGuestFile(guest, name) {
+export async function clickGuestDownload(guest, name, timeout = 30000) {
   const row = guest.locator('li.transfer-row', { hasText: name }).first();
-  const button = row.getByRole('button', { name: 'Save file' });
-  await button.waitFor({ state: 'visible' });
+  const download = row.getByRole('button', { name: `Download file ${name}` });
+  await download.waitFor({ state: 'visible', timeout });
+  await expect(download).toBeEnabled({ timeout });
+  await download.click();
+  return row;
+}
+
+export async function startGuestDownload(guest, name, timeout = 30000) {
+  const row = guest.locator('li.transfer-row', { hasText: name }).first();
+  const download = row.getByRole('button', { name: `Download file ${name}` });
+  if (await download.count()) {
+    await expect(download).toBeEnabled({ timeout });
+    await download.click();
+  }
+  await expect(row.locator('[data-guest-status]')).toHaveText('Ready to save', { timeout });
+  return row;
+}
+
+export async function saveGuestFile(guest, name, timeout = 30000) {
+  const row = await startGuestDownload(guest, name, timeout);
+  const button = row.getByRole('button', { name: `Save file ${name}` });
+  await expect(button).toBeEnabled({ timeout });
   const [download] = await Promise.all([guest.waitForEvent('download'), button.click()]);
   const filePath = await download.path();
   return { name: download.suggestedFilename(), data: fs.readFileSync(filePath) };

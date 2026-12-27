@@ -1140,10 +1140,20 @@ export class HostController {
         if (this.phase !== 'ended') this.updateClientProgressUI();
         return;
       case 'manifest-accepted':
-        c.status = this.sharedFiles.length > 0 ? 'transfer' : 'connecting';
+        c.status = 'connecting';
         for (const [id, st] of c.fileStates) {
           if (st.status !== 'complete') c.fileStates.set(id, { status: 'queued', bytes: 0 });
         }
+        this.render();
+        this.updateBg();
+        return;
+      case 'file-requested':
+        if (c.status !== 'paused' && c.status !== 'complete') c.status = 'transfer';
+        this.render();
+        this.updateBg();
+        return;
+      case 'transfer-idle':
+        if (c.status === 'transfer') c.status = 'connecting';
         this.render();
         this.updateBg();
         return;

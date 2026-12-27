@@ -79,3 +79,9 @@ export function validateAck(msg) {
 export function validateFileDone(msg) {
   if (!exactKeys(msg, ['t', 'fileId', 'epoch']) || !uint(msg.fileId) || msg.fileId < 1 || !uint(msg.epoch) || msg.epoch > 0xffffffff) fail('file_done_format');
 }
+
+export function validateFileRequest(msg) {
+  if (!exactKeys(msg, ['t', 'fileId']) || !uint(msg.fileId) || msg.fileId < 1 || msg.fileId > 0xffffffff) {
+    fail('file_request_format');
+  }
+}

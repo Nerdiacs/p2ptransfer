@@ -98,6 +98,13 @@ async function fakeSavePicker(context) {
   });
 }
 
+async function downloadWithPicker(page, name, timeout = 30000) {
+  const row = page.locator('li.transfer-row', { hasText: name }).first();
+  await row.getByRole('button', { name: `Download file ${name}` }).click();
+  await expect(row.locator('[data-guest-status]')).toHaveText('Saved', { timeout });
+  return row;
+}
+
 async function openPage(browser, baseURL, options = {}) {
   const context = await browser.newContext({ acceptDownloads: true, baseURL, ...options });
   await fakeSavePicker(context);
@@ -222,10 +229,11 @@ test('completed files offer stable preview and Save actions with isolated media 
   await expect(host.page.locator('.preview-player')).toHaveCount(0);
   await expect(hostPreview).toBeFocused();
 
-  // Automatically accepted files expose stable preview and Save actions once verified.
+  // Accepted files stay unavailable until each row's Download click.
   await expect(guest.page.locator('[data-guest-id]')).toHaveCount(3);
+  await expect(guest.page.locator('li.transfer-row')).toContainText(['Available', 'Available', 'Available']);
+  for (const name of ['photo.png', 'tone.wav', 'scan.tiff']) await downloadWithPicker(guest.page, name);
   await expect(guest.page.locator('li.transfer-row.is-complete')).toHaveCount(3, { timeout: 30000 });
-  await expect(guest.page.locator('.btn-save-ready')).toHaveCount(3);
   await expect(guest.page.locator('.btn-save:disabled')).toHaveCount(0);
   await expect(guest.page.locator('.preview-open:not(:disabled)')).toHaveCount(2);
   await expect(guest.page.locator('li.transfer-row', { hasText: 'scan.tiff' }).locator('.preview-open')).toHaveCount(0);
@@ -326,7 +334,11 @@ test('completed files offer stable preview and Save actions with isolated media 
   // Save streams through the File System Access path without an in-memory reconstruction.
   const nonPreviewRow = guest.page.locator('li.transfer-row', { hasText: 'scan.tiff' });
   const saveFile = nonPreviewRow.locator('.btn-save');
+  await expect(saveFile).toHaveText('Saved');
   await expect(saveFile).toBeEnabled();
+  await guest.page.evaluate(() => {
+    window.__savedFile = { name: '', chunks: [], closed: false, aborted: false };
+  });
   await saveFile.click();
   await expect(saveFile).toHaveText('Saved', { timeout: 10000 });
   await expect(saveFile).toHaveClass(/is-saved/);
@@ -410,7 +422,7 @@ test('audio preview still plays with idle bars when the analyzer cannot start', 
     Object.defineProperty(window, 'webkitAudioContext', { value: BlockedAudioContext, configurable: true });
   });
   await acceptClient(host, guest, link);
-  await expect(guest.page.locator('li.transfer-row.is-complete').first()).toBeVisible({ timeout: 30000 });
+  await downloadWithPicker(guest.page, 'tone.wav');
   await guest.page.locator('.preview-open:not(:disabled)').click();
   const dialog = guest.page.locator('.preview-player');
   await expect(dialog).toHaveAttribute('data-status', 'ready', { timeout: 15000 });
@@ -447,7 +459,7 @@ test('mp3 preview fills the stage and animates when runner animation frames are 
     window.cancelAnimationFrame = () => {};
   });
   await acceptClient(host, guest, link);
-  await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  await downloadWithPicker(guest.page, 'tone-440.mp3');
   await guest.page.locator('.preview-open:not(:disabled)').click();
   const dialog = guest.page.locator('.preview-player');
   await expect(dialog).toHaveAttribute('data-status', 'ready', { timeout: 15000 });
@@ -524,6 +536,7 @@ test('storage write failure stops cleanly without exposing a partial file', asyn
     };
   });
   await acceptClient(host, guest, link);
+  await guest.page.locator('li.transfer-row').first().getByRole('button', { name: 'Download file large.png' }).click();
 
   await expect(guest.page.locator('.callout-danger')).toContainText('Browser storage is unavailable', { timeout: 30000 });
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toHaveCount(0);
@@ -557,7 +570,8 @@ test('preview fills phones and tablets and survives orientation changes', async 
     viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true,
   });
   await acceptClient(host, guest, link);
-  await expect(guest.page.locator('li.transfer-row.is-complete').first()).toBeVisible({ timeout: 30000 });
+  await downloadWithPicker(guest.page, 'portrait.png');
+  await downloadWithPicker(guest.page, 'tone.wav');
   await guest.page.locator('li.transfer-row', { hasText: 'tone.wav' }).locator('.preview-open:not(:disabled)').click();
   const dialog = guest.page.locator('.preview-player');
   await expect(dialog).toHaveAttribute('data-status', 'ready', { timeout: 15000 });

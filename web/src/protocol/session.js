@@ -14,7 +14,7 @@ import { MerkleAccumulator } from '../core/merkle.js';
 import { validateManifest, validateManifestUpdate, validateManifestTransition } from '../core/manifest.js';
 import {
   isObject, exactKeys, validateResumeState, validateManifestOk, validateManifestUpdateOk,
-  validateStateEntries, validateStateList, validateAck, validateFileDone,
+  validateStateEntries, validateStateList, validateAck, validateFileDone, validateFileRequest,
 } from './validation.js';
 import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } from '../core/padding.js';
 import { ProtocolError } from '../core/errors.js';
@@ -30,8 +30,8 @@ import {
   MAX_SIGNAL_DATA_BYTES, SIGNAL_WINDOW_MS,
 } from '../core/limits.js';
 
-const HELLO_PREFIX = 'p2ptransfer2:hello:';
-const HELLO_RE = /^p2ptransfer2:hello:([A-Za-z0-9_-]{22})$/;
+const HELLO_PREFIX = 'p2ptransfer3:hello:';
+const HELLO_RE = /^p2ptransfer3:hello:([A-Za-z0-9_-]{22})$/;
 const OFFER_ID_RE = /^[A-Za-z0-9_-]{8,32}$/;
 const WINDOW_RECORDS = 64;
 const ACK_EVERY = 8;
@@ -86,6 +86,7 @@ export class SecureSession {
     this.everAcceptedManifest = false;
     this.everVerifiedFile = false;
     this.hostFileLedger = new Map();
+    this.hostRequested = new Set();
 
     this.t = null;
     this.ended = false;
@@ -155,6 +156,9 @@ export class SecureSession {
     this.manifest = canonical;
     this.hostHighestFileId = Math.max(this.hostHighestFileId, canonical.files.reduce((m, f) => Math.max(m, f.id), 0));
     this.hostFiles = blobs;
+    for (const id of this.hostRequested) {
+      if (!canonical.files.some((f) => f.id === id)) this.hostRequested.delete(id);
+    }
     this._onTargetChanged();
     return true;
   }
@@ -646,7 +650,7 @@ export class SecureSession {
       }
       // Later transports wait for the guest's authenticated resume_state.
     } else if (this.authCount > 1) {
-      void this._sendResumeState(t);
+      void this._sendResumeState(t, true);
     }
   }
 
@@ -656,11 +660,12 @@ export class SecureSession {
     await this._queueControl(t, { t: 'manifest', rev: this.manifest.rev, files: this.manifest.files });
   }
 
-  async _sendResumeState(t) {
+  async _sendResumeState(t, resendRequests = false) {
     try {
       const state = await this._buildResumeState();
       if (this.ended || !state || t.closed || t !== this.t) return;
       await this._queueControl(t, state);
+      if (resendRequests && this.manifestState === 'accepted' && state.accepted) await this._sendRequestedFiles(t);
     } catch (err) {
       if (t === this.t && !t.closed) this._protocolFailure(err);
     }
@@ -776,6 +781,7 @@ export class SecureSession {
         case 'resume_state': this._handleResumeState(t, object); return;
         case 'manifest_ok': this._handleManifestOk(t, object); return;
         case 'manifest_update_ok': this._handleManifestUpdateOk(t, object); return;
+        case 'file_request': this._handleFileRequest(t, object); return;
         case 'ack': this._handleAck(t, object); return;
         case 'file_done': this._handleFileDone(t, object); return;
         case 'decline':
@@ -1026,6 +1032,21 @@ export class SecureSession {
     this._startRunner(t);
   }
 
+  _handleFileRequest(t, object) {
+    validateFileRequest(object);
+    if (!this.manifestAccepted) fail('file_request_state');
+    const file = this.manifest.files.find((f) => f.id === object.fileId);
+    // A request can cross a manifest update that removed its file. It grants
+    // no authorization for anything else and is ignored as stale.
+    if (!file) return;
+    const gs = this.guestFiles.get(file.id);
+    if (!gs) fail('state');
+    if (gs.verified || this.hostRequested.has(file.id)) return;
+    this.hostRequested.add(file.id);
+    this.emit('file-requested', { fileId: file.id });
+    if (!this.paused && !this._isSyncing()) this._startRunner(t);
+  }
+
   _handleAck(t, object) {
     validateAck(object);
     const runner = t.runner;
@@ -1091,9 +1112,20 @@ export class SecureSession {
     this.emit('progress', { fileId: file?.id ?? 0, bytes: runner?.bytes ?? 0, size: file?.size ?? 0, totalBytes, totalSize });
   }
 
+  _nextRequestedFile() {
+    for (const file of this.manifest.files) {
+      if (!this.hostRequested.has(file.id)) continue;
+      const gs = this.guestFiles.get(file.id);
+      if (!gs) fail('state');
+      if (!gs.verified) return { file, gs };
+    }
+    return null;
+  }
+
   _startRunner(t) {
     if (this.role !== 'h' || t.closed || t !== this.t || t.runner || !t.authenticated || !this.manifestAccepted) return;
-    if (this.paused || this.completed || this._isSyncing()) return;
+    if (this.paused || this._isSyncing()) return;
+    if (!this._nextRequestedFile()) return;
     const runner = {
       t, cancelled: false, waiters: new Set(), file: null, epoch: 0, key: null, sent: 0, acked: 0,
       bytes: 0, ackedBytes: 0, recordLengths: [], totalRecords: 0, endSent: false, ackCount: 0,
@@ -1102,22 +1134,23 @@ export class SecureSession {
     t.runner = runner;
     (async () => {
       try {
-        for (const file of this.manifest.files) {
+        for (;;) {
           if (runner.cancelled || t.closed || t !== this.t) return;
           if (this._isSyncing()) return;
-          const gs = this.guestFiles.get(file.id);
-          if (!gs) fail('state');
-          if (gs.verified) continue;
           if (this.pauseRequested) {
             await this._performPause(t, runner);
             return;
           }
-          await this._runOneFile(t, runner, file, gs);
+          const next = this._nextRequestedFile();
+          if (!next) break;
+          await this._runOneFile(t, runner, next.file, next.gs);
           if (runner.cancelled || t.closed || t !== this.t) return;
         }
         if (runner.cancelled) return;
         if (t.runner === runner) t.runner = null;
-        this._completeSyncedIfDone();
+        if (this._completeSyncedIfDone()) return;
+        this._emitHostProgress(null, null);
+        this.emit('transfer-idle', {});
       } catch (err) {
         if (runner.cancelled || t.closed || t !== this.t) return;
         if (t.runner === runner) t.runner = null;
@@ -1271,7 +1304,7 @@ export class SecureSession {
   _newGuestFileState(file) {
     return {
       bytes: 0, sink: null, verified: false, blob: null, epoch: 0, recordCount: 0, noiseCount: 0,
-      epochStartBytes: 0, key: null, keyEpoch: -1, merkle: new MerkleAccumulator(file.size),
+      epochStartBytes: 0, key: null, keyEpoch: -1, merkle: new MerkleAccumulator(file.size), requested: false,
     };
   }
 
@@ -1330,6 +1363,35 @@ export class SecureSession {
     const t = this.t;
     if (t && t.authenticated) void this._queueControl(t, { t: 'manifest_ok', rev: this.manifest.rev });
     return true;
+  }
+
+  /**
+   * Guest: authorise one manifest file for transfer. This is a local user
+   * decision; no file data moves until it is made. Returns false when the file
+   * is not currently available or no authenticated transport can carry it.
+   */
+  requestFile(fileId) {
+    if (this.role !== 'g' || this.ended || this.manifestState !== 'accepted') return false;
+    const file = this.manifest.files.find((f) => f.id === fileId);
+    if (!file) return false;
+    const st = this.guestFiles.get(fileId);
+    if (!st || st.verified) return false;
+    if (st.requested) return true;
+    const t = this.t;
+    if (!t || t.closed || !t.authenticated) return false;
+    st.requested = true;
+    void this._queueControl(t, { t: 'file_request', fileId });
+    return true;
+  }
+
+  async _sendRequestedFiles(t) {
+    if (this.role !== 'g' || this.manifestState !== 'accepted' || this.ended) return;
+    for (const file of this.manifest.files) {
+      const st = this.guestFiles.get(file.id);
+      if (!st || st.verified || !st.requested) continue;
+      if (t.closed || t !== this.t || this.ended) return;
+      await this._queueControl(t, { t: 'file_request', fileId: file.id });
+    }
   }
 
   /** Guest declines the manifest and ends the session. */
@@ -1484,19 +1546,12 @@ export class SecureSession {
     const counter = readU64be(frame, 10);
     if (counter === null) fail('data_header');
 
-    let file = null;
-    let st = null;
-    for (const f of this.manifest.files) {
-      const s = this.guestFiles.get(f.id);
-      if (!s) fail('state_data');
-      if (!s.verified) {
-        file = f;
-        st = s;
-        break;
-      }
-    }
+    const file = this.manifest.files.find((f) => f.id === fileId);
     if (!file) fail('unexpected_data');
-    if (fileId !== file.id || epoch !== st.epoch || counter !== st.recordCount) fail('data_header');
+    const st = this.guestFiles.get(fileId);
+    if (!st) fail('state_data');
+    if (st.verified || !st.requested) fail('data_request');
+    if (epoch !== st.epoch || counter !== st.recordCount) fail('data_header');
 
     const remainingAtEpochStart = Math.max(0, file.size - st.epochStartBytes);
     const maxRecords = Math.ceil(remainingAtEpochStart / MAX_DATA_CHUNK) + maxDecoysForBytes(remainingAtEpochStart) + 3;
@@ -1567,6 +1622,7 @@ export class SecureSession {
       st.merkle = null;
       st.blob = blob;
       st.verified = true;
+      st.requested = false;
       st.key = null;
       st.keyEpoch = -1;
       if (t.closed || t !== this.t || this.ended) {

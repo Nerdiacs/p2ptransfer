@@ -70,7 +70,7 @@ const STATE_CODES = new Set([
   'manifest_unchanged', 'manifest_invalid', 'manifest_file', 'manifest_id', 'manifest_name',
   'manifest_root', 'paused_state', 'paused_format', 'resume_please_format', 'control_type',
   'decline_format', 'bye_format', 'abort_format', 'state', 'state_bump', 'state_list', 'state_data',
-  'state_remove', 'epoch', 'epoch_exhausted',
+  'state_remove', 'epoch', 'epoch_exhausted', 'data_request', 'file_request_format', 'file_request_state',
 ]);
 const TIMEOUT_CODES = new Set(['auth_timeout', 'offer_timeout']);
 

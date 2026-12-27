@@ -146,3 +146,42 @@ test('copy failure aborts the partial destination and rejects', async (t) => {
   assert.equal(aborted, true);
   assert.equal(closed, false);
 });
+
+test('FileSaver prepares a destination before transfer and writes only after verification', async (t) => {
+  const previous = globalThis.window;
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window;
+    else globalThis.window = previous;
+  });
+  let pickerCalls = 0;
+  const written = [];
+  let closed = false;
+  globalThis.window = {
+    showSaveFilePicker: async () => {
+      pickerCalls += 1;
+      return {
+        createWritable: async () => ({
+          write: async (chunk) => { written.push(Buffer.from(new Uint8Array(chunk))); },
+          close: async () => { closed = true; },
+          abort: async () => {},
+        }),
+      };
+    },
+  };
+  const button = fakeSaveButton();
+  const entry = { name: 'video.mp4', blob: null };
+  const saver = new FileSaver({
+    root: { querySelectorAll: (selector) => (selector === '[data-save-id="1"]' ? [button] : []) },
+    lookup: (id) => (id === 1 ? entry : null),
+  });
+  const destination = await saver.prepare(1);
+  assert.equal(destination.status, 'handle');
+  assert.equal(pickerCalls, 1);
+  assert.equal(written.length, 0, 'choosing a destination must not write the file');
+  entry.blob = new Blob([new Uint8Array([4, 5, 6])]);
+  await saver.save(1);
+  assert.equal(pickerCalls, 1, 'the prepared destination is used without another prompt');
+  assert.equal(closed, true);
+  assert.deepEqual(Buffer.concat(written), Buffer.from([4, 5, 6]));
+  assert.equal(button.textContent, 'Saved');
+});

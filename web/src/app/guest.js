@@ -16,7 +16,7 @@ import { openStagingStore, StorageError } from '../staging/store.js';
 import { createMemoryFileSink } from '../staging/memory.js';
 import { MAX_MEMORY_SINK_BYTES, MAX_SIGNAL_DATA_BYTES } from '../core/limits.js';
 import { PreviewPlayer } from '../preview/player.js';
-import { previewAction, saveAction } from '../preview/entry-actions.js';
+import { fileAction, previewAction, updateFileAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 import { receiveRoom } from './route.js';
@@ -70,15 +70,16 @@ export class GuestController {
     this.session = null;
     this.manifest = null;
     this.fileStates = new Map();
+    this.downloadPreparations = new Set();
     this.retainedFiles = new Map();
     this.downloadedFiles = new Set();
     this.saver = new FileSaver({
       root: this.root,
       lookup: (fileId) => {
         const f = this.manifest?.files.find((x) => x.id === fileId);
+        if (!f) return null;
         const fs = this.fileStates.get(fileId);
-        if (!f || fs?.status !== 'ready' || !(fs.blob instanceof Blob)) return null;
-        return { name: f.name, blob: fs.blob };
+        return { name: f.name, blob: fs?.status === 'ready' && fs.blob instanceof Blob ? fs.blob : null };
       },
       onDownloaded: (fileId) => this.onFileDownloaded(fileId),
       onSaveSettled: (fileId, outcome) => this.onFileSaveSettled(fileId, outcome),
@@ -208,6 +209,56 @@ export class GuestController {
     for (const [id, entry] of this.retainedFiles) out.push({ ...entry.file, id, removed: true });
     out.sort((a, b) => a.id - b.id);
     return out;
+  }
+
+  async startDownload(fileId) {
+    if (this.destroyed || this.downloadPreparations.has(fileId)) return;
+    const file = this.manifest?.files.find((f) => f.id === fileId);
+    const fs = this.fileStates.get(fileId);
+    if (!file || !fs || fs.status !== 'available' || !this.session || !this.transportOnline) return;
+    const session = this.session;
+    this.downloadPreparations.add(fileId);
+    fs.status = 'preparing';
+    this.syncGuestFileRow(fileId);
+    try {
+      // Ask for the destination now, while the click still carries user
+      // activation. Browsers without the picker start transfer only and keep
+      // the manual Save step because native downloads need a fresh gesture.
+      const destination = await this.saver.prepare(fileId);
+      if (destination.status === 'cancelled') {
+        if (this.fileStates.get(fileId) === fs) fs.status = 'available';
+        this.syncGuestFileRow(fileId);
+        return;
+      }
+      if (this.destroyed || this.session !== session || this.fileStates.get(fileId) !== fs
+        || !this.manifest?.files.some((f) => f.id === fileId) || !this.transportOnline) {
+        this.saver.forget(fileId);
+        if (this.fileStates.get(fileId) === fs) fs.status = 'available';
+        this.syncGuestFileRow(fileId);
+        return;
+      }
+      if (!session.requestFile(fileId)) {
+        this.saver.forget(fileId);
+        fs.status = 'available';
+        this.syncGuestFileRow(fileId);
+        return;
+      }
+      fs.status = 'requested';
+      this.syncGuestFileRow(fileId);
+    } finally {
+      this.downloadPreparations.delete(fileId);
+    }
+  }
+
+  onFileAction(fileId) {
+    const file = this.visibleFiles().find((f) => f.id === fileId);
+    if (!file) return;
+    const view = this.guestFileView(file);
+    if (view.ready) {
+      void this.saver.save(fileId);
+    } else if (!view.requested && view.canDownload) {
+      void this.startDownload(fileId);
+    }
   }
 
   onFileDownloaded(fileId) {
@@ -515,6 +566,8 @@ export class GuestController {
   closeWithFiles({ textKey = 'app.sessionClosedFiles', vars = {}, isError = false } = {}) {
     const session = this.session;
     this.player.close(false);
+    this.saver.forgetPrepared();
+    this.downloadPreparations.clear();
     this.session = null;
     this.sessionTicket = null;
     this.clearReconnectTimer();
@@ -601,7 +654,7 @@ export class GuestController {
         this.retainedFiles.clear();
         this.manifest = detail.manifest;
         this.fileStates = new Map();
-        for (const f of this.manifest.files) this.fileStates.set(f.id, { status: 'queued', bytes: 0, blob: null });
+        for (const f of this.manifest.files) this.fileStates.set(f.id, { status: 'available', bytes: 0, blob: null });
         this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: this.manifest.files.reduce((s, f) => s + f.size, 0) };
         this.filePage = 1;
         this.closedNotice = null;
@@ -627,12 +680,14 @@ export class GuestController {
             this.session?.retainRemovedFile(fileId);
           } else {
             this.session?.releaseRemovedFile(fileId);
+            this.saver.forget(fileId);
           }
+          this.downloadPreparations.delete(fileId);
           this.fileStates.delete(fileId);
         }
         const nextStates = new Map();
         for (const f of detail.manifest.files) {
-          nextStates.set(f.id, this.fileStates.get(f.id) || { status: 'queued', bytes: 0, blob: null });
+          nextStates.set(f.id, this.fileStates.get(f.id) || { status: 'available', bytes: 0, blob: null });
         }
         this.manifest = detail.manifest;
         this.fileStates = nextStates;
@@ -655,7 +710,11 @@ export class GuestController {
         this.progress = detail;
         {
           const fs = this.fileStates.get(detail.fileId);
-          if (fs && fs.status !== 'ready') { fs.bytes = detail.bytes; fs.status = 'receiving'; }
+          if (fs && fs.status !== 'ready') {
+            fs.bytes = detail.bytes;
+            if (fs.status === 'available') fs.status = 'requested';
+            if (detail.bytes > 0) fs.status = 'receiving';
+          }
         }
         this.speed.sample(detail.totalBytes || 0, nowMs());
         if (this.phase === 'paused') { this.phase = 'transfer'; this.render(); }
@@ -667,6 +726,7 @@ export class GuestController {
         this.render();
         this.updateProgressUI();
         this.player.refresh(this.previewItems());
+        if (this.saver.hasPrepared(detail.fileId)) void this.saver.save(detail.fileId);
         return;
       }
       case 'paused':
@@ -742,6 +802,8 @@ export class GuestController {
     this.clearReconnectTimer();
     this.retainedFiles.clear();
     this.downloadedFiles.clear();
+    this.saver.forgetPrepared();
+    this.downloadPreparations.clear();
     if (session) session.dispose();
     this.dropRelay();
     this.transportOnline = false;
@@ -800,6 +862,10 @@ export class GuestController {
     const retainedEntry = retained ? this.retainedFiles.get(file.id) : null;
     const fs = retained ? null : this.fileStates.get(file.id);
     const ready = retained ? retainedEntry?.blob instanceof Blob : fs?.status === 'ready' && fs?.blob instanceof Blob;
+    const requested = !ready && !retained && ['preparing', 'requested', 'receiving'].includes(fs?.status);
+    const canDownload = !retained && !ready && !requested
+      && Boolean(this.session && this.transportOnline)
+      && !['closed', 'ended', 'storage'].includes(this.phase);
     const saveState = retained
       ? (ready ? { status: 'saved', progress: 1 } : null)
       : this.saver.get(file.id);
@@ -809,7 +875,7 @@ export class GuestController {
       const total = Number.isFinite(file.size) && file.size > 0 ? file.size : 0;
       ratio = total > 0 ? percent(fs.bytes || 0, total) : 0;
     }
-    return { retained, fs, ready, saveState, ratio };
+    return { retained, fs, ready, requested, canDownload, saveState, ratio };
   }
 
   guestFileStatus(view) {
@@ -819,11 +885,17 @@ export class GuestController {
     if (saveStatus === 'saving') return t('app.fileStatusSaving');
     if (saveStatus === 'error') return t('app.fileStatusSaveFailed');
     if (view.ready) return t('app.fileStatusReady');
-    if (this.phase === 'closed' || this.phase === 'storage') return t('app.fileStatusWaiting');
     const ratio = Math.round(view.ratio * 100);
-    if (this.phase === 'paused') return t('app.fileStatusPaused', { percent: ratio });
-    if (view.fs?.status === 'receiving' || (view.fs?.bytes || 0) > 0) return t('app.fileStatusReceiving', { percent: ratio });
-    return t('app.fileStatusWaiting');
+    if (view.requested) {
+      if (this.phase === 'paused') {
+        return view.ratio > 0 ? t('app.fileStatusPaused', { percent: ratio }) : t('app.fileStatusDownloading', { percent: ratio });
+      }
+      if (view.fs?.status === 'receiving' || (view.fs?.bytes || 0) > 0) {
+        return t('app.fileStatusDownloading', { percent: ratio });
+      }
+      return t('app.fileStatusRequested');
+    }
+    return t('app.fileStatusAvailable');
   }
 
   syncGuestFileRow(fileId) {
@@ -837,6 +909,7 @@ export class GuestController {
     if (status) status.textContent = this.guestFileStatus(view);
     const bar = this.root.querySelector(`[data-guest-bar="${Number(fileId)}"]`);
     if (bar) bar.value = view.ratio;
+    updateFileAction(this.root, fileId, file.name, view);
   }
 
   scheduleProgressUI() {
@@ -1077,10 +1150,9 @@ export class GuestController {
                 type: 'button', class: 'btn btn-small btn-save is-saved', disabled: true,
                 'aria-label': t('app.savedFileAria', { file: file.name }), title: t('app.savedFile'), text: t('app.saved'),
               })
-              : saveAction({
-                id: file.id, name: file.name, ready: view.ready,
-                state: view.saveState,
-                onSave: (id) => { void this.saver.save(id); },
+              : fileAction({
+                id: file.id, name: file.name, view,
+                onAction: (id) => this.onFileAction(id),
               }),
           ),
         ),
