@@ -891,10 +891,9 @@ body.metadata-window-open { overflow: hidden; }
 .preview-player[data-status="error"] .preview-stage { background: radial-gradient(ellipse at 50% 50%, #211713 0, #0c0b08 65%, #050810 100%); }
 .preview-player[data-kind="audio"] .preview-frame { visibility: hidden; }
 .preview-music {
-  position: absolute; z-index: 0; inset: 0; display: none; box-sizing: border-box;
+  position: absolute; z-index: 0; inset: 0; display: none;
   grid-template-columns: repeat(var(--spectrum-bars, 1), minmax(0, 1fr));
-  column-gap: clamp(2px, min(0.55cqw, 1.8cqh), 9px);
-  padding: clamp(10px, 8cqh, 64px) clamp(10px, 4cqw, 48px) clamp(12px, 11cqh, 80px);
+  grid-template-rows: minmax(0, 1fr); column-gap: clamp(1px, min(0.35cqw, 1.2cqh), 6px);
   background:
     linear-gradient(180deg, transparent 0, rgba(25, 118, 252, 0.04) 64%, rgba(25, 118, 252, 0.11) 100%),
     linear-gradient(90deg, rgba(237, 243, 255, 0.035) 0 1px, transparent 1px);

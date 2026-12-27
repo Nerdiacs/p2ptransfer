@@ -1,6 +1,7 @@
 import zlib from 'node:zlib';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test, expect } from './fixtures.js';
 import { buildTiffFile } from '../../web/tests/media-fixtures.mjs';
 import {
@@ -295,9 +296,9 @@ test('completed files offer stable preview and Save actions with isolated media 
   expect(Math.abs(layout.music.height - layout.stage.height)).toBeLessThan(1);
   expect(layout.animation).toBe('none');
   expect(layout.barWidths).toHaveLength(18);
-  expect(layout.firstLeft).toBeGreaterThanOrEqual(layout.music.left);
-  expect(layout.lastRight).toBeLessThanOrEqual(layout.music.right);
-  expect(layout.lastRight - layout.firstLeft).toBeGreaterThan(layout.stage.width * 0.8);
+  expect(Math.abs(layout.firstLeft - layout.music.left)).toBeLessThan(1);
+  expect(Math.abs(layout.lastRight - layout.music.right)).toBeLessThan(1);
+  expect(Math.abs(layout.lastRight - layout.firstLeft - layout.stage.width)).toBeLessThan(1);
   expect(Math.max(...layout.barWidths) - Math.min(...layout.barWidths)).toBeLessThan(1.1);
   expect(Math.max(...layout.gaps) - Math.min(...layout.gaps)).toBeLessThan(0.6);
   expect(Math.min(...layout.barHeights)).toBeGreaterThan(layout.contentHeight - 2);
@@ -429,6 +430,64 @@ test('audio preview still plays with idle bars when the analyzer cannot start', 
   await guest.context.close();
 });
 
+test('mp3 preview fills the stage and animates when runner animation frames are suppressed', async ({ browser, relay }) => {
+  const mp3Path = fileURLToPath(new URL('./fixtures/tone-440.mp3', import.meta.url));
+  const host = await openHost(browser, relay.baseURL);
+  await host.page.locator('input[type=file]').setInputFiles(mp3Path);
+  const acceptAll = host.page.getByRole('button', { name: 'Accept all' });
+  await acceptAll.waitFor({ state: 'visible' });
+  while (await acceptAll.isDisabled()) await host.page.waitForTimeout(25);
+  await acceptAll.click();
+  const link = await waitForLink(host.page);
+
+  const guest = await openPage(browser, relay.baseURL);
+  await guest.context.addInitScript(() => {
+    if (location.pathname !== '/preview') return;
+    window.requestAnimationFrame = () => 0;
+    window.cancelAnimationFrame = () => {};
+  });
+  await acceptClient(host, guest, link);
+  await guest.page.getByRole('button', { name: 'Accept & receive' }).click();
+  await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  await guest.page.locator('.preview-open:not(:disabled)').click();
+  const dialog = guest.page.locator('.preview-player');
+  await expect(dialog).toHaveAttribute('data-status', 'ready', { timeout: 15000 });
+  await expect(dialog).toHaveAttribute('data-kind', 'audio');
+  const frame = guest.page.frames().find((candidate) => new URL(candidate.url()).pathname === '/preview');
+  expect(frame).toBeTruthy();
+  expect(await frame.evaluate(() => requestAnimationFrame(() => {}))).toBe(0);
+  const maxBarScale = () => guest.page.locator('.preview-music-bar').evaluateAll((bars) => Math.max(...bars.map((bar) => {
+    const transform = getComputedStyle(bar).transform;
+    return transform === 'none' ? 1 : new DOMMatrixReadOnly(transform).d;
+  })));
+  expect(await maxBarScale()).toBeLessThan(0.1);
+
+  await guest.page.locator('.preview-play').click();
+  await expect(dialog).toHaveAttribute('data-playing', 'true');
+  await expect.poll(() => frame.evaluate(() => document.querySelector('audio')?.currentTime || 0), { timeout: 10000 })
+    .toBeGreaterThan(0.15);
+  await expect.poll(async () => Math.max(...(await spectrumLevels(guest.page)).slice(0, 10)), { timeout: 10000 })
+    .toBeGreaterThan(0.25);
+  await expect.poll(maxBarScale, { timeout: 10000 }).toBeGreaterThan(0.25);
+
+  const layout = await spectrumLayout(guest.page);
+  expect(Math.abs(layout.music.left - layout.stage.left)).toBeLessThan(1);
+  expect(Math.abs(layout.music.top - layout.stage.top)).toBeLessThan(1);
+  expect(Math.abs(layout.music.width - layout.stage.width)).toBeLessThan(1);
+  expect(Math.abs(layout.music.height - layout.stage.height)).toBeLessThan(1);
+  expect(Math.abs(layout.firstLeft - layout.music.left)).toBeLessThan(1);
+  expect(Math.abs(layout.lastRight - layout.music.right)).toBeLessThan(1);
+  expect(Math.min(...layout.barHeights)).toBeGreaterThan(layout.stage.height - 2);
+  expect(Math.max(...layout.barHeights)).toBeLessThan(layout.stage.height + 2);
+
+  await guest.page.locator('.preview-play').click();
+  await expect(dialog).toHaveAttribute('data-playing', 'false');
+  await expect.poll(async () => Math.max(...(await spectrumLevels(guest.page))), { timeout: 5000 }).toBeLessThan(0.01);
+  await expectNoConsoleErrors([...host.errors, ...guest.errors]);
+  await host.context.close();
+  await guest.context.close();
+});
+
 test('storage write failure stops cleanly without exposing a partial file', async ({ browser, relay }, testInfo) => {
   const dir = testInfo.outputPath('preview-storage');
   fs.mkdirSync(dir, { recursive: true });
@@ -525,9 +584,9 @@ test('preview fills phones and tablets and survives orientation changes', async 
     const visualizer = await spectrumLayout(guest.page);
     expect(Math.abs(visualizer.music.width - visualizer.stage.width)).toBeLessThan(1);
     expect(Math.abs(visualizer.music.height - visualizer.stage.height)).toBeLessThan(1);
-    expect(visualizer.firstLeft).toBeGreaterThanOrEqual(visualizer.music.left);
-    expect(visualizer.lastRight).toBeLessThanOrEqual(visualizer.music.right);
-    expect(visualizer.lastRight - visualizer.firstLeft).toBeGreaterThan(visualizer.stage.width * 0.75);
+    expect(Math.abs(visualizer.firstLeft - visualizer.music.left)).toBeLessThan(1);
+    expect(Math.abs(visualizer.lastRight - visualizer.music.right)).toBeLessThan(1);
+    expect(Math.abs(visualizer.lastRight - visualizer.firstLeft - visualizer.stage.width)).toBeLessThan(1);
     expect(Math.max(...visualizer.barWidths) - Math.min(...visualizer.barWidths)).toBeLessThan(1.1);
     expect(Math.max(...visualizer.gaps) - Math.min(...visualizer.gaps)).toBeLessThan(0.6);
     expect(Math.min(...visualizer.barHeights)).toBeGreaterThan(visualizer.contentHeight - 2);

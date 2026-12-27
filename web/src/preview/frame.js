@@ -24,10 +24,8 @@ let mediaSource = null;
 let analyser = null;
 let spectrumRangesForMedia = null;
 let spectrumBytes = null;
-let spectrumFrame = 0;
-let spectrumLastSent = 0;
-let spectrumToken = 0;
-let spectrumUnavailable = false;
+let spectrumTimer = 0;
+let spectrumAnalysisFailed = false;
 const SILENT_BANDS = new Array(SPECTRUM_BANDS).fill(0);
 
 function post(event) {
@@ -43,110 +41,136 @@ function post(event) {
   } catch { /* frame closing */ }
 }
 
+function disconnectNode(node) {
+  if (!node) return;
+  try { node.disconnect(); } catch { /* already disconnected */ }
+}
+
 function stopSpectrumLoop(publishIdle = false) {
-  if (spectrumFrame) {
-    cancelAnimationFrame(spectrumFrame);
-    spectrumFrame = 0;
+  if (spectrumTimer) {
+    clearInterval(spectrumTimer);
+    spectrumTimer = 0;
   }
-  spectrumLastSent = 0;
   if (publishIdle && port && activeLoadId !== null) {
     post({ type: EVENT_SPECTRUM, bands: SILENT_BANDS });
   }
 }
 
 function closeSpectrumGraph() {
-  spectrumToken += 1;
-  stopSpectrumLoop(false);
-  if (mediaSource) {
-    try { mediaSource.disconnect(); } catch { /* already disconnected */ }
-    mediaSource = null;
-  }
-  if (analyser) {
-    try { analyser.disconnect(); } catch { /* already disconnected */ }
-    analyser = null;
-  }
+  stopSpectrumLoop();
+  disconnectNode(mediaSource);
+  disconnectNode(analyser);
+  mediaSource = null;
+  analyser = null;
   spectrumRangesForMedia = null;
   spectrumBytes = null;
   const context = audioContext;
   audioContext = null;
-  if (context) {
-    try {
-      const closing = context.close();
-      if (closing && typeof closing.catch === 'function') closing.catch(() => {});
-    } catch { /* already closed */ }
+  if (!context) return;
+  context.onstatechange = null;
+  try {
+    const closing = context.close();
+    if (closing && typeof closing.catch === 'function') closing.catch(() => {});
+  } catch { /* already closed */ }
+}
+
+function spectrumActive() {
+  return Boolean(analyser && port && kind === 'audio' && media &&
+    !media.paused && !media.ended && audioContext?.state === 'running');
+}
+
+function publishSpectrum() {
+  if (!spectrumActive()) {
+    stopSpectrumLoop();
+    return;
+  }
+  try {
+    analyser.getByteFrequencyData(spectrumBytes);
+    post({ type: EVENT_SPECTRUM, bands: spectrumLevels(spectrumBytes, spectrumRangesForMedia) });
+  } catch {
+    stopSpectrumLoop();
   }
 }
 
 function startSpectrumLoop() {
-  if (spectrumFrame || !analyser || !port || kind !== 'audio' || !media || media.paused || media.ended) return;
-  const tick = (now) => {
-    spectrumFrame = 0;
-    if (!analyser || !port || kind !== 'audio' || !media || media.paused || media.ended) return;
-    if (!spectrumLastSent || now - spectrumLastSent >= SPECTRUM_INTERVAL_MS) {
-      spectrumLastSent = now;
-      try {
-        analyser.getByteFrequencyData(spectrumBytes);
-        post({ type: EVENT_SPECTRUM, bands: spectrumLevels(spectrumBytes, spectrumRangesForMedia) });
-      } catch {
-        stopSpectrumLoop(false);
-        return;
-      }
-    }
-    spectrumFrame = requestAnimationFrame(tick);
-  };
-  spectrumFrame = requestAnimationFrame(tick);
+  if (spectrumTimer || !spectrumActive()) return;
+  // The audio runner is visually hidden, where browsers may suppress animation
+  // frames. Sampling on a timer keeps levels independent of frame rendering.
+  spectrumTimer = setInterval(publishSpectrum, SPECTRUM_INTERVAL_MS);
 }
 
-async function prepareSpectrum(target) {
-  if (kind !== 'audio' || !target || spectrumUnavailable) return;
-  if (audioContext) {
-    if (!analyser) return; // graph setup is still in flight
-    if (audioContext.state === 'running') {
-      startSpectrumLoop();
-      return;
-    }
-    try {
-      await audioContext.resume();
-      if (audioContext && analyser) startSpectrumLoop();
-    } catch { /* analyzer is optional */ }
-    return;
-  }
-  const AudioCtor = window.AudioContext;
-  if (typeof AudioCtor !== 'function') {
-    spectrumUnavailable = true;
-    return;
-  }
-  const token = spectrumToken;
-  let context;
+function attachSpectrumGraph(context, target) {
+  let node = null;
+  let source = null;
   try {
-    context = new AudioCtor();
-  } catch {
-    spectrumUnavailable = true;
-    return;
-  }
-  audioContext = context;
-  try {
-    await context.resume();
-    if (token !== spectrumToken || audioContext !== context) return;
-    if (kind !== 'audio' || media !== target || context.state !== 'running') throw new Error('spectrum_unavailable');
-    const node = context.createAnalyser();
+    node = context.createAnalyser();
     node.fftSize = SPECTRUM_FFT_SIZE;
     node.smoothingTimeConstant = SPECTRUM_SMOOTHING;
     const ranges = spectrumRanges(context.sampleRate, SPECTRUM_FFT_SIZE, SPECTRUM_BANDS);
-    if (!ranges.length) throw new Error('spectrum_unavailable');
-    const source = context.createMediaElementSource(target);
+    if (!ranges.length) return false;
+    source = context.createMediaElementSource(target);
+    // An element with a media source node always plays through this context.
+    mediaSource = source;
     source.connect(node);
     node.connect(context.destination);
-    mediaSource = source;
     analyser = node;
     spectrumRangesForMedia = ranges;
     spectrumBytes = new Uint8Array(node.frequencyBinCount);
-    if (!target.paused && !target.ended) startSpectrumLoop();
+    return true;
   } catch {
-    if (audioContext !== context) return;
-    spectrumUnavailable = true;
-    closeSpectrumGraph();
+    disconnectNode(node);
+    disconnectNode(source);
+    if (source) {
+      try { source.connect(context.destination); } catch { /* playback may already be audible */ }
+    }
+    analyser = null;
+    spectrumRangesForMedia = null;
+    spectrumBytes = null;
+    return false;
   }
+}
+
+async function prepareSpectrum(target) {
+  if (kind !== 'audio' || !target) return;
+  // A routed media source still needs its context resumed after analyser
+  // setup failed; otherwise playback would go through a suspended context.
+  if (spectrumAnalysisFailed && !mediaSource) return;
+  let context = audioContext;
+  if (!context) {
+    const AudioCtor = window.AudioContext;
+    if (typeof AudioCtor !== 'function') {
+      spectrumAnalysisFailed = true;
+      return;
+    }
+    try {
+      context = new AudioCtor();
+    } catch {
+      spectrumAnalysisFailed = true;
+      return;
+    }
+    audioContext = context;
+    context.onstatechange = () => {
+      if (audioContext !== context) return;
+      if (context.state === 'running') startSpectrumLoop();
+      else stopSpectrumLoop();
+    };
+  }
+  if (context.state !== 'running') {
+    try {
+      await context.resume();
+    } catch {
+      return; // A later play can retry a suspended context.
+    }
+  }
+  if (audioContext !== context || kind !== 'audio' || media !== target || context.state !== 'running') return;
+  if (!analyser) {
+    if (spectrumAnalysisFailed) return;
+    if (!attachSpectrumGraph(context, target)) {
+      spectrumAnalysisFailed = true;
+      return;
+    }
+  }
+  startSpectrumLoop();
 }
 
 function teardown() {
@@ -156,7 +180,7 @@ function teardown() {
   duration = 0;
   seekable = false;
   closeSpectrumGraph();
-  spectrumUnavailable = false;
+  spectrumAnalysisFailed = false;
   if (media) {
     try { if (typeof media.pause === 'function') media.pause(); } catch { /* ignore */ }
     if ('src' in media) {
