@@ -1,3 +1,5 @@
+> **AI assistance:** This project is developed with the assistance of AI.
+
 <p align="center">
   <img src="web/static/pwa/icon-192.png" width="144" height="144" alt="P2PTransfer logo">
 </p>
