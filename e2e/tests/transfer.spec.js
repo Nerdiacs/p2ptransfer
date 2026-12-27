@@ -1404,19 +1404,60 @@ test('the app window keeps margins on big screens and fills phones and tablets',
   await expectNoConsoleErrors(errors);
 });
 
-test('landing background is static when idle and avoids backdrop blur', async ({ page }) => {
+test('landing background animates without stats and avoids backdrop blur', async ({ page }) => {
+  const errors = trackErrors(page);
+  await page.route('**/api/stats', (route) => route.fulfill({
+    status: 503, contentType: 'application/json', body: '{}',
+  }));
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('/');
-  await page.waitForTimeout(350);
-  const first = await page.locator('#bg').evaluate((canvas) => canvas.toDataURL());
-  await page.waitForTimeout(300);
-  const second = await page.locator('#bg').evaluate((canvas) => canvas.toDataURL());
-  expect(second).toBe(first);
+  const canvas = page.locator('#bg');
+  await expect(page.locator('[data-stats-panel]')).toBeHidden();
+  await expect.poll(() => canvas.evaluate((node) => node.toDataURL().length)).toBeGreaterThan(1000);
+  const first = await canvas.evaluate((node) => node.toDataURL());
+  await expect.poll(() => canvas.evaluate((node) => node.toDataURL())).not.toBe(first);
   const filters = await page.locator('.landing *').evaluateAll((nodes) => nodes.map((node) => {
     const style = getComputedStyle(node);
     return style.backdropFilter || style.webkitBackdropFilter || 'none';
   }));
   expect(filters.every((value) => value === 'none')).toBe(true);
+  await expectNoConsoleErrors(errors);
+});
+
+test('landing background stays static when reduced motion is requested', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/');
+  const canvas = page.locator('#bg');
+  await expect.poll(() => canvas.evaluate((node) => node.toDataURL().length)).toBeGreaterThan(1000);
+  const first = await canvas.evaluate((node) => node.toDataURL());
+  await page.waitForTimeout(350);
+  const second = await canvas.evaluate((node) => node.toDataURL());
+  expect(second).toBe(first);
+});
+
+test('landing background does not draw while hidden and resumes when shown', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__backgroundDrawCalls = 0;
+    for (const name of ['fill', 'stroke', 'fillRect']) {
+      const original = CanvasRenderingContext2D.prototype[name];
+      CanvasRenderingContext2D.prototype[name] = function patchedDraw(...args) {
+        window.__backgroundDrawCalls += 1;
+        return original.apply(this, args);
+      };
+    }
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.goto('/');
+  const canvas = page.locator('#bg');
+  await expect.poll(() => page.evaluate(() => window.__backgroundDrawCalls)).toBeGreaterThan(5);
+  await canvas.evaluate((node) => { node.style.display = 'none'; });
+  await page.waitForTimeout(150);
+  const hiddenCalls = await page.evaluate(() => window.__backgroundDrawCalls);
+  await page.waitForTimeout(350);
+  expect(await page.evaluate(() => window.__backgroundDrawCalls)).toBe(hiddenCalls);
+  await canvas.evaluate((node) => { node.style.removeProperty('display'); });
+  await expect.poll(() => page.evaluate(() => window.__backgroundDrawCalls)).toBeGreaterThan(hiddenCalls);
 });
 
 test('window close shows an XP confirmation dialog only on active pages; acknowledgement closes directly', async ({ browser, relay }) => {
