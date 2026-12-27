@@ -1318,7 +1318,7 @@ export class SecureSession {
     this.emit('manifest', { manifest });
   }
 
-  /** Guest explicitly accepts the initial manifest. Later updates apply automatically. */
+  /** Guest accepts the initial manifest after its pre-join acknowledgement. */
   acceptManifest() {
     if (this.role !== 'g' || this.ended || this.manifestState !== 'pending') return false;
     this.manifestState = 'accepted';

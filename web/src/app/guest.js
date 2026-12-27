@@ -604,8 +604,12 @@ export class GuestController {
         for (const f of this.manifest.files) this.fileStates.set(f.id, { status: 'queued', bytes: 0, blob: null });
         this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: this.manifest.files.reduce((s, f) => s + f.size, 0) };
         this.filePage = 1;
-        this.phase = 'manifest';
         this.closedNotice = null;
+        if (!this.session || !this.session.acceptManifest()) {
+          this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.unavailable', vars: {}, isError: false });
+          return;
+        }
+        this.phase = 'transfer';
         this.render();
         this.updateBg();
         this.updateProgressUI();
@@ -708,14 +712,6 @@ export class GuestController {
     }
   }
 
-  acceptManifest() {
-    if (!this.session || this.phase !== 'manifest') return;
-    if (!this.session.acceptManifest()) return;
-    this.phase = 'transfer';
-    this.render();
-    this.updateBg();
-  }
-
   finishTerminal({ titleKey, bodyKey, vars = {}, isError = false }) {
     const session = this.session;
     this.player.close(false);
@@ -769,8 +765,6 @@ export class GuestController {
       case 'joining': mode = 'joining'; clients = 1; break;
       case 'waiting': mode = 'waiting'; clients = 1; break;
       case 'connecting': mode = 'connecting'; clients = 1; break;
-      case 'manifest':
-        mode = 'verifying'; clients = 1; break;
       case 'transfer':
         if (!files.length) mode = 'waiting';
         else mode = 'transferring';
@@ -824,7 +818,6 @@ export class GuestController {
     if (saveStatus === 'saved') return t('app.saved');
     if (saveStatus === 'saving') return t('app.fileStatusSaving');
     if (saveStatus === 'error') return t('app.fileStatusSaveFailed');
-    if (this.phase === 'manifest') return t('app.fileStatusApproval');
     if (view.ready) return t('app.fileStatusReady');
     if (this.phase === 'closed' || this.phase === 'storage') return t('app.fileStatusWaiting');
     const ratio = Math.round(view.ratio * 100);
@@ -1007,7 +1000,6 @@ export class GuestController {
       case 'paused':
       case 'storage': this.renderSession(); break;
       case 'closed': this.renderClosed(); break;
-      case 'manifest': this.renderManifest(); break;
       case 'ended': this.renderTerminal(); break;
       default:
         this.screen(this.renderWorkspace([el('div', { class: 'guest-center' }, el('p', { class: 'muted', text: t('app.loading') }))]));
@@ -1126,23 +1118,6 @@ export class GuestController {
     const pager = this.renderPager(page, pages);
     if (pager) panel.append(pager);
     return panel;
-  }
-
-  renderManifest() {
-    const files = this.manifest?.files || [];
-    const overlays = [];
-    if (!this.transportOnline) overlays.push(this.calloutBox(t('app.connectionInterrupted'), 'warn'));
-    const controls = [
-      el('button', {
-        type: 'button', class: 'btn btn-primary btn-small',
-        text: t(files.length ? 'app.manifestAccept' : 'app.manifestConnect'), onclick: () => this.acceptManifest(),
-      }),
-    ];
-    this.screen(this.renderWorkspace([
-      this.guestHeader(),
-      this.renderGuestFilesPanel(files, controls),
-    ], overlays));
-    this.updateProgressUI();
   }
 
   renderSession() {

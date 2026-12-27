@@ -173,7 +173,7 @@ async function spectrumLayout(page) {
 async function acceptClient(host, guest, link) {
   await joinAsGuest(host.page, guest.page, link);
   await host.page.locator('.client-row.is-pending').last().getByRole('button', { name: 'Accept', exact: true }).click();
-  await guest.page.getByRole('button', { name: 'Accept files' }).waitFor({ state: 'visible', timeout: 25000 });
+  await expect(guest.page.locator('[data-guest-path]')).toContainText('Direct connection', { timeout: 25000 });
 }
 
 async function guestGeometry(page) {
@@ -221,29 +221,16 @@ test('completed files offer stable preview and Save actions with isolated media 
   await expect(host.page.locator('.preview-player')).toHaveCount(0);
   await expect(hostPreview).toBeFocused();
 
-  // The guest sees every accepted file before transferring, with actions disabled and no geometry jumps later.
+  // Automatically accepted files expose stable preview and Save actions once verified.
   await expect(guest.page.locator('[data-guest-id]')).toHaveCount(3);
-  await expect(guest.page.locator('.btn-save:disabled')).toHaveCount(3);
-  await expect(guest.page.locator('.preview-open:disabled')).toHaveCount(2);
-  await expect(guest.page.locator('li.transfer-row', { hasText: 'scan.tiff' }).locator('.preview-open')).toHaveCount(0);
-  const before = await guestGeometry(guest.page);
-  expect(before.every((row) => row.previewAfterBadge && row.previewOnRight)).toBe(true);
-
-  await guest.page.getByRole('button', { name: 'Accept files' }).click();
-  await expect(guest.page.locator('li.transfer-row.is-complete').first()).toBeVisible({ timeout: 30000 });
+  await expect(guest.page.locator('li.transfer-row.is-complete')).toHaveCount(3, { timeout: 30000 });
   await expect(guest.page.locator('.btn-save-ready')).toHaveCount(3);
   await expect(guest.page.locator('.btn-save:disabled')).toHaveCount(0);
   await expect(guest.page.locator('.preview-open:not(:disabled)')).toHaveCount(2);
+  await expect(guest.page.locator('li.transfer-row', { hasText: 'scan.tiff' }).locator('.preview-open')).toHaveCount(0);
+  await expect(guest.page.getByRole('button', { name: 'Accept files' })).toHaveCount(0);
   const after = await guestGeometry(guest.page);
-  expect(after).toHaveLength(before.length);
-  for (let i = 0; i < before.length; i += 1) {
-    expect(Math.abs(after[i].height - before[i].height)).toBeLessThan(1.1);
-    expect(Math.abs(after[i].width - before[i].width)).toBeLessThan(1.1);
-    expect(Math.abs(after[i].previewLeft - before[i].previewLeft)).toBeLessThan(1.1);
-    expect(Math.abs(after[i].previewWidth - before[i].previewWidth)).toBeLessThan(1.1);
-    expect(Math.abs(after[i].saveRight - before[i].saveRight)).toBeLessThan(1.1);
-    expect(Math.abs(after[i].saveWidth - before[i].saveWidth)).toBeLessThan(1.1);
-  }
+  expect(after.every((row) => row.previewAfterBadge && row.previewOnRight)).toBe(true);
 
   const imageButton = guest.page.locator('li.transfer-row', { hasText: 'photo.png' }).getByRole('button', { name: /Preview photo\.png/ });
   await imageButton.click();
@@ -422,7 +409,6 @@ test('audio preview still plays with idle bars when the analyzer cannot start', 
     Object.defineProperty(window, 'webkitAudioContext', { value: BlockedAudioContext, configurable: true });
   });
   await acceptClient(host, guest, link);
-  await guest.page.getByRole('button', { name: 'Accept files' }).click();
   await expect(guest.page.locator('li.transfer-row.is-complete').first()).toBeVisible({ timeout: 30000 });
   await guest.page.locator('.preview-open:not(:disabled)').click();
   const dialog = guest.page.locator('.preview-player');
@@ -480,7 +466,6 @@ test('storage write failure stops cleanly without exposing a partial file', asyn
     };
   });
   await acceptClient(host, guest, link);
-  await guest.page.getByRole('button', { name: 'Accept files' }).click();
 
   await expect(guest.page.locator('.callout-danger')).toContainText('Browser storage is unavailable', { timeout: 30000 });
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toHaveCount(0);
@@ -514,7 +499,6 @@ test('preview fills phones and tablets and survives orientation changes', async 
     viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true,
   });
   await acceptClient(host, guest, link);
-  await guest.page.getByRole('button', { name: 'Accept files' }).click();
   await expect(guest.page.locator('li.transfer-row.is-complete').first()).toBeVisible({ timeout: 30000 });
   await guest.page.locator('li.transfer-row', { hasText: 'tone.wav' }).locator('.preview-open:not(:disabled)').click();
   const dialog = guest.page.locator('.preview-player');

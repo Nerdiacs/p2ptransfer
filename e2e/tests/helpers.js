@@ -102,11 +102,9 @@ export async function joinAsGuest(host, guest, link) {
   return { hostSas, guestSas };
 }
 
-export async function acceptGuestAndManifest(host, guest) {
+export async function acceptGuest(host, guest) {
   await host.locator('.client-row.is-pending').last().getByRole('button', { name: 'Accept', exact: true }).click();
-  const accept = guest.getByRole('button', { name: 'Accept files' });
-  await accept.waitFor({ state: 'visible', timeout: 25000 });
-  await accept.click();
+  await expect(guest.locator('[data-guest-path]')).toContainText('Direct connection', { timeout: 25000 });
 }
 
 export async function saveGuestFile(guest, name) {
