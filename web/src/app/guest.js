@@ -20,6 +20,7 @@ import { previewAction, saveAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 import { receiveRoom } from './route.js';
+import { renderAcknowledgement } from './ack.js';
 
 const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;
 const CLOSED_BODY = {
@@ -868,6 +869,7 @@ export class GuestController {
   }
 
   windowTitleKey() {
+    if (this.phase === 'intro') return 'app.ackTitle';
     if (this.phase === 'ended') return this.terminal?.titleKey || 'app.endedTitle';
     if (this.phase === 'closed') return 'app.endedTitle';
     if (this.phase === 'transfer' && (this.manifest?.files || []).length === 0) return 'app.waitingFilesTitle';
@@ -880,7 +882,7 @@ export class GuestController {
     const titleKey = this.windowTitleKey();
     setWindowTitle(t(titleKey));
     this.root.append(el('div', { class: 'screen guest-screen' },
-      el('h1', { class: 'sr-only', text: t(titleKey) }),
+      this.phase === 'intro' ? null : el('h1', { class: 'sr-only', text: t(titleKey) }),
       ...children,
     ));
   }
@@ -1014,17 +1016,20 @@ export class GuestController {
   }
 
   renderIntro() {
-    this.screen(this.renderWorkspace([
-      el('div', { class: 'guest-center' },
-        el('div', { class: 'xp-panel state-card guest-intro-card' },
-          el('h2', { text: t('app.guestIntroTitle') }),
-          el('p', { class: 'muted', text: t('app.guestIntroBody') }),
-          el('div', { class: 'actions actions-center' },
-            el('button', { type: 'button', class: 'btn btn-primary', text: t('app.continue'), onclick: () => { void this.beginSetup(); } }),
-          ),
-        ),
-      ),
-    ]));
+    this.screen(...renderAcknowledgement({
+      titleKey: 'app.guestAckTitle',
+      subtitleKey: 'app.guestAckSub',
+      notices: [
+        ['app.guestAckTrustTitle', 'app.guestAckTrust'],
+        ['app.guestAckCodeTitle', 'app.guestAckCode'],
+        ['app.guestAckFilesTitle', 'app.guestAckFiles'],
+        ['app.guestAckIpTitle', 'app.guestAckIp'],
+      ],
+      actions: [
+        el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
+        el('button', { type: 'button', class: 'btn btn-primary', text: t('app.guestAckContinue'), onclick: () => { void this.beginSetup(); } }),
+      ],
+    }));
   }
 
   renderSetup() {

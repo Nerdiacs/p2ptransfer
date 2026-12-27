@@ -26,6 +26,7 @@ import { AnalysisQueue } from './analysis-queue.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 import { MAX_SIGNAL_DATA_BYTES } from '../core/limits.js';
 import { receiveLink } from './route.js';
+import { renderAcknowledgement } from './ack.js';
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EDITABLE = new Set(['idle', 'waiting']);
 
@@ -1401,16 +1402,6 @@ export class HostController {
 
   // ----------------------------------------------------------------- rendering
 
-  head(titleKey, subtitleKey, windowTitleKey = titleKey) {
-    setWindowTitle(t(windowTitleKey));
-    return el('div', { class: 'stage-head' },
-      el('div', {},
-        el('h1', { text: t(titleKey) }),
-        el('p', { class: 'lead-sm', text: t(subtitleKey) }),
-      ),
-    );
-  }
-
   calloutBox(text, kind = 'info') {
     return el('div', { class: `callout callout-${kind}`, role: kind === 'danger' ? 'alert' : 'status' }, text);
   }
@@ -1522,31 +1513,26 @@ export class HostController {
   }
 
   renderDisclaimer() {
-    const item = (titleKey, bodyKey) => el('li', { class: 'notice-item' },
-      el('span', { class: 'notice-icon', 'aria-hidden': 'true', text: '!' }),
-      el('div', {}, el('strong', { text: t(titleKey) }), el('p', { text: t(bodyKey) })),
-    );
-    this.screen(
-      this.head('app.disclaimerTitle', 'app.disclaimerSub', 'app.ackTitle'),
-      el('div', { class: 'xp-panel disclaimer-panel' },
-        el('ul', { class: 'notice-list' },
-          item('app.disclaimerFilesTitle', 'app.disclaimerFiles'),
-          item('app.disclaimerServerTitle', 'app.disclaimerServer'),
-          item('app.disclaimerIpTitle', 'app.disclaimerIp'),
-          item('app.disclaimerLinkTitle', 'app.disclaimerLink'),
-        ),
-        el('div', { class: 'actions' },
-          el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
-          el('button', { type: 'button', class: 'btn btn-primary', text: t('app.disclaimerContinue'), onclick: () => this.continueFromDisclaimer() }),
-        ),
-        this.disclaimerDropBlocked
-          ? el('div', { class: 'callout callout-warn disclaimer-drop-warning', role: 'status' },
-            el('strong', { text: t('app.dropBlockedTitle') }),
-            el('p', { text: t('app.dropBlockedHint') }),
-          )
-          : null,
-      ),
-    );
+    this.screen(...renderAcknowledgement({
+      titleKey: 'app.disclaimerTitle',
+      subtitleKey: 'app.disclaimerSub',
+      notices: [
+        ['app.disclaimerFilesTitle', 'app.disclaimerFiles'],
+        ['app.disclaimerServerTitle', 'app.disclaimerServer'],
+        ['app.disclaimerIpTitle', 'app.disclaimerIp'],
+        ['app.disclaimerLinkTitle', 'app.disclaimerLink'],
+      ],
+      actions: [
+        el('a', { class: 'btn btn-ghost', href: '/', text: t('app.backHome') }),
+        el('button', { type: 'button', class: 'btn btn-primary', text: t('app.disclaimerContinue'), onclick: () => this.continueFromDisclaimer() }),
+      ],
+      footer: this.disclaimerDropBlocked
+        ? el('div', { class: 'callout callout-warn disclaimer-drop-warning', role: 'status' },
+          el('strong', { text: t('app.dropBlockedTitle') }),
+          el('p', { text: t('app.dropBlockedHint') }),
+        )
+        : null,
+    }));
   }
 
   renderSetup() {

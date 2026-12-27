@@ -673,9 +673,6 @@ button { color: inherit; }
 .guest-header-connection .connection-path { font-size: 0.8rem; }
 .guest-header-code { flex: 0 0 auto; flex-wrap: wrap; margin-left: auto; }
 .guest-header-code .sas-compact { gap: 0.3rem 0.45rem; padding: 0.22rem 0.45rem; }
-.guest-intro-card { width: min(100%, 600px); }
-.guest-intro-card .muted { max-width: 42rem; }
-.guest-intro-card .actions { margin-top: 1rem; }
 .sas-compact {
   display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.35rem 0.5rem; padding: 0.3rem 0.5rem;
   border: 1px solid #534829; border-radius: 2px; background: #1b1911;

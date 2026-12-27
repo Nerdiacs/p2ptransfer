@@ -394,10 +394,14 @@ test('guest setup stays key-only and connection state is shown per client after 
   await guest.context.addInitScript(wsCaptureInitScript);
   const guestStarted = Date.now();
   await guest.page.goto(link);
-  await expect(guest.page.getByRole('heading', { name: 'Receive files directly' })).toBeVisible();
+  await expect(guest.page.locator('#window-title')).toHaveText('Acknowledgement');
+  await expect(guest.page.getByRole('heading', { name: 'Before you receive' })).toBeVisible();
+  await expect(guest.page.locator('.notice-item')).toHaveCount(4);
+  await expect(guest.page.locator('.notice-item').first()).toContainText('Receive only from people you trust');
+  await expect(guest.page.getByRole('heading', { name: 'Before you receive', level: 1 })).toHaveCount(1);
   await expect(guest.page.locator('.guest-session-panel')).toHaveCount(0);
   await expect.poll(() => guest.page.evaluate(() => (window.__p2ptransferWsFrames || []).length)).toBe(0);
-  await guest.page.getByRole('button', { name: 'Continue' }).click();
+  await guest.page.getByRole('button', { name: 'I understand - continue' }).click();
   await guest.page.locator('.sas-mini-symbols').waitFor({ state: 'visible', timeout: 15000 });
   expect(Date.now() - guestStarted).toBeLessThan(4000);
   await host.page.locator('.client-row.is-pending').first().waitFor({ state: 'visible' });

@@ -70,7 +70,7 @@ export async function waitForLink(page) {
 }
 
 export async function startGuest(page) {
-  const button = page.getByRole('button', { name: 'Continue' });
+  const button = page.getByRole('button', { name: 'I understand - continue' });
   await button.waitFor({ state: 'visible', timeout: 8000 });
   await button.click();
 }
