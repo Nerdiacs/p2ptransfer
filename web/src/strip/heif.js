@@ -176,12 +176,18 @@ function parseIloc(bytes, box) {
   const lengthSize = data[4] & 0x0f;
   const baseOffsetSize = data[5] >> 4;
   const indexSize = (version === 1 || version === 2) ? (data[5] & 0x0f) : 0;
-  if (offsetSize > 8 || lengthSize > 8 || baseOffsetSize > 8 || indexSize > 8) malformed('heif_iloc');
+  for (const size of [offsetSize, lengthSize, baseOffsetSize, indexSize]) {
+    if (size !== 0 && size !== 4 && size !== 8) malformed('heif_iloc');
+  }
   let pos = 6;
   if (pos + (version < 2 ? 2 : 4) > data.length) malformed('heif_iloc');
   const count = version < 2 ? u16be(data, pos) : u32be(data, pos);
   pos += version < 2 ? 2 : 4;
   if (count > 100000) malformed('heif_iloc');
+  const maxExtents = 100000;
+  const extentFieldBytes = offsetSize + lengthSize
+    + ((version === 1 || version === 2) && indexSize > 0 ? indexSize : 0);
+  let totalExtents = 0;
   const items = [];
   for (let i = 0; i < count; i++) {
     let id;
@@ -197,6 +203,12 @@ function parseIloc(bytes, box) {
     const base = readVar(data, pos, baseOffsetSize, 'heif_iloc'); pos = base.pos;
     if (pos + 2 > data.length) malformed('heif_iloc');
     const extentCount = u16be(data, pos); pos += 2;
+    // Reject zero-byte extent fields before iterating: otherwise a tiny box
+    // with a large extent count spins without consuming input.
+    if (extentCount > 0 && extentFieldBytes === 0) malformed('heif_iloc');
+    if (extentCount > 0 && pos + extentCount * extentFieldBytes > data.length) malformed('heif_iloc');
+    totalExtents += extentCount;
+    if (totalExtents > maxExtents) malformed('heif_iloc');
     const extents = [];
     for (let j = 0; j < extentCount; j++) {
       let index = 0;

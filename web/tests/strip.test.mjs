@@ -7,7 +7,7 @@ import { processWebp } from '../src/strip/webp.js';
 import { detectFormat, extensionMatches, processFormat, MAX_INSPECT_BYTES } from '../src/strip/index.js';
 import { sampleExif, buildTiff, buildJpeg, buildPng, buildWebp, asciiEntry, bytesEntry, ascii } from './fixtures.mjs';
 import {
-  buildGif, buildTiffFile, buildHeif, buildMp3, buildWav, buildAiff, buildFlac,
+  buildGif, buildTiffFile, buildHeif, buildHeifIlocBomb, buildMp3, buildWav, buildAiff, buildFlac,
   buildOggVorbis, buildOggOpus, buildOggTheora, buildOggFlac, buildMp4, buildMkv, buildAvi,
 } from './media-fixtures.mjs';
 
@@ -223,6 +223,9 @@ test('HEIF/AVIF: removes Exif/XMP/thumbnail items and compacts mdat', () => {
   const keep = processFormat(input, 'heif', false);
   assert.equal(keep.output, input);
   assert.throws(() => processFormat(input.slice(0, 24), 'heif', true));
+  // Zero-width iloc extent fields with a large extent count fail closed before
+  // iterating instead of spinning on a tiny crafted file.
+  assert.throws(() => processFormat(buildHeifIlocBomb(), 'heif', true), /heif_iloc/);
 });
 
 test('MP3: removes ID3v2/APEv2/ID3v1 while preserving MPEG audio frames', () => {

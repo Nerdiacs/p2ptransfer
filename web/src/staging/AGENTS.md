@@ -6,3 +6,5 @@ Session-scoped local file staging used only by the receiving guest. No DOM and n
 - Changes to storage lifecycle, scope, or failure handling require updating `SECURITY.md`, `docs/threat-model.md`, and tests. Browser tests inject storage failures through Playwright; no production test hooks.
 
 - The guest controller bounds the memory fallback to `MAX_MEMORY_SINK_BYTES`; larger files require the OPFS staging path and fail closed with the storage screen instead of risking an OOM.
+
+- Lock hardening: OPFS staging requires Web Locks; unavailable or rejected lock requests fail fast as `StorageError('unavailable')` so controllers fall back to bounded memory staging instead of hanging or leaving uncleanable directories. `OpfsFileSink.discard` releases its sink from the store set; tests cover lock rejection/unavailability and sink lifecycle.

@@ -20,3 +20,5 @@ Synchronous, DOM-free metadata parsers/sanitizers used by the analysis worker an
 - `mkv.js`: EBML Matroska/WebM; drops Tags/Attachments/Chapters, Info title/date/file names, blanks MuxingApp/WritingApp, drops Track Name and invalidated SeekHead/Cues/Void/CRC; preserves Clusters; malformed/unknown-size non-segment fails closed.
 - `avi.js`: RIFF AVI/AVIX; drops INFO lists/IDIT/strn/strd/XMP/ID3/unknown; preserves headers/format/movi/idx1; rebuilds sizes.
 - Any parser change needs independent fixture tests (strip, keep, idempotence, malformed/fail-closed) in `web/tests/strip.test.mjs` with builders in `web/tests/fixtures.mjs`/`web/tests/media-fixtures.mjs`, and updates here + metadata/threat-model docs. Never loosen allowlists or send malformed output; never import DOM/worker globals into this folder.
+
+- Parser work budgets: `heif.js` iloc validates field widths, caps total extents and rejects zero-width extent fields before iteration so tiny crafted HEIF files fail closed; tests include `buildHeifIlocBomb`. Keep equivalent count/progress bounds when extending any parser.

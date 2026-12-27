@@ -22,16 +22,27 @@ function locksAvailable() {
 }
 
 async function acquireSessionLock(sessionId) {
-  if (!locksAvailable()) return () => Promise.resolve();
   let enteredResolve;
+  let enteredReject;
+  const entered = new Promise((resolve, reject) => {
+    enteredResolve = resolve;
+    enteredReject = reject;
+  });
   let releaseHold;
-  const entered = new Promise((resolve) => { enteredResolve = resolve; });
   const hold = new Promise((resolve) => { releaseHold = resolve; });
+  let granted = false;
   const pending = navigator.locks.request(lockName(sessionId), () => {
+    granted = true;
     enteredResolve();
     return hold;
-  }).catch(() => {});
-  await entered;
+  }).catch((err) => {
+    if (!granted) enteredReject(err);
+  });
+  try {
+    await entered;
+  } catch (err) {
+    throw new StorageError('unavailable', err);
+  }
   return async () => {
     releaseHold();
     await pending;
@@ -133,7 +144,10 @@ export class OpfsFileSink {
   }
 
   async discard() {
-    if (this.closed && !this.committed) return;
+    if (this.closed && !this.committed) {
+      this.store?.releaseSink?.(this);
+      return;
+    }
     this.closed = true;
     this.buffer = [];
     this.bufferedBytes = 0;
@@ -143,6 +157,7 @@ export class OpfsFileSink {
       try { await writable.abort(); } catch { /* already failed or closed */ }
     }
     await this.store.removeFile(this.name);
+    this.store?.releaseSink?.(this);
   }
 }
 
@@ -171,6 +186,10 @@ class StagingStore {
     try { await this.dir.removeEntry(name); } catch { /* missing or already removed */ }
   }
 
+  releaseSink(sink) {
+    this.sinks.delete(sink);
+  }
+
   async close() {
     if (this.closed) return;
     this.closed = true;
@@ -185,6 +204,10 @@ class StagingStore {
 export async function openStagingStore() {
   const storage = typeof navigator !== 'undefined' ? navigator.storage : null;
   if (!storage || typeof storage.getDirectory !== 'function') throw new StorageError('unavailable');
+  // Without Web Locks another tab cannot be excluded from stale cleanup, so
+  // fall back to bounded memory staging instead of leaving plaintext directories
+  // that no later visit will reclaim.
+  if (!locksAvailable()) throw new StorageError('unavailable');
   const id = `s-${bytesToHex(randomBytes(16))}`;
   let releaseLock = () => Promise.resolve();
   try {

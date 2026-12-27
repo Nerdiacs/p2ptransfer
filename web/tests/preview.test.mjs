@@ -5,7 +5,7 @@ import {
   SPECTRUM_BANDS, spectrumRanges, spectrumLevels, normalizeSpectrumLevels, smoothSpectrumLevels,
 } from '../src/preview/spectrum.js';
 import { createMemoryFileSink } from '../src/staging/memory.js';
-import { OpfsFileSink } from '../src/staging/store.js';
+import { OpfsFileSink, openStagingStore, StorageError } from '../src/staging/store.js';
 import { HostController } from '../src/app/host.js';
 import { GuestController } from '../src/app/guest.js';
 
@@ -151,4 +151,35 @@ test('OPFS staging buffers records and writes only at flush boundaries', async (
   assert.equal(closed, true);
   assert.equal(blob.size, 5);
   assert.deepEqual(Array.from(new Uint8Array(await blob.arrayBuffer())), [1, 2, 3, 4, 5]);
+});
+
+test('OPFS staging fails fast when Web Locks rejects or is unavailable', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const timeout = () => new Promise((_, reject) => {
+    const timer = setTimeout(() => reject(new Error('staging_hung')), 1000);
+    timer.unref?.();
+  });
+  try {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        storage: { async getDirectory() { return {}; } },
+        locks: { request: async () => { throw new Error('denied'); } },
+      },
+    });
+    await assert.rejects(
+      Promise.race([openStagingStore(), timeout()]),
+      (err) => err instanceof StorageError && err.code === 'unavailable',
+    );
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { storage: { async getDirectory() { return {}; } } },
+    });
+    await assert.rejects(
+      Promise.race([openStagingStore(), timeout()]),
+      (err) => err instanceof StorageError && err.code === 'unavailable',
+    );
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'navigator', original);
+  }
 });

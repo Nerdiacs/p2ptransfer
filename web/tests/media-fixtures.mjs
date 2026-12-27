@@ -137,6 +137,20 @@ function box(type, payload) {
 function fullBox(type, version, flags, payload) {
   return box(type, [version, flags[0], flags[1], flags[2], ...payload]);
 }
+export function buildHeifIlocBomb() {
+  const infe = fullBox('infe', 2, [0, 0, 0], [...u16(1), ...u16(0), ...ascii('hvc1'), ...ascii('a'), 0]);
+  const iinf = fullBox('iinf', 0, [0, 0, 0], [...u16(1), ...infe]);
+  // Version 1 with zero offset/length field widths and a large extent count.
+  const iloc = fullBox('iloc', 1, [0, 0, 0], [
+    0x00, 0x00, ...u16(1),
+    ...u16(1), ...u16(0), ...u16(0), ...u16(0xffff),
+  ]);
+  const pitm = fullBox('pitm', 0, [0, 0, 0], u16(1));
+  const meta = box('meta', [0, 0, 0, 0, ...iinf, ...iloc, ...pitm]);
+  const ftyp = box('ftyp', [...ascii('heic'), ...u32(0), ...ascii('mif1')]);
+  return cat(ftyp, meta);
+}
+
 export function buildHeif() {
   const itemData = [
     { id: 1, type: 'hvc1', data: bytes('PRIMARY-IMAGE-DATA') },
