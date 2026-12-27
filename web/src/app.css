@@ -378,6 +378,7 @@ button { color: inherit; }
 .action-slot .dropzone { flex: 1 1 auto; height: 100%; margin: 0; padding: 0.45rem 0.8rem; }
 .action-bar { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0.25rem 0.65rem; padding: 0.35rem 0.65rem; overflow: hidden; }
 .action-buttons { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem; }
+.add-files-control { display: inline-flex; align-items: center; }
 .action-bar .select { max-width: 15.5rem; }
 .action-preparing { color: var(--muted); }
 .files-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
@@ -530,7 +531,7 @@ button { color: inherit; }
   color: var(--muted); background: #101521; white-space: nowrap;
 }
 .state-transferring, .state-receiving { color: var(--accent-bright); border-color: var(--accent-line); background: var(--accent-tint); }
-.state-complete, .state-ready { color: #d6f1bb; border-color: #4e682a; background: #182013; }
+.state-complete, .state-ready, .state-saved { color: #d6f1bb; border-color: #4e682a; background: #182013; }
 .state-paused { color: #f0dfb6; border-color: #665831; }
 .state-error, .state-failed { color: #ffc6bc; border-color: #7d3b31; }
 
@@ -549,7 +550,7 @@ button { color: inherit; }
 .verify-card .guest-identity { justify-content: center; margin-bottom: 0.55rem; }
 .guest-complete-head { display: flex; align-items: center; gap: 9px; }
 .guest-complete-head .complete-mark { width: 26px; height: 26px; margin: 0; font-size: 0.86rem; }
-.guest-complete-head h2 { margin: 0; font-size: 1.15rem; }
+.guest-complete-head h2, .guest-complete-head .complete-title { margin: 0; font-size: 1.15rem; font-weight: 800; }
 .panel-sub.guest-wrap { white-space: normal; overflow: visible; max-width: 70ch; }
 .progress-file { font-size: 0.88rem; color: #d8e4f2; overflow-wrap: anywhere; font-family: var(--font-ui); }
 .sas-compact {

@@ -38,7 +38,30 @@ export function summarizeFiles(files) {
   return { count, totalBytes, typeMix };
 }
 
+// Combine per-client states for one shared file. Queued clients count as 0%,
+// verified clients as 100%, and active receivers use their committed bytes.
+export function aggregateFileProgress(size, states) {
+  const list = Array.isArray(states) ? states : [];
+  if (!list.length) return { ratio: 0, done: 0, total: 0, downloading: false };
+  let sum = 0;
+  let done = 0;
+  let downloading = false;
+  for (const state of list) {
+    if (!state) continue;
+    if (state.complete) {
+      sum += 1;
+      done += 1;
+    } else if (Number.isFinite(size) && size > 0) {
+      const bytes = Number.isFinite(state.bytes) ? Math.max(0, state.bytes) : 0;
+      sum += Math.min(1, bytes / size);
+    }
+    if (state.downloading) downloading = true;
+  }
+  return { ratio: Math.max(0, Math.min(1, sum / list.length)), done, total: list.length, downloading };
+}
+
 export class SpeedMeter {
+
   constructor({ windowMs = 3000 } = {}) {
     this.windowMs = Math.max(250, windowMs);
     this.samples = [];

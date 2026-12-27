@@ -11,7 +11,11 @@ import {
   DATA_RECORD_BYTES, FRAME_VERSION, CHANNEL_DATA, MAX_DATA_CHUNK, RECORD_DATA, RECORD_NOISE, RECORD_END,
 } from '../core/frames.js';
 import { MerkleAccumulator } from '../core/merkle.js';
-import { validateManifest } from '../core/manifest.js';
+import {
+  MAX_FILES, MAX_MANIFEST_REV,
+  validateFileStateEntry, validateManifest, validateManifestUpdate,
+  validateManifestTransition,
+} from '../core/manifest.js';
 import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } from '../core/padding.js';
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
@@ -44,8 +48,55 @@ function fail(code) {
   throw new ProtocolError(code);
 }
 
+function validRev(v, min = 1) {
+  return Number.isInteger(v) && v >= min && v <= MAX_MANIFEST_REV;
+}
+
 function validateResumeState(msg) {
-  if (!exactKeys(msg, ['t', 'accepted', 'files']) || typeof msg.accepted !== 'boolean' || !Array.isArray(msg.files)) fail('resume_state');
+  if (!exactKeys(msg, ['t', 'accepted', 'rev', 'files']) || typeof msg.accepted !== 'boolean'
+    || !validRev(msg.rev, 0) || !Array.isArray(msg.files) || msg.files.length > MAX_FILES) fail('resume_state');
+}
+
+function validateManifestOk(msg) {
+  if (!exactKeys(msg, ['t', 'rev']) || !validRev(msg.rev)) fail('manifest_ok_format');
+}
+
+function validateManifestUpdateOk(msg) {
+  if (!exactKeys(msg, ['t', 'rev', 'files']) || !validRev(msg.rev) || !Array.isArray(msg.files) || msg.files.length > MAX_FILES) {
+    fail('manifest_update_format');
+  }
+}
+
+function validateStateEntries(list, code = 'resume_files') {
+  if (!Array.isArray(list) || list.length > MAX_FILES) fail(code);
+  const seen = new Set();
+  const entries = [];
+  for (const raw of list) {
+    let entry;
+    try {
+      entry = validateFileStateEntry(raw);
+    } catch {
+      fail(code);
+    }
+    if (seen.has(entry.id)) fail(code);
+    seen.add(entry.id);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function validateStateList(list, manifest) {
+  const entries = validateStateEntries(list);
+  if (entries.length !== manifest.files.length) fail('resume_files');
+  const states = new Map();
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i];
+    const meta = manifest.files[i];
+    if (entry.id !== meta.id || entry.bytes > meta.size) fail('resume_files');
+    if (entry.verified && entry.bytes !== meta.size) fail('resume_files');
+    states.set(meta.id, { bytes: entry.verified ? meta.size : entry.bytes, epoch: entry.epoch, verified: entry.verified });
+  }
+  return states;
 }
 
 function validateAck(msg) {
@@ -66,6 +117,7 @@ export class SecureSession {
    * @param {(data:string)=>boolean} opts.sendSignal
    * @param {(type:string, detail:object)=>void} opts.onEvent
    * @param {Array<{id:number,name:string,size:number,root:string,blob:Blob}>} [opts.files] host only
+   * @param {number} [opts.revision] host only initial manifest revision
    * @param {'balanced'|'strong'|'off'} [opts.paddingMode]
    * @param {(fileId:number,size:number)=>Promise<{append(chunk:Uint8Array):Promise<void>,commit():Promise<Blob>,discard():Promise<void>}>} [opts.createFileSink] guest receiver sink factory
    */
@@ -100,6 +152,11 @@ export class SecureSession {
     this.hostFiles = new Map();
     this.manifestAccepted = false;
     this.guestFiles = new Map();
+    this.guestRev = 0;
+    this.initialOfferedRevs = new Set();
+    this.initialPendingSync = false;
+    this.pendingUpdate = null;
+    this.resumeSent = false;
     this.paused = false;
     this.pauseRequested = false;
     this.pendingResume = false;
@@ -107,17 +164,111 @@ export class SecureSession {
     // Guest state
     this.manifestState = 'none'; // none | pending | accepted | declined
     this.guestFiles = new Map();
+    this.highestFileId = 0;
+    this.removedFiles = new Map();
 
     if (this.role === 'h') {
       const list = Array.isArray(opts.files) ? opts.files : [];
       const meta = list.map((f) => ({ id: f.id, name: f.name, size: f.size, root: f.root }));
-      const manifest = validateManifest({ t: 'manifest', files: meta });
+      const manifest = validateManifest({ t: 'manifest', rev: opts.revision ?? 1, files: meta });
       this.manifest = manifest;
       for (const f of list) {
         if (!(f.blob instanceof Blob) || f.blob.size !== f.size) throw new Error('host file mismatch');
         this.hostFiles.set(f.id, f.blob);
       }
     }
+  }
+
+  /** Host: publish a newer shared file snapshot to this client session. */
+  updateFiles(manifest, files) {
+    if (this.role !== 'h' || this.ended) return false;
+    const canonical = validateManifest(manifest);
+    const list = Array.isArray(files) ? files : [];
+    if (list.length !== canonical.files.length) throw new Error('host file mismatch');
+    const byId = new Map(canonical.files.map((f) => [f.id, f]));
+    const blobs = new Map();
+    for (const f of list) {
+      const meta = byId.get(f.id);
+      if (!meta || f.name !== meta.name || f.size !== meta.size || f.root !== meta.root) throw new Error('host manifest mismatch');
+      if (!(f.blob instanceof Blob) || f.blob.size !== f.size) throw new Error('host file mismatch');
+      blobs.set(f.id, f.blob);
+    }
+    if (this.manifest && canonical.rev <= this.manifest.rev) {
+      if (canonical.rev === this.manifest.rev && JSON.stringify(canonical) === JSON.stringify(this.manifest)) return false;
+      throw new Error('manifest revision regression');
+    }
+    if (this.manifest) validateManifestTransition(this.manifest, canonical, this.manifest.files.reduce((m, f) => Math.max(m, f.id), 0));
+    this.manifest = canonical;
+    this.hostFiles = blobs;
+    this._onTargetChanged();
+    return true;
+  }
+
+  _isSyncing() {
+    return Boolean(this.pendingUpdate) || (this.manifestAccepted && this.guestRev !== this.manifest?.rev);
+  }
+
+  _onTargetChanged() {
+    if (this.ended || this.role !== 'h') return;
+    const t = this.t;
+    if (!t || t.closed || !t.authenticated) return;
+    if (!this.manifestAccepted || this.initialPendingSync) {
+      if (!this.initialOfferedRevs.has(this.manifest.rev)) void this._sendManifest(t);
+      return;
+    }
+    if (t.runner) this._cancelRunner(t);
+    this._pumpManifestSync(t);
+  }
+
+  _pumpManifestSync(t) {
+    if (this.ended || this.role !== 'h' || !t || t !== this.t || t.closed || !t.authenticated || !this.manifestAccepted) return;
+    if (this.pendingUpdate) return;
+    if (this.guestRev === this.manifest.rev) {
+      this._afterSynced(t);
+      return;
+    }
+    if (this.guestRev > this.manifest.rev) {
+      this._fatal('manifest_state');
+      return;
+    }
+    if (t.runner) this._cancelRunner(t);
+    const target = this.manifest;
+    this.pendingUpdate = target;
+    void this._queueControl(t, { t: 'manifest_update', rev: target.rev, files: target.files });
+  }
+
+  _afterSynced(t) {
+    if (this.ended || t !== this.t || t.closed || !this.manifestAccepted || !t.authenticated) return;
+    if (this.paused) {
+      if (this.pendingResume) {
+        if (!this.resumeSent) {
+          this.resumeSent = true;
+          void this._queueControl(t, { t: 'resume_please' });
+        }
+      } else {
+        void this._queueControl(t, { t: 'paused' });
+      }
+      return;
+    }
+    this._maybeMarkComplete();
+    if (this.completed) return;
+    this._emitHostProgress(null, null);
+    this._startRunner(t);
+  }
+
+  _maybeMarkComplete() {
+    if (!this.manifestAccepted || this.guestRev !== this.manifest.rev) return false;
+    const allVerified = this.manifest.files.every((f) => this.guestFiles.get(f.id)?.verified === true);
+    if (!allVerified) {
+      this.completed = false;
+      return false;
+    }
+    if (!this.completed) {
+      this.completed = true;
+      this._emitHostProgress(null, null);
+      this.emit('complete', {});
+    }
+    return true;
   }
 
   emit(type, detail = {}) {
@@ -435,9 +586,14 @@ export class SecureSession {
     this.authCount += 1;
     this.emit('transport', { state: 'online' });
     if (this.role === 'h') {
+      this.pendingUpdate = null;
+      this.resumeSent = false;
+      this.initialPendingSync = false;
       if (this.authCount === 1) {
         this.manifestAccepted = false;
+        this.guestRev = 0;
         this.guestFiles = new Map();
+        this.initialOfferedRevs = new Set();
         void this._sendManifest(t);
       }
       // Later transports wait for the guest's authenticated resume_state.
@@ -447,8 +603,9 @@ export class SecureSession {
   }
 
   async _sendManifest(t) {
-    if (t.closed || t !== this.t) return;
-    await this._queueControl(t, this.manifest);
+    if (this.ended || t.closed || t !== this.t || !t.authenticated) return;
+    this.initialOfferedRevs.add(this.manifest.rev);
+    await this._queueControl(t, { t: 'manifest', rev: this.manifest.rev, files: this.manifest.files });
   }
 
   async _sendResumeState(t) {
@@ -541,6 +698,7 @@ export class SecureSession {
       switch (object.t) {
         case 'resume_state': this._handleResumeState(t, object); return;
         case 'manifest_ok': this._handleManifestOk(t, object); return;
+        case 'manifest_update_ok': this._handleManifestUpdateOk(t, object); return;
         case 'ack': this._handleAck(t, object); return;
         case 'file_done': this._handleFileDone(t, object); return;
         case 'decline':
@@ -559,7 +717,8 @@ export class SecureSession {
       }
     }
     switch (object.t) {
-      case 'manifest': this._handleManifest(t, object); return;
+      case 'manifest': return this._handleManifest(t, object);
+      case 'manifest_update': return this._handleManifestUpdate(t, object);
       case 'paused':
         if (!exactKeys(object, ['t'])) fail('paused_format');
         this.emit('paused', {});
@@ -584,16 +743,98 @@ export class SecureSession {
   // --------------------------------------------------------------- host state
 
   _handleManifestOk(t, object) {
-    if (!exactKeys(object, ['t'])) fail('manifest_ok_format');
-    if (this.manifestAccepted) fail('manifest_ok_state');
+    validateManifestOk(object);
+    if (!this.initialOfferedRevs.has(object.rev) || object.rev > this.manifest.rev) fail('manifest_ok_state');
+    if (this.manifestAccepted) {
+      // A stale manifest_ok can cross a list replacement sent while the
+      // guest was reviewing an earlier snapshot. Treat a higher offered
+      // revision from that sequence as the pending guest's consent.
+      if (!this.initialPendingSync || object.rev <= this.guestRev) fail('manifest_ok_state');
+      this.guestRev = object.rev;
+      this.guestFiles = new Map();
+      if (this.guestRev === this.manifest.rev) {
+        this.initialPendingSync = false;
+        this.paused = false;
+        this.pauseRequested = false;
+        this.pendingResume = false;
+        this.resumeSent = false;
+        this.completed = false;
+        for (const f of this.manifest.files) this.guestFiles.set(f.id, { bytes: 0, epoch: 0, verified: false });
+        this._startRunner(t);
+      } else if (!this.initialOfferedRevs.has(this.manifest.rev)) {
+        void this._sendManifest(t);
+      }
+      return;
+    }
     this.manifestAccepted = true;
-    this.guestFiles = new Map();
+    this.guestRev = object.rev;
     this.paused = false;
     this.pauseRequested = false;
     this.pendingResume = false;
-    for (const f of this.manifest.files) this.guestFiles.set(f.id, { bytes: 0, epoch: 0, verified: false });
+    this.resumeSent = false;
+    this.completed = false;
+    this.guestFiles = new Map();
     this.emit('manifest-accepted', { resumed: false });
-    this._startRunner(t);
+    if (this.guestRev === this.manifest.rev) {
+      this.initialPendingSync = false;
+      for (const f of this.manifest.files) this.guestFiles.set(f.id, { bytes: 0, epoch: 0, verified: false });
+      this._startRunner(t);
+    } else {
+      // The host list changed while the guest was reviewing an older snapshot.
+      this.initialPendingSync = true;
+      if (!this.initialOfferedRevs.has(this.manifest.rev)) void this._sendManifest(t);
+    }
+  }
+
+  _handleManifestUpdateOk(t, object) {
+    validateManifestUpdateOk(object);
+    let states;
+    if (this.pendingUpdate) {
+      const pending = this.pendingUpdate;
+      if (object.rev !== pending.rev || object.files.length !== pending.files.length) fail('manifest_update_state');
+      try {
+        states = validateStateList(object.files, pending);
+      } catch {
+        fail('manifest_update_files');
+      }
+      this.guestFiles = states;
+      this.guestRev = pending.rev;
+      this.pendingUpdate = null;
+      if (this.guestRev !== this.manifest.rev) {
+        this._pumpManifestSync(t);
+        return;
+      }
+      this.initialPendingSync = false;
+    } else if (this.initialPendingSync && this.initialOfferedRevs.has(object.rev)) {
+      // Guest accepted an older revision, then auto-applied the replacement
+      // manifest the host had already sent before seeing that acceptance.
+      if (object.rev > this.manifest.rev) fail('manifest_update_state');
+      if (object.rev < this.manifest.rev) return;
+      if (object.files.length !== this.manifest.files.length) fail('manifest_update_state');
+      try {
+        states = validateStateList(object.files, this.manifest);
+      } catch {
+        fail('manifest_update_files');
+      }
+      this.guestFiles = states;
+      this.guestRev = object.rev;
+      this.initialPendingSync = false;
+    } else {
+      fail('manifest_update_state');
+    }
+    const allVerified = this.manifest.files.every((f) => states.get(f.id)?.verified === true);
+    if (allVerified) {
+      this.paused = false;
+      this.pauseRequested = false;
+      this.pendingResume = false;
+      this.resumeSent = false;
+      this._maybeMarkComplete();
+      this._emitHostProgress(null, null);
+      return;
+    }
+    this.completed = false;
+    this._emitHostProgress(null, null);
+    this._afterSynced(t);
   }
 
   _handleResumeState(t, object) {
@@ -603,45 +844,79 @@ export class SecureSession {
       if (object.files.length !== 0) fail('resume_state');
       this.manifestAccepted = false;
       this.guestFiles = new Map();
+      this.guestRev = 0;
+      this.pendingUpdate = null;
+      this.initialPendingSync = false;
       this.pendingResume = false;
+      this.resumeSent = false;
+      this.completed = false;
+      this.initialOfferedRevs = new Set();
       void this._sendManifest(t);
       return;
     }
-    if (object.files.length !== this.manifest.files.length) fail('resume_files');
-    const files = new Map();
-    for (let i = 0; i < object.files.length; i++) {
-      const entry = object.files[i];
-      const meta = this.manifest.files[i];
-      if (!exactKeys(entry, ['id', 'verified', 'bytes', 'epoch']) || entry.id !== meta.id || typeof entry.verified !== 'boolean' || !uint(entry.bytes) || entry.bytes > meta.size || !uint(entry.epoch) || entry.epoch > 0xffffffff) {
-        fail('resume_files');
-      }
-      if (entry.verified && entry.bytes !== meta.size) fail('resume_files');
-      files.set(meta.id, { bytes: entry.bytes, epoch: entry.epoch, verified: entry.verified });
+    const entries = validateStateEntries(object.files);
+    if (object.rev > this.manifest.rev) fail('resume_rev');
+    if (object.rev < this.manifest.rev) {
+      if (object.rev === 0) fail('resume_rev');
+      const wasAccepted = this.manifestAccepted;
+      this.manifestAccepted = true;
+      this.guestRev = object.rev;
+      this.guestFiles = new Map();
+      this.initialPendingSync = false;
+      this.resumeSent = false;
+      if (!wasAccepted) this.emit('manifest-accepted', { resumed: true });
+      // If a manifest_update is already in flight, wait for its ok before
+      // deciding whether another newer snapshot still has to be sent.
+      if (!this.pendingUpdate) this._pumpManifestSync(t);
+      return;
     }
+    if (object.rev === 0) fail('resume_rev');
+    const states = validateStateList(entries, this.manifest);
     const wasAccepted = this.manifestAccepted;
     this.manifestAccepted = true;
-    this.guestFiles = files;
+    this.guestRev = object.rev;
+    this.guestFiles = states;
+    this.pendingUpdate = null;
+    this.initialPendingSync = false;
+    this.resumeSent = false;
     if (!wasAccepted) this.emit('manifest-accepted', { resumed: true });
+    const allVerified = this.manifest.files.every((f) => states.get(f.id)?.verified === true);
+    if (allVerified) {
+      this.paused = false;
+      this.pauseRequested = false;
+      this.pendingResume = false;
+      this._maybeMarkComplete();
+      this._emitHostProgress(null, null);
+      return;
+    }
     if (this.paused) {
       if (this.pendingResume) {
         this.pendingResume = false;
         this.paused = false;
         this.emit('resumed', {});
+        this._emitHostProgress(null, null);
+        this._startRunner(t);
       } else {
         // Keep the newly reconnected guest in sync with the host's paused UI.
         void this._queueControl(t, { t: 'paused' });
-        return;
       }
-    } else {
-      this.pendingResume = false;
+      return;
     }
+    this.pendingResume = false;
+    this.completed = false;
+    this._emitHostProgress(null, null);
     this._startRunner(t);
   }
 
   _handleAck(t, object) {
     validateAck(object);
     const runner = t.runner;
-    if (!runner || !runner.file) fail('unexpected_ack');
+    if (!runner || !runner.file) {
+      // ACKs sent for records processed just before an update crossed the
+      // channel are harmless while the host is waiting for manifest_update_ok.
+      if (!runner && this._isSyncing()) return;
+      fail('unexpected_ack');
+    }
     if (object.fileId !== runner.file.id || object.epoch !== runner.epoch) fail('ack_epoch');
     if (object.next < runner.acked || object.next > runner.sent) fail('ack_range');
     if (object.bytes < runner.bytes || object.bytes > runner.file.size) fail('ack_bytes');
@@ -654,7 +929,10 @@ export class SecureSession {
   _handleFileDone(t, object) {
     validateFileDone(object);
     const runner = t.runner;
-    if (!runner || !runner.file) fail('unexpected_file_done');
+    if (!runner || !runner.file) {
+      if (!runner && this._isSyncing()) return;
+      fail('unexpected_file_done');
+    }
     if (object.fileId !== runner.file.id || object.epoch !== runner.epoch || runner.fileDoneResolved) fail('file_done_state');
     runner.fileDoneResolved = true;
     runner.resolveFileDone(true);
@@ -664,18 +942,19 @@ export class SecureSession {
   _emitHostProgress(runner, file) {
     let totalBytes = 0;
     let totalSize = 0;
-    for (const f of this.manifest.files) {
+    for (const f of this.manifest?.files || []) {
       totalSize += f.size;
       const gs = this.guestFiles?.get(f.id);
       if (gs?.verified) totalBytes += f.size;
       else if (runner && file && f.id === file.id) totalBytes += Math.min(runner.bytes, f.size);
+      else if (gs) totalBytes += Math.min(gs.bytes, f.size);
     }
     this.emit('progress', { fileId: file?.id ?? 0, bytes: runner?.bytes ?? 0, size: file?.size ?? 0, totalBytes, totalSize });
   }
 
   _startRunner(t) {
     if (this.role !== 'h' || t.closed || t !== this.t || t.runner || !t.authenticated || !this.manifestAccepted) return;
-    if (this.paused || this.completed) return;
+    if (this.paused || this.completed || this._isSyncing()) return;
     const runner = {
       t, cancelled: false, waiters: new Set(), file: null, epoch: 0, key: null, sent: 0, acked: 0,
       bytes: 0, fileDoneResolved: false, resolveFileDone: null, fileDonePromise: null,
@@ -685,6 +964,7 @@ export class SecureSession {
       try {
         for (const file of this.manifest.files) {
           if (runner.cancelled || t.closed || t !== this.t) return;
+          if (this._isSyncing()) return;
           const gs = this.guestFiles.get(file.id);
           if (!gs) fail('state');
           if (gs.verified) continue;
@@ -700,11 +980,9 @@ export class SecureSession {
         this.paused = false;
         this.pauseRequested = false;
         this.pendingResume = false;
-        if (!this.completed) {
-          this._emitHostProgress(null, null);
-          this.completed = true;
-          this.emit('complete', {});
-        }
+        this.resumeSent = false;
+        this._emitHostProgress(null, null);
+        this._maybeMarkComplete();
       } catch (err) {
         if (runner.cancelled || t.closed || t !== this.t) return;
         if (t.runner === runner) t.runner = null;
@@ -851,18 +1129,42 @@ export class SecureSession {
     };
   }
 
-  _handleManifest(t, object) {
-    if (this.manifestState === 'accepted' || this.manifestState === 'declined') fail('manifest_state');
+  _highestId(files) {
+    let highest = this.highestFileId;
+    for (const f of files || []) if (f.id > highest) highest = f.id;
+    return highest;
+  }
+
+  async _handleManifest(t, object) {
+    if (this.manifestState === 'declined') fail('manifest_state');
     let manifest;
     try {
       manifest = validateManifest(object);
     } catch (err) {
       fail(err && typeof err.code === 'string' && /^manifest_/.test(err.code) ? err.code : 'manifest_invalid');
     }
-    if (this.manifestState === 'pending') {
-      if (JSON.stringify(this.manifest) !== JSON.stringify(manifest)) fail('manifest_changed');
+    if (this.manifestState === 'accepted') {
+      if (JSON.stringify(this.manifest) === JSON.stringify(manifest)) return;
+      // The host may have queued a replacement snapshot while we accepted an
+      // older pending one; apply it as the equivalent list update.
+      await this._handleManifestUpdate(t, { t: 'manifest_update', rev: manifest.rev, files: manifest.files });
       return;
     }
+    if (this.manifestState === 'pending') {
+      if (JSON.stringify(this.manifest) === JSON.stringify(manifest)) return;
+      try {
+        validateManifestTransition(this.manifest, manifest, this.highestFileId);
+      } catch (err) {
+        fail(err && typeof err.code === 'string' && /^manifest_/.test(err.code) ? err.code : 'manifest_changed');
+      }
+      this.highestFileId = this._highestId(manifest.files);
+      this.manifest = manifest;
+      this.guestFiles = new Map();
+      for (const f of manifest.files) this.guestFiles.set(f.id, this._newGuestFileState(f));
+      this.emit('manifest', { manifest });
+      return;
+    }
+    this.highestFileId = this._highestId(manifest.files);
     this.manifest = manifest;
     this.manifestState = 'pending';
     this.guestFiles = new Map();
@@ -870,14 +1172,15 @@ export class SecureSession {
     this.emit('manifest', { manifest });
   }
 
-  /** Guest explicitly accepts the manifest. */
+  /** Guest explicitly accepts the initial manifest. Later updates apply automatically. */
   acceptManifest() {
     if (this.role !== 'g' || this.ended || this.manifestState !== 'pending') return false;
     this.manifestState = 'accepted';
+    this.completed = false;
     this.guestFiles = new Map();
     for (const f of this.manifest.files) this.guestFiles.set(f.id, this._newGuestFileState(f));
     const t = this.t;
-    if (t && t.authenticated) void this._queueControl(t, { t: 'manifest_ok' });
+    if (t && t.authenticated) void this._queueControl(t, { t: 'manifest_ok', rev: this.manifest.rev });
     return true;
   }
 
@@ -897,29 +1200,128 @@ export class SecureSession {
     while (this.pendingData.size) await Promise.allSettled(Array.from(this.pendingData));
   }
 
+  _bumpEpochsForUnverified(exceptIds = null) {
+    for (const f of this.manifest.files) {
+      if (exceptIds && exceptIds.has(f.id)) continue;
+      const st = this.guestFiles.get(f.id);
+      if (!st) fail('state_bump');
+      if (st.verified) continue;
+      if (st.epoch >= 0xffffffff) fail('epoch_exhausted');
+      st.epoch += 1;
+      st.recordCount = 0;
+      st.epochStartBytes = st.bytes;
+      st.key = null;
+      st.keyEpoch = -1;
+    }
+  }
+
+  _buildStateList() {
+    return this.manifest.files.map((f) => {
+      const st = this.guestFiles.get(f.id);
+      if (!st) fail('state_list');
+      if (st.verified) return { id: f.id, verified: true, bytes: f.size, epoch: 0 };
+      return { id: f.id, verified: false, bytes: st.bytes, epoch: st.epoch };
+    });
+  }
+
+  _discardRetired(entry) {
+    if (!entry) return;
+    const sink = entry.state?.sink;
+    if (entry.state) {
+      entry.state.sink = null;
+      entry.state.blob = null;
+    }
+    if (sink) void Promise.resolve(sink.discard()).catch(() => {});
+  }
+
+  /** Guest app: keep a verified removed file whose local download must remain available. */
+  retainRemovedFile(fileId) {
+    const entry = this.removedFiles.get(fileId);
+    if (entry) entry.retained = true;
+  }
+
+  /** Guest app: release a verified removed file that was not downloaded (or whose save failed). */
+  releaseRemovedFile(fileId) {
+    const entry = this.removedFiles.get(fileId);
+    if (!entry) return;
+    this.removedFiles.delete(fileId);
+    this._discardRetired(entry);
+  }
+
+  async _handleManifestUpdate(t, object) {
+    if (this.role !== 'g' || this.manifestState !== 'accepted') fail('manifest_state');
+    let update;
+    try {
+      update = validateManifestUpdate(object, this.manifest, this.highestFileId);
+    } catch (err) {
+      fail(err && typeof err.code === 'string' && /^manifest_/.test(err.code) ? err.code : 'manifest_invalid');
+    }
+    await this._settlePendingData();
+    if (this.ended || t.closed || t !== this.t) return;
+    const previous = this.manifest;
+    const next = { t: 'manifest', rev: update.rev, files: update.files };
+    const prevById = new Map(previous.files.map((f) => [f.id, f]));
+    const nextById = new Map(next.files.map((f) => [f.id, f]));
+    const added = next.files.filter((f) => !prevById.has(f.id)).map((f) => f.id);
+    const removed = previous.files.filter((f) => !nextById.has(f.id)).map((f) => f.id);
+    for (const id of removed) {
+      const st = this.guestFiles.get(id);
+      if (!st) fail('state_remove');
+      this.guestFiles.delete(id);
+      if (!st.verified) {
+        const sink = st.sink;
+        st.sink = null;
+        st.merkle = null;
+        if (sink) {
+          try { await sink.discard(); } catch { /* removed partial data is discarded best-effort */ }
+        }
+      } else {
+        this.removedFiles.set(id, { state: st, retained: false });
+      }
+    }
+    for (const f of next.files) {
+      if (!prevById.has(f.id)) {
+        this.guestFiles.set(f.id, this._newGuestFileState(f));
+      }
+    }
+    // Existing unverified files resume in a fresh epoch; new files start at 0.
+    this.manifest = next;
+    this._bumpEpochsForUnverified(new Set(added));
+    this.highestFileId = this._highestId(next.files);
+    if (added.length > 0) this.completed = false;
+    const stateList = this._buildStateList();
+    this.emit('manifest-update', { manifest: next, added, removed });
+    for (const id of removed) {
+      const entry = this.removedFiles.get(id);
+      if (entry && !entry.retained) {
+        this.removedFiles.delete(id);
+        this._discardRetired(entry);
+      }
+    }
+    if (this.ended || t.closed || t !== this.t) return;
+    await this._queueControl(t, { t: 'manifest_update_ok', rev: next.rev, files: stateList });
+    if (this.ended) return;
+    const allVerified = next.files.every((f) => this.guestFiles.get(f.id)?.verified === true);
+    if (allVerified) {
+      if (!this.completed) {
+        this.completed = true;
+        this.emit('complete', {});
+      }
+    } else {
+      this.completed = false;
+    }
+  }
+
   async _buildResumeState() {
     // An old transport may still be writing its last authenticated chunk when
     // the replacement transport authenticates. Resume only after that write
     // settles so the reported offset matches the staged bytes.
     await this._settlePendingData();
-    if (this.ended || !this.manifest || this.manifestState !== 'accepted') return { t: 'resume_state', accepted: false, files: [] };
-    const files = [];
-    for (const f of this.manifest.files) {
-      const st = this.guestFiles.get(f.id);
-      if (!st) fail('state');
-      if (st.verified) {
-        files.push({ id: f.id, verified: true, bytes: f.size, epoch: 0 });
-      } else {
-        if (st.epoch >= 0xffffffff) fail('epoch_exhausted');
-        st.epoch += 1;
-        st.recordCount = 0;
-        st.epochStartBytes = st.bytes;
-        st.key = null;
-        st.keyEpoch = -1;
-        files.push({ id: f.id, verified: false, bytes: st.bytes, epoch: st.epoch });
-      }
+    if (this.ended || !this.manifest || this.manifestState !== 'accepted') {
+      return { t: 'resume_state', accepted: false, rev: this.manifest?.rev ?? 0, files: [] };
     }
-    return { t: 'resume_state', accepted: true, files };
+    this._bumpEpochsForUnverified();
+    return { t: 'resume_state', accepted: true, rev: this.manifest.rev, files: this._buildStateList() };
   }
 
   _guestProgress(file, st) {
@@ -946,7 +1348,7 @@ export class SecureSession {
     let st = null;
     for (const f of this.manifest.files) {
       const s = this.guestFiles.get(f.id);
-      if (!s) fail('state');
+      if (!s) fail('state_data');
       if (!s.verified) {
         file = f;
         st = s;
@@ -1015,7 +1417,8 @@ export class SecureSession {
         this._storageFailure();
         return;
       }
-      st.sink = null;
+      // Keep the committed sink reference so a later host removal can delete
+      // un-downloaded staged bytes; no more data is appended after commit.
       st.merkle = null;
       st.blob = blob;
       st.verified = true;
@@ -1062,6 +1465,11 @@ export class SecureSession {
     }
   }
 
+  _discardRemovedFiles() {
+    for (const entry of this.removedFiles.values()) this._discardRetired(entry);
+    this.removedFiles.clear();
+  }
+
   _storageFailure() {
     if (this.ended) return;
     this.ended = true;
@@ -1069,6 +1477,7 @@ export class SecureSession {
     const t = this.t;
     if (t) this._cancelRunner(t);
     this._discardUnverifiedSinks();
+    this._discardRemovedFiles();
     this._teardownTransport(t);
     this.emit('storage-error');
   }
@@ -1091,7 +1500,10 @@ export class SecureSession {
     const t = this.t;
     if (!t || !t.authenticated) return false;
     this.pendingResume = true;
-    void this._queueControl(t, { t: 'resume_please' });
+    if (this.guestRev === this.manifest.rev && !this.pendingUpdate) {
+      this.resumeSent = true;
+      void this._queueControl(t, { t: 'resume_please' });
+    }
     return true;
   }
 
@@ -1101,6 +1513,7 @@ export class SecureSession {
     this.ended = true;
     this._cancelRetry();
     this._discardUnverifiedSinks();
+    this._discardRemovedFiles();
     const t = this.t;
     if (t) this._cancelRunner(t);
     if (t && t.authenticated) await this._queueControl(t, { t: 'bye' });
@@ -1112,12 +1525,14 @@ export class SecureSession {
   dispose() {
     if (this.ended) {
       this._discardUnverifiedSinks();
+      this._discardRemovedFiles();
       this._teardownTransport(this.t);
       return;
     }
     this.ended = true;
     this._cancelRetry();
     this._discardUnverifiedSinks();
+    this._discardRemovedFiles();
     this._teardownTransport(this.t);
   }
 
@@ -1126,6 +1541,7 @@ export class SecureSession {
     this.ended = true;
     this._cancelRetry();
     this._discardUnverifiedSinks();
+    this._discardRemovedFiles();
     this._teardownTransport(this.t);
     this.emit(event, detail);
   }
@@ -1140,6 +1556,7 @@ export class SecureSession {
     this.ended = true;
     this._cancelRetry();
     this._discardUnverifiedSinks();
+    this._discardRemovedFiles();
     const t = this.t;
     if (t) this._cancelRunner(t);
     const finish = () => {

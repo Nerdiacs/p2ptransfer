@@ -6,14 +6,14 @@ import { brandLogo } from './brand.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
 import { setWindowTitle, errorText } from './chrome.js';
-import { SpeedMeter, summarizeFiles } from './metrics.js';
+import { SpeedMeter, aggregateFileProgress, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
 import { RelaySocket } from '../net/signaling.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../net/retry.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
-import { sanitizeFilename } from '../core/manifest.js';
+import { MAX_FILES, MAX_MANIFEST_REV, sanitizeFilename, validateManifest } from '../core/manifest.js';
 import { SecureSession } from '../protocol/session.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction } from '../preview/entry-actions.js';
@@ -72,6 +72,9 @@ export class HostController {
     this.terminal = null;
     this.files = [];
     this.nextKey = 1;
+    this.nextFileId = 1;
+    this.manifestRev = 0;
+    this.sharedManifest = null;
     this.requestSeq = 0;
     this.paddingMode = 'balanced';
     this.stripDefault = true;
@@ -90,7 +93,6 @@ export class HostController {
     this.clients = new Map();
     this.clientSeq = 0;
     this.transferFiles = [];
-    this.transferLocked = false;
     this.player = new PreviewPlayer();
     this.speed = new SpeedMeter();
     this.destroyed = false;
@@ -158,7 +160,47 @@ export class HostController {
   }
 
   isEditable() {
-    return EDITABLE.has(this.phase) && !this.transferLocked;
+    return EDITABLE.has(this.phase) && !this.terminal;
+  }
+
+  sharedFiles() {
+    return this.files.filter((f) => f.shareAccepted && f.status === 'ready' && f.result && f.result.blob instanceof Blob);
+  }
+
+  canShareMore(entry = null) {
+    let count = 0;
+    for (const f of this.files) {
+      if (f !== entry && f.shareAccepted && f.status === 'ready' && f.result && f.result.blob instanceof Blob) count += 1;
+    }
+    return count < MAX_FILES;
+  }
+
+  markShared(entry) {
+    if (!entry) return;
+    if (!entry.fileId) {
+      if (this.nextFileId > 0xffffffff) throw new Error('file_id_exhausted');
+      entry.fileId = this.nextFileId;
+      this.nextFileId += 1;
+    }
+    entry.shareAccepted = true;
+  }
+
+  clientFileTotals(c) {
+    let sent = 0;
+    let total = 0;
+    let done = 0;
+    for (const f of this.transferFiles) {
+      const fs = c.fileStates.get(f.id);
+      if (!fs) continue;
+      total += f.size;
+      if (fs.status === 'complete' || c.status === 'complete') {
+        sent += f.size;
+        done += 1;
+      } else {
+        sent += Math.min(f.size, Number.isFinite(fs.bytes) ? Math.max(0, fs.bytes) : 0);
+      }
+    }
+    return { sent, total, done, totalFiles: this.transferFiles.length };
   }
 
   totalSize() {
@@ -167,10 +209,7 @@ export class HostController {
 
   totalSentBytes() {
     let total = 0;
-    for (const c of this.progressClients()) {
-      if (c.status === 'complete') total += c.progress.totalSize || 0;
-      else total += c.progress.totalBytes || 0;
-    }
+    for (const c of this.progressClients()) total += this.clientFileTotals(c).sent;
     return total;
   }
 
@@ -180,11 +219,32 @@ export class HostController {
     let sent = 0;
     let total = 0;
     for (const c of accepted) {
-      const size = c.progress.totalSize || this.totalSize();
-      total += size;
-      sent += c.status === 'complete' ? size : Math.min(size, c.progress.totalBytes || 0);
+      const counts = this.clientFileTotals(c);
+      total += counts.total;
+      sent += counts.sent;
     }
     return total > 0 ? percent(sent, total) : 0;
+  }
+
+  fileProgressInfo(file) {
+    const states = [];
+    for (const c of this.progressClients()) {
+      const fs = c.fileStates.get(file.id);
+      if (!fs) continue;
+      states.push({
+        complete: fs.status === 'complete' || c.status === 'complete',
+        bytes: fs.bytes || 0,
+        downloading: c.status === 'transfer' && fs.status === 'transferring',
+      });
+    }
+    return aggregateFileProgress(file.size, states);
+  }
+
+  fileStateInfo(info) {
+    if (info.total > 0 && info.done === info.total) return { cls: 'file-state state-complete', text: t('app.fileVerified') };
+    if (info.downloading) return { cls: 'file-state state-transferring', text: t('app.fileDownloading') };
+    if (info.done > 0) return { cls: 'file-state state-transferring', text: t('app.fileClientsDone', { done: info.done, total: info.total }) };
+    return { cls: 'file-state state-queued', text: t('app.fileQueued') };
   }
 
   shouldGuardExit() {
@@ -358,6 +418,64 @@ export class HostController {
     this.onFilesChanged();
   }
 
+  syncSharedManifest() {
+    if (this.destroyed) return;
+    const source = this.files.filter((f) => f.shareAccepted && f.status === 'ready' && f.result && f.result.blob instanceof Blob);
+    if (source.length > MAX_FILES) return;
+    for (const entry of source) {
+      if (!entry.fileId) {
+        if (this.nextFileId > 0xffffffff) return;
+        entry.fileId = this.nextFileId;
+        this.nextFileId += 1;
+      }
+    }
+    source.sort((a, b) => a.fileId - b.fileId);
+    const items = source.map((entry) => ({
+      id: entry.fileId, name: entry.result.name, size: entry.result.size, root: entry.result.root, blob: entry.result.blob,
+    }));
+    const meta = items.map(({ id, name, size, root }) => ({ id, name, size, root }));
+    if (this.sharedManifest && JSON.stringify(this.sharedManifest.files) === JSON.stringify(meta)) return;
+    if (this.manifestRev >= MAX_MANIFEST_REV) return;
+    this.manifestRev += 1;
+    let manifest;
+    try {
+      manifest = validateManifest({ t: 'manifest', rev: this.manifestRev, files: meta });
+    } catch {
+      this.manifestRev -= 1;
+      this.notice = { key: 'app.fileLimitNotice' };
+      return;
+    }
+    this.sharedManifest = manifest;
+    this.transferFiles = items;
+    for (const c of this.clients.values()) {
+      if (!c.accepted) continue;
+      const next = new Map();
+      for (const item of items) {
+        next.set(item.id, c.fileStates.get(item.id) || { status: 'queued', bytes: 0 });
+      }
+      c.fileStates = next;
+      const counts = this.clientFileTotals(c);
+      c.progress = {
+        ...c.progress, fileId: 0, size: 0, bytes: 0, totalBytes: counts.sent, totalSize: counts.total,
+      };
+      const hasIncomplete = items.some((item) => next.get(item.id)?.status !== 'complete');
+      if (c.status === 'complete' && hasIncomplete) c.status = c.transportOnline ? 'transfer' : 'connecting';
+      if (c.session) {
+        try {
+          c.session.updateFiles(manifest, items);
+        } catch {
+          const session = c.session;
+          c.session = null;
+          c.status = 'error';
+          c.error = 'manifest_failed';
+          c.transportOnline = false;
+          try { session.dispose(); } catch { /* ignore */ }
+        }
+      }
+    }
+    this.player.refresh(this.previewItems());
+  }
+
   globalStripState() {
     const values = [];
     for (const entry of this.files) {
@@ -422,7 +540,12 @@ export class HostController {
       entry.status = 'ready';
     }
     if (entry.status !== 'ready') return;
-    entry.shareAccepted = true;
+    if (!this.canShareMore(entry)) {
+      this.notice = { key: 'app.fileLimitNotice' };
+      this.render();
+      return;
+    }
+    this.markShared(entry);
     entry.acceptOnReady = false;
     this.onFilesChanged();
   }
@@ -434,15 +557,18 @@ export class HostController {
   acceptAllFiles() {
     if (!this.isEditable() || this.terminal) return;
     let changed = false;
+    let blocked = false;
     for (const entry of this.files) {
       if (entry.shareAccepted || entry.eligible === false) continue;
       if (entry.status === 'ready') {
-        entry.shareAccepted = true;
+        if (!this.canShareMore(entry)) { blocked = true; continue; }
+        this.markShared(entry);
         changed = true;
       }
     }
-    if (changed) {
-      this.notice = null;
+    if (changed || blocked) {
+      if (changed) this.notice = null;
+      if (blocked) this.notice = { key: 'app.fileLimitNotice' };
       this.onFilesChanged();
     }
   }
@@ -478,7 +604,10 @@ export class HostController {
       entry.status = res.needsAck ? 'unack' : 'ready';
       entry.ack = false;
       entry.error = null;
-      if (entry.acceptOnReady && entry.status === 'ready') entry.shareAccepted = true;
+      if (entry.acceptOnReady && entry.status === 'ready') {
+        if (this.canShareMore(entry)) this.markShared(entry);
+        else this.notice = { key: 'app.fileLimitNotice' };
+      }
       entry.acceptOnReady = false;
     }
     this.onFilesChanged();
@@ -498,8 +627,10 @@ export class HostController {
   }
 
   onFilesChanged() {
+    this.syncSharedManifest();
     this.render();
     this.updateBg();
+    if (this.hasAcceptedClients()) this.updateClientProgressUI();
   }
 
   // ---------------------------------------------------------------- room/relay
@@ -798,10 +929,8 @@ export class HostController {
     }
     this.clients.delete(key);
     if (!this.hasAcceptedClients()) {
-      this.transferLocked = false;
-      this.transferFiles = [];
       this.speed.reset();
-      this.player.refresh([]);
+      this.player.close(false);
     }
     this.render();
     this.updateBg();
@@ -814,16 +943,13 @@ export class HostController {
 
   startClientSession(c) {
     if (!c || c.session || !this.allReady()) return;
-    const items = [];
-    for (let i = 0; i < this.files.length; i++) {
-      const f = this.files[i];
-      if (f.status !== 'ready' || !f.result || !(f.result.blob instanceof Blob)) {
-        c.status = 'error';
-        c.error = 'analysis_failed';
-        this.render();
-        return;
-      }
-      items.push({ id: i + 1, name: f.result.name, size: f.result.size, root: f.result.root, blob: f.result.blob });
+    this.syncSharedManifest();
+    const items = this.transferFiles;
+    if (!this.sharedManifest || !items.length) {
+      c.status = 'error';
+      c.error = 'session_failed';
+      this.render();
+      return;
     }
     let session;
     try {
@@ -831,17 +957,13 @@ export class HostController {
         role: 'h', connection: c.connection, iceServers: this.config.iceServers,
         sendSignal: (data) => this.sendClientSignal(c, data),
         onEvent: (type, detail) => this.onClientEvent(c, type, detail),
-        files: items, paddingMode: this.paddingMode,
+        files: items, revision: this.manifestRev, paddingMode: this.paddingMode,
       });
     } catch {
       c.status = 'error';
       c.error = 'session_failed';
       this.render();
       return;
-    }
-    if (!this.transferLocked) {
-      this.transferLocked = true;
-      this.transferFiles = items.map(({ id, name, size, blob }) => ({ id, name, size, blob }));
     }
     c.session = session;
     c.accepted = true;
@@ -979,7 +1101,7 @@ export class HostController {
     this.clients.clear();
     this.room = null;
     this.identity = null;
-    this.transferLocked = false;
+    this.sharedManifest = null;
     this.transferFiles = [];
     this.speed.reset();
     this.player.close(false);
@@ -994,14 +1116,13 @@ export class HostController {
 
   clientRatio(c) {
     if (c.status === 'complete') return 1;
-    const total = c.progress.totalSize || this.totalSize();
-    return total > 0 ? percent(c.progress.totalBytes || 0, total) : 0;
+    const counts = this.clientFileTotals(c);
+    return counts.total > 0 ? percent(counts.sent, counts.total) : 0;
   }
 
   clientSynced(c) {
-    let done = 0;
-    for (const fs of c.fileStates.values()) if (fs.status === 'complete') done += 1;
-    return { done, total: c.fileStates.size || this.transferFiles.length };
+    const counts = this.clientFileTotals(c);
+    return { done: counts.done, total: counts.totalFiles };
   }
 
   acceptedSummary() {
@@ -1011,7 +1132,7 @@ export class HostController {
 
   updateBg() {
     const accepted = this.progressClients();
-    const summary = this.transferLocked ? summarizeFiles(this.transferFiles) : this.acceptedSummary();
+    const summary = this.hasAcceptedClients() ? summarizeFiles(this.transferFiles) : this.acceptedSummary();
     let mode = 'idle';
     if (this.phase === 'preparing') mode = 'connecting';
     else if (this.phase === 'waiting') {
@@ -1054,25 +1175,18 @@ export class HostController {
       const bar = this.root.querySelector(`[data-client-bar="${c.key}"]`);
       if (bar) bar.value = this.clientRatio(c);
     }
-    const scoped = this.progressClients();
-    const acceptedCount = scoped.length;
     for (const f of this.transferFiles) {
+      const info = this.fileProgressInfo(f);
       const node = this.root.querySelector(`[data-transfer-state="${f.id}"]`);
-      if (!node) continue;
-      let done = 0;
-      for (const c of scoped) {
-        if (c.fileStates.get(f.id)?.status === 'complete') done += 1;
+      if (node) {
+        const display = this.fileStateInfo(info);
+        node.textContent = display.text;
+        node.className = display.cls;
       }
-      if (done === acceptedCount && acceptedCount > 0) {
-        node.textContent = t('app.fileVerified');
-        node.className = 'file-state state-complete';
-      } else if (done > 0) {
-        node.textContent = t('app.fileClientsDone', { done, total: acceptedCount });
-        node.className = 'file-state state-transferring';
-      } else {
-        node.textContent = t('app.fileQueued');
-        node.className = 'file-state state-queued';
-      }
+      const bar = this.root.querySelector(`[data-transfer-bar="${f.id}"]`);
+      if (bar) bar.value = String(info.ratio);
+      const row = this.root.querySelector(`[data-transfer-id="${f.id}"]`);
+      if (row) row.classList.toggle('is-complete', info.total > 0 && info.done === info.total);
     }
     this.updateBg();
   }
@@ -1187,11 +1301,10 @@ export class HostController {
   }
 
   renderHostStream() {
-    const accepted = this.hasAcceptedClients();
     return [
       this.renderLinkSlot(),
       this.renderActionSlot(),
-      accepted ? this.renderTransferPanel() : this.renderEditorPanel(),
+      this.renderEditorPanel(),
     ];
   }
 
@@ -1327,6 +1440,7 @@ export class HostController {
           ),
         ),
         el('div', { class: 'action-buttons' },
+          this.renderAddFilesButton(),
           el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.pauseAll'), disabled: !canPause, onclick: () => this.pauseAll() }),
           el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.resumeAll'), disabled: !canResume, onclick: () => this.resumeAll() }),
           el('button', { type: 'button', class: 'btn btn-danger btn-small', text: t('app.endTransfer'), onclick: () => this.endSession() }),
@@ -1350,12 +1464,23 @@ export class HostController {
     return slot;
   }
 
-  renderDropzone() {
+  createFileInput() {
     const input = el('input', { type: 'file', multiple: true, hidden: true, tabindex: '-1', 'aria-hidden': 'true' });
     input.addEventListener('change', () => {
       this.addFiles(input.files);
       input.value = '';
     });
+    return input;
+  }
+
+  renderAddFilesButton() {
+    const input = this.createFileInput();
+    const button = el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.addFiles'), onclick: () => input.click() });
+    return el('span', { class: 'add-files-control' }, button, input);
+  }
+
+  renderDropzone() {
+    const input = this.createFileInput();
     const chooseBtn = el('button', { type: 'button', class: 'btn btn-primary btn-small', text: t('app.chooseFiles') });
     const dropzone = el('div', { class: 'dropzone', role: 'button', tabindex: '0', 'aria-label': t('app.chooseFiles') },
       el('div', { class: 'drop-icon', 'aria-hidden': 'true', text: '↑' }),
@@ -1380,12 +1505,16 @@ export class HostController {
   renderEditorPanel() {
     const panel = el('section', { class: 'xp-panel files-panel' });
     const pending = this.pendingFiles();
-    const canAcceptSome = pending.some((f) => f.status === 'ready' && f.eligible !== false && !f.shareAccepted);
+    const active = this.hasAcceptedClients();
+    const canAcceptSome = pending.some((f) => f.status === 'ready' && f.eligible !== false && !f.shareAccepted && this.canShareMore(f));
     const globalStrip = this.globalStripState();
     panel.append(el('div', { class: 'panel-head files-head' },
       el('div', { class: 'files-head-copy' },
         el('h2', { class: 'section-label', text: t('app.metadataTitle') }),
-        el('p', { class: 'panel-sub', text: pending.length ? t('app.confirmShareHint') : t('app.filesReadyHint') }),
+        el('p', {
+          class: 'panel-sub',
+          text: active ? t('app.filesLiveHint') : pending.length ? t('app.confirmShareHint') : t('app.filesReadyHint'),
+        }),
       ),
       el('div', { class: 'files-head-controls' },
         toggleSwitch({
@@ -1401,59 +1530,58 @@ export class HostController {
         }),
       ),
     ));
-    const { items, page, pages } = this.slicePage(this.files, 'file');
+    const ordered = active
+      ? [...this.files].sort((a, b) => {
+        const ai = a.fileId ?? Number.MAX_SAFE_INTEGER;
+        const bi = b.fileId ?? Number.MAX_SAFE_INTEGER;
+        return ai !== bi ? ai - bi : a.key - b.key;
+      })
+      : this.files;
+    const { items, page, pages } = this.slicePage(ordered, 'file');
     const viewport = el('div', { class: 'paged-viewport', dataset: { fileViewport: '' } });
     if (!items.length) {
       viewport.append(el('p', { class: 'empty muted', text: t('app.noFiles') }));
     } else {
       const list = el('ul', { class: 'file-list' });
-      for (const entry of items) list.append(this.renderFileRow(entry));
+      for (const entry of items) {
+        const shared = active && entry.shareAccepted && entry.fileId && entry.status === 'ready' && entry.result?.blob instanceof Blob;
+        list.append(shared ? this.renderSharedFileRow(entry) : this.renderFileRow(entry));
+      }
       viewport.append(list);
     }
     panel.append(viewport, this.renderPager('file', page, pages));
     return panel;
   }
 
-  renderTransferFiles(items) {
-    const list = el('ul', { class: 'file-list transfer-list' });
-    for (const f of items) {
-      const ext = f.name.includes('.') ? f.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
-      const ready = f.blob instanceof Blob;
-      list.append(el('li', { class: 'file-row transfer-row', dataset: { transferId: f.id } },
-        el('div', { class: 'file-top' },
-          el('div', { class: 'file-info' },
-            el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
-            el('div', { class: 'file-name-wrap' },
-              el('strong', { class: 'file-name', title: f.name, text: f.name }),
-              el('span', { class: 'file-sub', text: formatBytes(f.size, getLocale()) }),
-            ),
-          ),
-          el('div', { class: 'file-row-end' },
-            el('span', { class: 'file-state state-queued', 'data-transfer-state': f.id, text: t('app.fileQueued') }),
-            el('div', { class: 'file-row-buttons' },
-              previewAction({ id: f.id, name: f.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
-            ),
+  renderSharedFileRow(entry) {
+    const file = {
+      id: entry.fileId, name: entry.result.name, size: entry.result.size, blob: entry.result.blob,
+    };
+    const ext = file.name.includes('.') ? file.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
+    const info = this.fileProgressInfo(file);
+    const display = this.fileStateInfo(info);
+    return el('li', { class: `file-row transfer-row${info.total > 0 && info.done === info.total ? ' is-complete' : ''}`, dataset: { transferId: file.id, fileKey: entry.key } },
+      el('div', { class: 'file-top' },
+        el('div', { class: 'file-info' },
+          el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
+          el('div', { class: 'file-name-wrap' },
+            el('strong', { class: 'file-name', title: file.name, text: file.name }),
+            el('span', { class: 'file-sub', text: formatBytes(file.size, getLocale()) }),
           ),
         ),
-      ));
-    }
-    return list;
-  }
-
-  renderTransferPanel() {
-    const panel = el('section', { class: 'xp-panel files-panel' });
-    panel.append(el('div', { class: 'panel-head files-head' },
-      el('div', { class: 'files-head-copy' },
-        el('h2', { class: 'section-label', text: t('app.filesLockedTitle') }),
-        el('p', { class: 'panel-sub', text: t('app.filesLocked') }),
+        el('div', { class: 'file-row-end' },
+          el('span', { class: display.cls, 'data-transfer-state': file.id, text: display.text }),
+          el('div', { class: 'file-row-buttons' },
+            previewAction({ id: file.id, name: file.name, ready: file.blob instanceof Blob, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
+            el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.remove'), onclick: () => this.removeFile(entry.key) }),
+          ),
+        ),
       ),
-      el('span', { class: 'file-count', text: `${this.transferFiles.length}` }),
-    ));
-    const { items, page, pages } = this.slicePage(this.transferFiles, 'file');
-    const viewport = el('div', { class: 'paged-viewport', dataset: { fileViewport: '' } });
-    viewport.append(this.renderTransferFiles(items));
-    panel.append(viewport, this.renderPager('file', page, pages));
-    return panel;
+      el('progress', {
+        class: 'progress file-progress', 'data-transfer-bar': file.id, max: '1', step: 'any',
+        value: String(info.ratio), 'aria-label': t('app.fileProgressLabel', { file: file.name }),
+      }),
+    );
   }
 
   renderClientPanel() {

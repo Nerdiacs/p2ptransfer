@@ -61,6 +61,8 @@ export class GuestController {
     this.session = null;
     this.manifest = null;
     this.fileStates = new Map();
+    this.retainedFiles = new Map();
+    this.downloadedFiles = new Set();
     this.saver = new FileSaver({
       root: this.root,
       lookup: (fileId) => {
@@ -69,6 +71,8 @@ export class GuestController {
         if (!f || fs?.status !== 'ready' || !(fs.blob instanceof Blob)) return null;
         return { name: f.name, blob: fs.blob };
       },
+      onDownloaded: (fileId) => this.onFileDownloaded(fileId),
+      onSaveSettled: (fileId, outcome) => this.onFileSaveSettled(fileId, outcome),
     });
     this.player = new PreviewPlayer();
     this.staging = null;
@@ -168,11 +172,45 @@ export class GuestController {
 
   previewItems() {
     const out = [];
-    for (const f of this.manifest?.files || []) {
-      const fs = this.fileStates.get(f.id);
-      if (fs?.status === 'ready' && fs.blob instanceof Blob) out.push({ id: f.id, name: f.name, blob: fs.blob });
+    for (const f of this.visibleFiles()) {
+      if (f.removed) {
+        const retained = this.retainedFiles.get(f.id);
+        if (retained?.blob instanceof Blob) out.push({ id: f.id, name: f.name, blob: retained.blob });
+      } else {
+        const fs = this.fileStates.get(f.id);
+        if (fs?.status === 'ready' && fs.blob instanceof Blob) out.push({ id: f.id, name: f.name, blob: fs.blob });
+      }
     }
     return out;
+  }
+
+  visibleFiles() {
+    const out = [];
+    for (const f of this.manifest?.files || []) out.push({ ...f, removed: false });
+    for (const [id, entry] of this.retainedFiles) out.push({ ...entry.file, id, removed: true });
+    out.sort((a, b) => a.id - b.id);
+    return out;
+  }
+
+  onFileDownloaded(fileId) {
+    this.downloadedFiles.add(fileId);
+    const retained = this.retainedFiles.get(fileId);
+    if (retained) {
+      retained.pendingSave = false;
+      this.render();
+    }
+  }
+
+  onFileSaveSettled(fileId, outcome) {
+    if (outcome === 'downloaded') return;
+    const retained = this.retainedFiles.get(fileId);
+    if (!retained || this.downloadedFiles.has(fileId)) return;
+    const active = (this.manifest?.files || []).some((f) => f.id === fileId);
+    if (active) return;
+    this.retainedFiles.delete(fileId);
+    this.session?.releaseRemovedFile(fileId);
+    this.render();
+    this.updateProgressUI();
   }
 
   openPreview(fileId, trigger) {
@@ -439,6 +477,8 @@ export class GuestController {
       case 'manifest':
         this.player.close(false);
         this.saver.clear();
+        this.downloadedFiles.clear();
+        this.retainedFiles.clear();
         this.manifest = detail.manifest;
         this.fileStates = new Map();
         for (const f of this.manifest.files) this.fileStates.set(f.id, { status: 'queued', bytes: 0, blob: null });
@@ -449,6 +489,45 @@ export class GuestController {
         this.updateBg();
         this.updateProgressUI();
         return;
+      case 'manifest-update': {
+        const previous = new Map((this.manifest?.files || []).map((f) => [f.id, f]));
+        for (const fileId of detail.removed) {
+          const file = previous.get(fileId);
+          const fs = this.fileStates.get(fileId);
+          if (!file) continue;
+          const downloaded = this.downloadedFiles.has(fileId);
+          const saving = this.saver.isSaving(fileId);
+          if ((downloaded || saving) && fs?.blob instanceof Blob) {
+            this.retainedFiles.set(fileId, { file, blob: fs.blob, pendingSave: saving && !downloaded });
+            this.session?.retainRemovedFile(fileId);
+          } else {
+            this.session?.releaseRemovedFile(fileId);
+          }
+          this.fileStates.delete(fileId);
+        }
+        const nextStates = new Map();
+        for (const f of detail.manifest.files) {
+          nextStates.set(f.id, this.fileStates.get(f.id) || { status: 'queued', bytes: 0, blob: null });
+        }
+        this.manifest = detail.manifest;
+        this.fileStates = nextStates;
+        let totalBytes = 0;
+        let totalSize = 0;
+        for (const f of this.manifest.files) {
+          const fs = this.fileStates.get(f.id);
+          totalSize += f.size;
+          if (fs?.status === 'ready') totalBytes += f.size;
+          else if (fs) totalBytes += Math.min(f.size, fs.bytes || 0);
+        }
+        this.progress = { fileId: 0, bytes: 0, size: 0, totalBytes, totalSize };
+        const hasIncomplete = this.manifest.files.some((f) => this.fileStates.get(f.id)?.status !== 'ready');
+        if (this.phase === 'complete' && hasIncomplete) this.phase = this.transportOnline ? 'transfer' : 'connecting';
+        this.render();
+        this.updateBg();
+        this.updateProgressUI();
+        this.player.refresh(this.previewItems());
+        return;
+      }
       case 'progress':
         this.progress = detail;
         {
@@ -547,6 +626,8 @@ export class GuestController {
     }
     this.dropRelay();
     this.closeStaging();
+    this.retainedFiles.clear();
+    this.downloadedFiles.clear();
     this.transportOnline = false;
     this.peerOnline = false;
     this.phase = 'ended';
@@ -562,6 +643,8 @@ export class GuestController {
     this.session = null;
     this.sessionTicket = null;
     this.clearReconnectTimer();
+    this.retainedFiles.clear();
+    this.downloadedFiles.clear();
     if (session) session.dispose();
     this.dropRelay();
     this.transportOnline = false;
@@ -656,6 +739,7 @@ export class GuestController {
 
   fileLabel(status) {
     if (status === 'ready') return t('app.fileVerified');
+    if (status === 'saved') return t('app.saved');
     if (this.phase === 'storage') return t('app.fileIncomplete');
     if (status === 'receiving') return t('app.fileTransferring');
     return t('app.fileWaiting');
@@ -792,11 +876,14 @@ export class GuestController {
   }
 
   renderGuestFileRow(file, withProgress) {
+    const retained = Boolean(file.removed);
+    const retainedEntry = retained ? this.retainedFiles.get(file.id) : null;
     const fs = this.fileStates.get(file.id);
     const ext = file.name.includes('.') ? file.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
-    const status = fs?.status || 'queued';
-    const ready = status === 'ready' && fs?.blob instanceof Blob;
-    const row = el('li', { class: `file-row transfer-row${ready ? ' is-complete' : ''}`, dataset: { guestId: file.id } },
+    const status = retained ? 'saved' : (fs?.status || 'queued');
+    const ready = retained ? retainedEntry?.blob instanceof Blob : status === 'ready' && fs?.blob instanceof Blob;
+    const ratio = retained ? 1 : this.fileRatio(file);
+    const row = el('li', { class: `file-row transfer-row${ready ? ' is-complete' : ''}${retained ? ' is-retained' : ''}`, dataset: { guestId: file.id } },
       el('div', { class: 'file-top' },
         el('div', { class: 'file-info' },
           el('span', { class: 'file-badge', 'aria-hidden': 'true', text: ext || 'FILE' }),
@@ -809,18 +896,23 @@ export class GuestController {
           el('span', { class: `file-state state-${status}`, 'data-guest-state': file.id, text: this.fileLabel(status) }),
           el('div', { class: 'file-row-buttons' },
             previewAction({ id: file.id, name: file.name, ready, onOpen: (id, trigger) => this.openPreview(id, trigger) }),
-            saveAction({
-              id: file.id, name: file.name, ready,
-              state: this.saver.get(file.id),
-              onSave: (id) => { void this.saver.save(id); },
-            }),
+            retained
+              ? el('button', {
+                type: 'button', class: 'btn btn-small btn-save is-saved', disabled: true,
+                'aria-label': t('app.savedFileAria', { file: file.name }), title: t('app.savedFile'), text: t('app.saved'),
+              })
+              : saveAction({
+                id: file.id, name: file.name, ready,
+                state: this.saver.get(file.id),
+                onSave: (id) => { void this.saver.save(id); },
+              }),
           ),
         ),
       ),
       withProgress
         ? el('progress', {
           class: 'progress file-progress', 'data-guest-bar': file.id, max: '1', step: 'any',
-          value: String(this.fileRatio(file)), 'aria-label': t('app.fileProgressLabel', { file: file.name }),
+          value: String(ratio), 'aria-label': t('app.fileProgressLabel', { file: file.name }),
         })
         : null,
     );
@@ -878,7 +970,7 @@ export class GuestController {
   renderSession() {
     const complete = this.phase === 'complete';
     const storageBlocked = this.phase === 'storage';
-    const files = this.manifest?.files || [];
+    const files = this.visibleFiles();
     const overlays = [];
     if (storageBlocked) {
       overlays.push(el('div', { class: 'callout callout-danger', role: 'alert' },
@@ -906,7 +998,7 @@ export class GuestController {
       ? el('div', { class: 'files-head-copy' },
         el('div', { class: 'guest-complete-head' },
           el('span', { class: 'complete-mark', 'aria-hidden': 'true', text: '✓' }),
-          el('h2', { text: t('app.completeGuestTitle') }),
+          el('strong', { class: 'complete-title', text: t('app.completeGuestTitle') }),
         ),
         el('p', { class: 'panel-sub guest-wrap', text: t('app.completeGuestBody') }),
       )

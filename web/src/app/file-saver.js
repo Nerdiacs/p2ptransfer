@@ -6,9 +6,11 @@ const SAVED_RESET_MS = 1800;
 const ERROR_RESET_MS = 4500;
 
 export class FileSaver {
-  constructor({ root, lookup }) {
+  constructor({ root, lookup, onDownloaded = () => {}, onSaveSettled = () => {} }) {
     this.root = root;
     this.lookup = lookup;
+    this.onDownloaded = onDownloaded;
+    this.onSaveSettled = onSaveSettled;
     this.states = new Map();
     this.aborts = new Map();
     this.timers = new Map();
@@ -16,6 +18,10 @@ export class FileSaver {
 
   get(fileId) {
     return this.states.get(fileId);
+  }
+
+  isSaving(fileId) {
+    return this.states.get(fileId)?.status === 'saving';
   }
 
   clear() {
@@ -59,6 +65,7 @@ export class FileSaver {
     const controller = new AbortController();
     this.aborts.set(fileId, controller);
     this._set(fileId, entry, { status: 'saving', progress: 0 });
+    let outcome = 'cancelled';
     try {
       const result = await saveBlobFile(entry.blob, entry.name, {
         signal: controller.signal,
@@ -71,13 +78,23 @@ export class FileSaver {
         },
       });
       if (this.aborts.get(fileId) !== controller) return;
-      if (result.status === 'saved') this._set(fileId, entry, { status: 'saved', progress: 1 }, SAVED_RESET_MS);
-      else this._set(fileId, entry, { status: 'idle', progress: 0 });
+      if (result.status === 'saved') {
+        outcome = 'downloaded';
+        this._set(fileId, entry, { status: 'saved', progress: 1 }, SAVED_RESET_MS);
+      } else if (result.status === 'started') {
+        outcome = 'downloaded';
+        this._set(fileId, entry, { status: 'saved', progress: 1 }, SAVED_RESET_MS);
+      } else {
+        this._set(fileId, entry, { status: 'idle', progress: 0 });
+      }
+      if (outcome === 'downloaded') this.onDownloaded(fileId);
     } catch {
       if (this.aborts.get(fileId) !== controller) return;
+      outcome = 'error';
       this._set(fileId, entry, { status: 'error', progress: 0 }, ERROR_RESET_MS);
     } finally {
       if (this.aborts.get(fileId) === controller) this.aborts.delete(fileId);
+      this.onSaveSettled(fileId, outcome);
     }
   }
 }

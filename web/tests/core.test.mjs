@@ -11,7 +11,9 @@ import {
   RECORD_DATA, RECORD_NOISE, RECORD_END, MAX_CONTROL_JSON_BYTES,
 } from '../src/core/frames.js';
 import { computeMerkleRoot, computeMerkleRootFromBytes, MerkleAccumulator, rootToB64 } from '../src/core/merkle.js';
-import { sanitizeFilename, validateManifest } from '../src/core/manifest.js';
+import {
+  sanitizeFilename, validateManifest, validateManifestUpdate, validateManifestTransition,
+} from '../src/core/manifest.js';
 import { decoyCount, maxDecoysForBytes, PadPool } from '../src/core/padding.js';
 import { randomBytes, randomId } from '../src/core/encoding.js';
 
@@ -170,22 +172,67 @@ test('filename sanitizer handles traversal, controls, reserved names and byte li
 
 test('manifest validation rejects non-canonical and malformed data', () => {
   const root = rootToB64(randomBytes(32));
-  const good = { t: 'manifest', files: [{ id: 1, name: 'a.txt', size: 3, root }] };
+  const good = { t: 'manifest', rev: 1, files: [{ id: 1, name: 'a.txt', size: 3, root }] };
   assert.deepEqual(validateManifest(good), good);
+  assert.deepEqual(validateManifest({ t: 'manifest', rev: 7, files: [] }), { t: 'manifest', rev: 7, files: [] });
+  assert.equal(validateManifest({ t: 'manifest', rev: 3, files: [{ id: 0xffffffff, name: 'z', size: 0, root }] }).files[0].id, 0xffffffff);
   const bad = [
-    null, [], {}, { t: 'x', files: [] }, { t: 'manifest', files: [] },
-    { t: 'manifest', files: [{ id: 1, name: '../a', size: 1, root }] },
-    { t: 'manifest', files: [{ id: 1, name: 'CON', size: 1, root }] },
-    { t: 'manifest', files: [{ id: 1, name: 'a', size: -1, root }] },
-    { t: 'manifest', files: [{ id: 1, name: 'a', size: 1.5, root }] },
-    { t: 'manifest', files: [{ id: 1, name: 'a', size: 1, root: root.slice(0, 42) }] },
-    { t: 'manifest', files: [{ id: 1, name: 'a', size: 1, root, extra: 1 }] },
-    { t: 'manifest', files: Array.from({ length: 33 }, (_, i) => ({ id: i + 1, name: `f${i}`, size: 0, root })) },
-    JSON.parse(`{"t":"manifest","files":[{"id":1,"name":"a","size":1,"root":"${root}","__proto__":{}}]}`),
+    null, [], {}, { t: 'x', rev: 1, files: [] }, { t: 'manifest', files: [] },
+    { t: 'manifest', rev: 0, files: [] }, { t: 'manifest', rev: 0x100000000, files: [] }, { t: 'manifest', rev: 1.5, files: [] },
+    { t: 'manifest', rev: 1, files: [{ id: 0, name: 'a', size: 1, root }] },
+    { t: 'manifest', rev: 1, files: [{ id: 0x100000000, name: 'a', size: 1, root }] },
+    { t: 'manifest', rev: 1, files: [{ id: 1, name: '../a', size: 1, root }] },
+    { t: 'manifest', rev: 1, files: [{ id: 1, name: 'CON', size: 1, root }] },
+    { t: 'manifest', rev: 1, files: [{ id: 1, name: 'a', size: -1, root }] },
+    { t: 'manifest', rev: 1, files: [{ id: 1, name: 'a', size: 1.5, root }] },
+    { t: 'manifest', rev: 1, files: [{ id: 1, name: 'a', size: 1, root: root.slice(0, 42) }] },
+    { t: 'manifest', rev: 1, files: [{ id: 1, name: 'a', size: 1, root, extra: 1 }] },
+    { t: 'manifest', rev: 1, files: Array.from({ length: 33 }, (_, i) => ({ id: i + 1, name: `f${i}`, size: 0, root })) },
+    JSON.parse(`{"t":"manifest","rev":1,"files":[{"id":1,"name":"a","size":1,"root":"${root}","__proto__":{}}]}`),
   ];
   for (const value of bad) assert.throws(() => validateManifest(value));
   // Duplicate ids.
-  assert.throws(() => validateManifest({ t: 'manifest', files: [{ id: 1, name: 'a', size: 0, root }, { id: 1, name: 'b', size: 0, root }] }));
+  assert.throws(() => validateManifest({ t: 'manifest', rev: 1, files: [{ id: 1, name: 'a', size: 0, root }, { id: 1, name: 'b', size: 0, root }] }));
+});
+
+test('manifest updates are immutable, append-only, monotonic and never reuse ids', () => {
+  const root = rootToB64(randomBytes(32));
+  const another = rootToB64(randomBytes(32));
+  const prev = { t: 'manifest', rev: 1, files: [
+    { id: 2, name: 'a.txt', size: 3, root },
+    { id: 5, name: 'b.txt', size: 4, root: another },
+  ] };
+  const update = { t: 'manifest_update', rev: 2, files: [
+    { id: 5, name: 'b.txt', size: 4, root: another },
+    { id: 9, name: 'c.txt', size: 0, root },
+  ] };
+  assert.deepEqual(validateManifestUpdate(update, prev, 5), update);
+  assert.deepEqual(validateManifestUpdate({ t: 'manifest_update', rev: 4, files: [] }, prev, 5), { t: 'manifest_update', rev: 4, files: [] });
+  assert.throws(() => validateManifestUpdate({ t: 'manifest_update', rev: 1, files: update.files }, prev, 5));
+  assert.throws(() => validateManifestUpdate({ t: 'manifest_update', rev: 2, files: prev.files }, prev, 5));
+  assert.throws(() => validateManifestUpdate({ t: 'manifest_update', rev: 2, files: [
+    { id: 2, name: 'changed.txt', size: 3, root }, { id: 5, name: 'b.txt', size: 4, root: another },
+  ] }, prev, 5));
+  assert.throws(() => validateManifestUpdate({ t: 'manifest_update', rev: 2, files: [
+    { id: 5, name: 'b.txt', size: 4, root: another }, { id: 2, name: 'a.txt', size: 3, root },
+  ] }, prev, 5));
+  // Reusing a removed id or adding before surviving entries is rejected.
+  assert.throws(() => validateManifestUpdate({ t: 'manifest_update', rev: 2, files: [
+    { id: 1, name: 'new.txt', size: 0, root },
+  ] }, prev, 5));
+  assert.throws(() => validateManifestUpdate({ t: 'manifest_update', rev: 2, files: [
+    { id: 9, name: 'new.txt', size: 0, root },
+    { id: 2, name: 'a.txt', size: 3, root }, { id: 5, name: 'b.txt', size: 4, root: another },
+  ] }, prev, 5));
+  // highestSeen also blocks reuse after earlier removals.
+  const emptied = { t: 'manifest', rev: 3, files: [] };
+  assert.deepEqual(validateManifestTransition(prev, { t: 'manifest', rev: 2, files: [] }, 5).removed, 2);
+  assert.throws(() => validateManifestUpdate({ t: 'manifest_update', rev: 4, files: [
+    { id: 5, name: 'reused.txt', size: 0, root },
+  ] }, emptied, 5));
+  assert.throws(() => validateManifestUpdate({ t: 'manifest', rev: 4, files: [
+    { id: 10, name: 'first.txt', size: 0, root }, { id: 9, name: 'second.txt', size: 0, root },
+  ] }, emptied, 5));
 });
 
 test('padding counts vary with randomness and stay bounded', () => {

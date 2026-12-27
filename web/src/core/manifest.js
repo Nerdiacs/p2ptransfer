@@ -4,6 +4,10 @@ const MAX_NAME_BYTES = 200;
 const EXT_MAX_BYTES = 24;
 const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 
+export const MAX_FILES = 32;
+export const MAX_FILE_ID = 0xffffffff;
+export const MAX_MANIFEST_REV = 0xffffffff;
+
 function utf8Length(text) {
   return utf8(text).length;
 }
@@ -48,8 +52,6 @@ export function sanitizeFilename(input) {
   return name;
 }
 
-const MAX_FILES = 32;
-
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -59,20 +61,20 @@ function exactKeys(obj, keys) {
   return own.length === keys.length && keys.every((k) => Object.hasOwn(obj, k));
 }
 
-// Validates an untrusted manifest and returns a fresh canonical object.
-// Throws an Error with a stable code for the UI.
-export function validateManifest(value) {
-  const fail = (code) => {
-    const err = new Error(code);
-    err.code = code;
-    throw err;
-  };
-  if (!isRecord(value) || !exactKeys(value, ['t', 'files']) || value.t !== 'manifest') fail('manifest_invalid');
-  if (!Array.isArray(value.files) || value.files.length < 1 || value.files.length > MAX_FILES) fail('manifest_files');
+function fail(code) {
+  const err = new Error(code);
+  err.code = code;
+  throw err;
+}
+
+function parseManifest(value, type) {
+  if (!isRecord(value) || !exactKeys(value, ['t', 'rev', 'files']) || value.t !== type) fail('manifest_invalid');
+  if (!Number.isInteger(value.rev) || value.rev < 1 || value.rev > MAX_MANIFEST_REV) fail('manifest_rev');
+  if (!Array.isArray(value.files) || value.files.length > MAX_FILES) fail('manifest_files');
   const seen = new Set();
   const files = value.files.map((f) => {
     if (!isRecord(f) || !exactKeys(f, ['id', 'name', 'size', 'root'])) fail('manifest_file');
-    if (!Number.isInteger(f.id) || f.id < 1 || f.id > MAX_FILES || seen.has(f.id)) fail('manifest_id');
+    if (!Number.isInteger(f.id) || f.id < 1 || f.id > MAX_FILE_ID || seen.has(f.id)) fail('manifest_id');
     seen.add(f.id);
     if (typeof f.name !== 'string' || utf8Length(f.name) > MAX_NAME_BYTES || sanitizeFilename(f.name) !== f.name) fail('manifest_name');
     if (!Number.isSafeInteger(f.size) || f.size < 0) fail('manifest_size');
@@ -80,5 +82,67 @@ export function validateManifest(value) {
     if (!root || root.length !== 32) fail('manifest_root');
     return { id: f.id, name: f.name, size: f.size, root: f.root };
   });
-  return { t: 'manifest', files };
+  return { t: type, rev: value.rev, files };
+}
+
+// Validates an untrusted manifest and returns a fresh canonical object.
+// Throws an Error with a stable code for the UI.
+export function validateManifest(value) {
+  return parseManifest(value, 'manifest');
+}
+
+// Validates an untrusted single entry used in resume/update state.
+export function validateFileStateEntry(entry) {
+  if (!isRecord(entry) || !exactKeys(entry, ['id', 'verified', 'bytes', 'epoch'])) fail('resume_files');
+  if (!Number.isInteger(entry.id) || entry.id < 1 || entry.id > MAX_FILE_ID || typeof entry.verified !== 'boolean'
+    || !Number.isSafeInteger(entry.bytes) || entry.bytes < 0
+    || !Number.isInteger(entry.epoch) || entry.epoch < 0 || entry.epoch > 0xffffffff) {
+    fail('resume_files');
+  }
+  return { id: entry.id, verified: entry.verified, bytes: entry.bytes, epoch: entry.epoch };
+}
+
+// Validates that next is a legal successor of previous: same revision rules,
+// immutable metadata for surviving IDs, preserved order, and fresh IDs only
+// appended at the end. highestSeen must include every file id ever seen in
+// this session, including removed ones, so an id is never reused.
+export function validateManifestTransition(previous, next, highestSeen = 0) {
+  if (!Number.isInteger(next.rev) || next.rev <= previous.rev || next.rev > MAX_MANIFEST_REV) fail('manifest_rev');
+  const prevById = new Map();
+  let prevMax = 0;
+  for (let i = 0; i < previous.files.length; i += 1) {
+    const f = previous.files[i];
+    prevById.set(f.id, { file: f, index: i });
+    if (f.id > prevMax) prevMax = f.id;
+  }
+  const baseline = Math.max(highestSeen, prevMax);
+  const nextIds = new Set(next.files.map((f) => f.id));
+  let added = 0;
+  let removed = 0;
+  let lastPrevIndex = -1;
+  let lastNewId = baseline;
+  let sawNew = false;
+  for (const f of next.files) {
+    const prev = prevById.get(f.id);
+    if (prev) {
+      if (sawNew || prev.index <= lastPrevIndex) fail('manifest_order');
+      if (f.name !== prev.file.name || f.size !== prev.file.size || f.root !== prev.file.root) fail('manifest_immutable');
+      lastPrevIndex = prev.index;
+    } else {
+      if (f.id <= lastNewId) fail('manifest_reuse');
+      sawNew = true;
+      lastNewId = f.id;
+      added += 1;
+    }
+  }
+  for (const f of previous.files) if (!nextIds.has(f.id)) removed += 1;
+  if (added === 0 && removed === 0) fail('manifest_unchanged');
+  return { added, removed, highestSeen: lastNewId };
+}
+
+// Validates an untrusted manifest_update and returns a fresh canonical object.
+export function validateManifestUpdate(value, previous, highestSeen = 0) {
+  const update = parseManifest(value, 'manifest_update');
+  validateManifestTransition(previous, { ...update, t: 'manifest' }, highestSeen);
+  return update;
 }

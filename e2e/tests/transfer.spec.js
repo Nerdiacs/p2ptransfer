@@ -923,3 +923,158 @@ test('desktop host keeps slots stable and paginates files using available height
   await expectNoConsoleErrors(host.errors);
   await host.context.close();
 });
+
+test('manifest edits replace a pending guest manifest before consent', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const firstPath = writeFixture(dir, 'pending-first.png', buildPng());
+  const secondPath = writeFixture(dir, 'pending-second.png', buildPng());
+  const host = await openHost(browser, relay.baseURL);
+  const guest = await openGuest(browser, relay.baseURL);
+  await host.page.locator('input[type=file]').setInputFiles(firstPath);
+  await acceptAddedFiles(host.page);
+  const link = await waitForLink(host.page);
+  const { hostSas, guestSas } = await joinAsGuest(host.page, guest.page, link);
+  expect(hostSas).toEqual(guestSas);
+  await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
+  await guest.page.getByRole('button', { name: 'Accept & receive' }).waitFor({ state: 'visible', timeout: 25000 });
+  await expect(guest.page.locator('li.transfer-row', { hasText: 'pending-first.png' })).toHaveCount(1);
+
+  // Edit the shared list while the guest is still reviewing the pending manifest.
+  await host.page.locator('input[type=file]').setInputFiles(secondPath);
+  await acceptAddedFiles(host.page);
+  await expect(guest.page.locator('li.transfer-row', { hasText: 'pending-second.png' })).toHaveCount(1, { timeout: 15000 });
+  await host.page.locator('li.transfer-row', { hasText: 'pending-first.png' }).getByRole('button', { name: 'Remove' }).click();
+  await expect(guest.page.locator('li.transfer-row', { hasText: 'pending-first.png' })).toHaveCount(0, { timeout: 15000 });
+  await expect(guest.page.getByRole('button', { name: 'Accept & receive' })).toHaveCount(1);
+  await guest.page.getByRole('button', { name: 'Accept & receive' }).click();
+  await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  const row = guest.page.locator('li.transfer-row', { hasText: 'pending-second.png' });
+  await expect(row).toHaveCount(1);
+  await expect(guest.page.locator('li.transfer-row', { hasText: 'pending-first.png' })).toHaveCount(0);
+  await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 30000 });
+  await expectNoConsoleErrors([...host.errors, ...guest.errors]);
+  await host.context.close();
+  await guest.context.close();
+});
+
+test('host adds and removes files while clients stay connected and downloaded files stay listed', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const firstPath = writeFixture(dir, 'first.png', buildPng());
+  const largeBytes = randomBytes(48 * 1024 * 1024 + 17);
+  const largePath = writeFixture(dir, 'large.bin', largeBytes);
+  const smallBytes = randomBytes(2048);
+  const smallPath = writeFixture(dir, 'small.bin', smallBytes);
+  const host = await openHost(browser, relay.baseURL);
+  const guest = await openGuest(browser, relay.baseURL);
+  await host.context.addInitScript(wsCaptureInitScript);
+  await guest.context.addInitScript(wsCaptureInitScript);
+  await host.page.reload();
+  await passDisclaimer(host.page);
+  await host.page.locator('input[type=file]').setInputFiles(firstPath);
+  await acceptAddedFiles(host.page);
+  const link = await waitForLink(host.page);
+  await joinAndAccept(host.page, guest.page, link);
+  await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+
+  // Add a large file: the guest updates automatically without another consent prompt.
+  await host.page.locator('input[type=file]').setInputFiles(largePath);
+  const largePending = host.page.locator('li.file-row', { hasText: 'large.bin' });
+  await largePending.getByRole('button', { name: 'Send unchanged' }).click();
+  const largeGuest = guest.page.locator('li.transfer-row', { hasText: 'large.bin' });
+  await expect(largeGuest).toBeVisible({ timeout: 15000 });
+  await expect(guest.page.getByRole('button', { name: 'Accept & receive' })).toHaveCount(0);
+  const largeHost = host.page.locator('li.transfer-row', { hasText: 'large.bin' });
+  await expect(largeHost.locator('[data-transfer-state]')).toHaveText('Downloading', { timeout: 15000 });
+  await expect.poll(() => largeHost.locator('[data-transfer-bar]').evaluate((bar) => Number(bar.value))).toBeGreaterThan(0.005);
+  await expect.poll(() => largeGuest.locator('.file-state').innerText()).not.toBe('Waiting');
+
+  // Remove the large file while it is being sent: both sides drop it and partial bytes are discarded.
+  await largeHost.getByRole('button', { name: 'Remove' }).evaluate((button) => button.click());
+  await expect(largeHost).toHaveCount(0);
+  await expect(largeGuest).toHaveCount(0, { timeout: 15000 });
+  await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+
+  // Add another file; the guest receives it, downloads it, and keeps it after the host removes it.
+  await host.page.locator('input[type=file]').setInputFiles(smallPath);
+  const smallPending = host.page.locator('li.file-row', { hasText: 'small.bin' });
+  await smallPending.getByRole('button', { name: 'Send unchanged' }).click();
+  const smallGuest = guest.page.locator('li.transfer-row', { hasText: 'small.bin' });
+  await expect(smallGuest).toBeVisible({ timeout: 15000 });
+  await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 30000 });
+  await expect(smallGuest.locator('.btn-save')).toBeEnabled({ timeout: 15000 });
+  const downloaded = await saveGuestFile(guest.page, 'small.bin');
+  expect(downloaded.data.equals(smallBytes)).toBe(true);
+
+  const smallHost = host.page.locator('li.transfer-row', { hasText: 'small.bin' });
+  await smallHost.getByRole('button', { name: 'Remove' }).click();
+  await expect(smallHost).toHaveCount(0);
+  await expect(smallGuest).toHaveClass(/is-retained/, { timeout: 15000 });
+  await expect(smallGuest.locator('.btn-save')).toBeDisabled();
+  await expect(smallGuest.locator('.btn-save')).toHaveText('Saved');
+  await expect(host.page.locator('li.transfer-row', { hasText: 'first.png' })).toHaveCount(1);
+  await expect(guest.page.locator('li.transfer-row', { hasText: 'first.png' })).toHaveCount(1);
+  const hostFrames = await host.page.evaluate(() => window.__p2pftWsFrames || []);
+  const guestFrames = await guest.page.evaluate(() => window.__p2pftWsFrames || []);
+  const relayTranscript = [...hostFrames, ...guestFrames].join('\n');
+  expect(relayTranscript.length).toBeGreaterThan(100);
+  for (const name of ['first.png', 'large.bin', 'small.bin']) expect(relayTranscript).not.toContain(name);
+  await expectNoConsoleErrors([...host.errors, ...guest.errors]);
+  await host.context.close();
+  await guest.context.close();
+});
+
+test('host file progress averages client progress and resumes synchronized edits after transport loss', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const bytes = randomBytes(12 * 1024 * 1024 + 5);
+  const payloadPath = writeFixture(dir, 'joint.bin', bytes);
+  const host = await openHost(browser, relay.baseURL, { hooks: true });
+  const guest1 = await openGuest(browser, relay.baseURL);
+  const guest2 = await openGuest(browser, relay.baseURL);
+  await guest1.context.addInitScript(transportKillInitScript);
+  await host.page.locator('input[type=file]').setInputFiles(payloadPath);
+  await host.page.locator('li.file-row', { hasText: 'joint.bin' }).getByRole('button', { name: 'Send unchanged' }).click();
+  const link = await waitForLink(host.page);
+  await joinAndAccept(host.page, guest1.page, link);
+  await joinAndAccept(host.page, guest2.page, link);
+  await host.page.waitForFunction(() => {
+    const bars = Array.from(document.querySelectorAll('[data-client-bar]'));
+    return bars.length === 2 && bars.every((bar) => Number(bar.value) > 0.01);
+  }, null, { timeout: 30000 });
+  const pausedClicked = await host.page.evaluate(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Pause all');
+    if (!button || button.disabled) return false;
+    button.click();
+    return true;
+  });
+  expect(pausedClicked).toBe(true);
+  await expect(host.page.getByText('Transfer paused', { exact: true })).toBeVisible({ timeout: 30000 });
+  const clientBars = await host.page.locator('[data-client-bar]').evaluateAll((bars) => bars.map((bar) => Number(bar.value)));
+  const combined = await host.page.locator('[data-transfer-bar]').first().evaluate((bar) => Number(bar.value));
+  const average = clientBars.reduce((sum, value) => sum + value, 0) / clientBars.length;
+  expect(Math.abs(combined - average)).toBeLessThan(0.03);
+
+  // Kill one direct transport, change the list while it reconnects, and verify reconciliation.
+  await guest1.page.evaluate(() => window.__p2pftKillLatestPc());
+  const extraBytes = randomBytes(1024);
+  const extraPath = writeFixture(dir, 'late.bin', extraBytes);
+  await host.page.locator('input[type=file]').setInputFiles(extraPath);
+  await host.page.locator('li.file-row', { hasText: 'late.bin' }).getByRole('button', { name: 'Send unchanged' }).click();
+  const lateHost = host.page.locator('li.transfer-row', { hasText: 'late.bin' });
+  await expect(lateHost).toBeVisible({ timeout: 15000 });
+  await expect(guest1.page.locator('li.transfer-row', { hasText: 'late.bin' })).toHaveCount(1, { timeout: 30000 });
+  await expect(guest2.page.locator('li.transfer-row', { hasText: 'late.bin' })).toHaveCount(1, { timeout: 30000 });
+  await expect(host.page.locator('.client-row.is-offline')).toHaveCount(0, { timeout: 30000 });
+  await host.page.getByRole('button', { name: 'Resume all' }).click();
+  await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 90000 });
+  for (const guest of [guest1, guest2]) {
+    await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 90000 });
+    const payload = await saveGuestFile(guest.page, 'joint.bin');
+    expect(payload.data.equals(bytes)).toBe(true);
+    const late = await saveGuestFile(guest.page, 'late.bin');
+    expect(late.data.equals(extraBytes)).toBe(true);
+  }
+  await expectNoConsoleErrors([...host.errors, ...guest1.errors, ...guest2.errors]);
+  await host.context.close();
+  await guest1.context.close();
+  await guest2.context.close();
+});
