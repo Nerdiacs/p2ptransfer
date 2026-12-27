@@ -12,7 +12,8 @@ import { clientNameFromPublicKey } from '../src/app/client-name.js';
 import { pageSlice, fitPageSize } from '../src/app/pagination.js';
 import { formatCount, parseCount } from '../src/app/format.js';
 import { loadStats, normalizeICEServers, normalizePaddingMode, sessionPaddingMode } from '../src/app/config.js';
-import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../src/net/retry.js';
+import { RELAY_RETRY_LIMITS, SESSION_RECOVERY_LIMITS, relayRetryDelay, sessionRetryDelay } from '../src/net/retry.js';
+import { SessionRecovery } from '../src/net/recovery.js';
 import {
   classifySelectedCandidatePair, connectionPathKey, normalizeConnectionPath,
 } from '../src/net/connection-path.js';
@@ -378,6 +379,96 @@ test('relay retry backoff grows exponentially, applies bounded jitter and caps t
   assert.equal(relayRetryDelay('bad', () => 0.5), 1000);
 });
 
+
+test('session recovery keeps one deadline across signaling retries and closes only once', () => {
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map();
+  let closes = 0;
+  const advance = (ms) => {
+    const target = now + ms;
+    while (true) {
+      let next = null;
+      for (const [id, timer] of timers) {
+        if (timer.at <= target && (!next || timer.at < next.timer.at)) next = { id, timer };
+      }
+      if (!next) break;
+      timers.delete(next.id);
+      now = next.timer.at;
+      next.timer.fn();
+    }
+    now = target;
+  };
+  const recovery = new SessionRecovery({
+    signaling: true,
+    direct: false,
+    now: () => now,
+    setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { at: now + ms, fn }); return id; },
+    clearTimer: (id) => { timers.delete(id); },
+    onClose: () => { closes += 1; },
+  });
+  advance(30_000);
+  recovery.setSignaling(false);
+  recovery.setSignaling(true);
+  assert.equal(closes, 0);
+  advance(29_999);
+  assert.equal(closes, 0);
+  advance(1);
+  assert.equal(closes, 1);
+  recovery.setSignaling(true);
+  recovery.dispose();
+  advance(120_000);
+  assert.equal(closes, 1);
+});
+
+test('session recovery clears only after a stable direct connection and never grants a fresh minute after it drops', () => {
+  let now = 0;
+  let nextId = 1;
+  const timers = new Map();
+  let closes = 0;
+  const advance = (ms) => {
+    const target = now + ms;
+    while (true) {
+      let next = null;
+      for (const [id, timer] of timers) {
+        if (timer.at <= target && (!next || timer.at < next.timer.at)) next = { id, timer };
+      }
+      if (!next) break;
+      timers.delete(next.id);
+      now = next.timer.at;
+      next.timer.fn();
+    }
+    now = target;
+  };
+  const recovery = new SessionRecovery({
+    signaling: true,
+    direct: false,
+    now: () => now,
+    setTimer: (fn, ms) => { const id = nextId++; timers.set(id, { at: now + ms, fn }); return id; },
+    clearTimer: (id) => { timers.delete(id); },
+    onClose: () => { closes += 1; },
+  });
+  advance(5_000);
+  recovery.setDirect(true);
+  advance(SESSION_RECOVERY_LIMITS.stableMs - 1);
+  assert.equal(recovery.directStable, false);
+  advance(1);
+  assert.equal(recovery.directStable, true);
+  recovery.setSignaling(false);
+  advance(SESSION_RECOVERY_LIMITS.windowMs + 5_000);
+  assert.equal(closes, 0);
+  recovery.setDirect(false);
+  assert.equal(closes, 1);
+});
+
+test('session retry backoff uses the shared bounded jittered policy', () => {
+  assert.equal(sessionRetryDelay(1, () => 0.5), SESSION_RECOVERY_LIMITS.baseDelayMs);
+  assert.equal(sessionRetryDelay(3, () => 0.5), 2_000);
+  assert.equal(sessionRetryDelay(20, () => 0.5), SESSION_RECOVERY_LIMITS.maxDelayMs);
+  assert.equal(sessionRetryDelay(1, () => 0), 400);
+  assert.equal(sessionRetryDelay(1, () => 1), 600);
+});
+
 test('padding settings validate config values and map disabled for sessions', () => {
   assert.equal(normalizePaddingMode('disabled'), 'disabled');
   assert.equal(normalizePaddingMode('balanced'), 'balanced');
@@ -630,6 +721,31 @@ test('host file removal updates the manifest without disposing the accepted sess
   assert.equal(client.session, session);
   assert.equal(client.status, 'connecting');
   assert.equal(disposed, 0);
+});
+
+test('host expiry removes the client and tells the relay with a distinct reason', () => {
+  const host = Object.create(HostController.prototype);
+  host.destroyed = false;
+  host.room = { key: 1 };
+  host.relayState = 'online';
+  host.relay = { sent: [], send(msg) { this.sent.push(msg); return true; } };
+  host.speed = { reset() {} };
+  host.player = { close() {} };
+  host.render = () => {};
+  host.updateBg = () => {};
+  let disposed = 0;
+  let recoveryDisposed = 0;
+  const session = { dispose() { disposed += 1; } };
+  const client = {
+    key: 'client-1', id: randomId(), relayKey: 1, accepted: true, peerOnline: false,
+    transportOnline: false, session, recovery: { dispose() { recoveryDisposed += 1; } },
+  };
+  host.clients = new Map([[client.key, client]]);
+  host.expireClient(client, session);
+  assert.deepEqual(host.relay.sent, [{ type: 'expire', client: client.id }]);
+  assert.equal(disposed, 1);
+  assert.equal(recoveryDisposed, 1);
+  assert.equal(host.clients.size, 0);
 });
 
 test('guest relay loss preserves a live direct transport until that transport closes', () => {

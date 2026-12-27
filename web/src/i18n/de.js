@@ -238,6 +238,7 @@ export default {
   'app.endedBody': 'Diese Übertragung ist nicht mehr aktiv.',
   'app.peerEnded': 'Die andere Seite hat die Sitzung beendet.',
   'app.hostEnded': 'Der Host hat die Übertragung beendet.',
+  'app.sessionConnectionLost': 'Die Verbindung konnte nicht wiederhergestellt werden, daher wurde diese Sitzung beendet. Geprüfte Dateien können weiterhin gespeichert werden.',
   'app.sessionClosedFiles': 'Diese Sitzung ist beendet. Geprüfte Dateien können weiterhin gespeichert werden.',
   'app.removedByHost': 'Der Host hat diesen Client aus der Übertragung entfernt.',
   'app.fatalTitle': 'Durch eine Sicherheitsprüfung gestoppt',

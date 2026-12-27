@@ -643,7 +643,7 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
     } catch { /* all relay frames are JSON */ }
   }
   for (const type of types) {
-    expect(['create', 'created', 'join', 'waiting', 'request', 'decision', 'accepted', 'signal', 'complete', 'resumed', 'peer_online', 'peer_offline', 'request_closed', 'remove', 'close', 'error', 'closed']).toContain(type);
+    expect(['create', 'created', 'join', 'waiting', 'request', 'decision', 'accepted', 'signal', 'complete', 'resumed', 'peer_online', 'peer_offline', 'request_closed', 'remove', 'expire', 'close', 'error', 'closed']).toContain(type);
   }
   expect(types.has('signal')).toBe(true);
   expect(completeFrames).toHaveLength(1);

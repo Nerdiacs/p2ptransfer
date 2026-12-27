@@ -9,6 +9,8 @@ import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
 import { RelaySocket, RELAY_PROTOCOL_VERSION } from '../net/signaling.js';
+import { SESSION_RECOVERY_LIMITS, sessionRetryDelay } from '../net/retry.js';
+import { SessionRecovery } from '../net/recovery.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { SecureSession } from '../protocol/session.js';
@@ -27,6 +29,7 @@ const CLOSED_BODY = {
   unavailable: 'app.unavailable',
   rejected: 'app.rejected',
   host_left: 'app.hostEnded',
+  connection_lost: 'app.sessionConnectionLost',
   removed: 'app.removedByHost',
   expired: 'app.unavailable',
   pending_timeout: 'app.unavailable',
@@ -65,7 +68,6 @@ export class GuestController {
     this.peerOnline = false;
     this.sessionTicket = null;
     this.reconnectTimer = null;
-    this.reconnectDelay = 500;
 
     this.session = null;
     this.manifest = null;
@@ -105,8 +107,16 @@ export class GuestController {
       this.schedulePagination();
     };
     this.onWindowResize = () => this.schedulePagination();
+    this.onWindowOnline = () => this.retrySessionRelayNow();
+    this.onVisibilityChange = () => {
+      if (document.hidden) return;
+      this.recovery?.check();
+      if (this.reconnectTimer) this.retrySessionRelayNow();
+    };
     this.layoutMq?.addEventListener?.('change', this.onLayoutChange);
     window.addEventListener('resize', this.onWindowResize, { passive: true });
+    window.addEventListener('online', this.onWindowOnline);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
 
     this.render();
     this.updateBg();
@@ -128,7 +138,11 @@ export class GuestController {
     this.player.close(false);
     this.saver.clear();
     this.clearReconnectTimer();
+    this.clearRelayAttemptTimer();
+    this.stopRecovery();
     window.removeEventListener('resize', this.onWindowResize);
+    window.removeEventListener('online', this.onWindowOnline);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.layoutMq?.removeEventListener?.('change', this.onLayoutChange);
     if (this.paginationFrame) cancelAnimationFrame(this.paginationFrame);
     if (this.progressFrame) cancelAnimationFrame(this.progressFrame);
@@ -146,6 +160,7 @@ export class GuestController {
 
   dropRelay() {
     this.connGen += 1;
+    this.clearRelayAttemptTimer();
     const relay = this.relay;
     this.relay = null;
     this.wsOnline = false;
@@ -154,6 +169,29 @@ export class GuestController {
 
   clearReconnectTimer() {
     if (this.reconnectTimer) { clearTimeout(this.reconnectTimer); this.reconnectTimer = null; }
+  }
+
+  clearRelayAttemptTimer() {
+    if (this.relayAttemptTimer) { clearTimeout(this.relayAttemptTimer); this.relayAttemptTimer = null; }
+  }
+
+  stopRecovery() {
+    const recovery = this.recovery;
+    this.recovery = null;
+    if (recovery) recovery.dispose();
+  }
+
+  startRecovery() {
+    this.stopRecovery();
+    this.recovery = new SessionRecovery({
+      signaling: this.wsOnline && this.peerOnline,
+      direct: this.transportOnline,
+      onClose: () => this.handleConnectionTimeout(),
+    });
+  }
+
+  syncRecoverySignaling() {
+    this.recovery?.setSignaling(this.wsOnline && this.peerOnline);
   }
 
   // -------------------------------------------------------- staging/save/preview
@@ -386,13 +424,16 @@ export class GuestController {
 
   openRelay(purpose) {
     const gen = ++this.connGen;
+    this.clearRelayAttemptTimer();
     const relay = new RelaySocket({
       onOpen: () => {
         if (gen !== this.connGen) return;
-        this.wsOnline = true;
         if (purpose === 'join' && this.identity) {
+          this.wsOnline = true;
           relay.send({ type: 'join', v: RELAY_PROTOCOL_VERSION, room: this.roomId, pub: b64uEncode(this.identity.publicKeyRaw) });
         } else if (purpose === 'resume' && this.sessionTicket) {
+          // A resume socket is not bound to the session until `resumed`;
+          // keep session signaling and sends unavailable until then.
           relay.send({ type: 'resume', ticket: this.sessionTicket });
         }
       },
@@ -402,12 +443,33 @@ export class GuestController {
       },
       onClose: () => {
         if (gen !== this.connGen) return;
+        this.clearRelayAttemptTimer();
         this.wsOnline = false;
-        this.handleRelayClose();
+            this.handleRelayClose();
       },
     });
     this.relay = relay;
     relay.connect();
+    if (purpose === 'resume') this.armRelayAttempt(gen);
+  }
+
+  armRelayAttempt(gen) {
+    this.clearRelayAttemptTimer();
+    const recovery = this.recovery;
+    let timeout = SESSION_RECOVERY_LIMITS.attemptTimeoutMs;
+    if (recovery && !recovery.directStable && !recovery.direct) {
+      timeout = Math.min(timeout, Math.max(1, recovery.remainingMs()));
+    }
+    this.relayAttemptTimer = setTimeout(() => {
+      this.relayAttemptTimer = null;
+      if (gen !== this.connGen || this.destroyed || !this.session || this.hostGone) return;
+      this.dropRelay();
+      this.wsOnline = false;
+        this.peerOnline = false;
+      this.recovery?.setSignaling(false);
+      if (!this.session) return;
+      this.scheduleSessionReconnect();
+    }, timeout);
   }
 
   handleRelayMessage(msg) {
@@ -447,21 +509,26 @@ export class GuestController {
       case 'peer_offline':
         this.peerOnline = false;
         this.session.noteSignal(this.wsOnline, false);
+        this.syncRecoverySignaling();
         return;
       case 'peer_online':
         this.peerOnline = true;
         this.session.noteSignal(this.wsOnline, true);
+        this.syncRecoverySignaling();
         return;
       case 'error':
         if (msg.code === 'peer_offline') {
           this.peerOnline = false;
           this.session.noteSignal(this.wsOnline, false);
+          this.syncRecoverySignaling();
         }
         return;
       case 'resumed':
+        this.clearRelayAttemptTimer();
         this.wsOnline = true;
         this.peerOnline = Boolean(msg.peerOnline);
-        this.reconnectDelay = 500;
+        this.reconnectAttempts = 0;
+        this.syncRecoverySignaling();
         this.session.noteSignal(true, this.peerOnline);
         this.render();
         this.updateBg();
@@ -479,7 +546,9 @@ export class GuestController {
     this.clearReconnectTimer();
     if (this.session) {
       this.peerOnline = false;
-      this.session.noteSignal(false, false);
+        this.session.noteSignal(false, false);
+      this.syncRecoverySignaling();
+      if (!this.session) return;
       this.scheduleSessionReconnect();
       return;
     }
@@ -488,21 +557,44 @@ export class GuestController {
     }
   }
 
-  scheduleSessionReconnect() {
+  scheduleSessionReconnect(immediate = false) {
     if (this.destroyed || !this.session || !this.sessionTicket || this.reconnectTimer || this.hostGone) return;
-    const delay = this.reconnectDelay;
-    this.reconnectDelay = Math.min(this.reconnectDelay * 2, 5000);
+    const recovery = this.recovery;
+    if (recovery) {
+      recovery.check();
+      if (!this.session || !recovery.canRetrySignaling()) return;
+    }
+    const delay = immediate ? 0 : sessionRetryDelay(++this.reconnectAttempts);
+    let wait = delay;
+    if (recovery && !recovery.directStable && !recovery.direct) {
+      wait = Math.min(delay, recovery.remainingMs());
+    }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      if (this.destroyed || !this.session || !this.sessionTicket || this.hostGone) return;
-      this.dropRelay();
-      this.openRelay('resume');
-    }, delay);
+      this.openSessionResume();
+    }, wait);
+  }
+
+  openSessionResume() {
+    if (this.destroyed || this.terminal || this.hostGone || !this.session || !this.sessionTicket) return;
+    const recovery = this.recovery;
+    if (recovery) {
+      recovery.check();
+      if (!this.session || !recovery.canRetrySignaling()) return;
+    }
+    this.dropRelay();
+    this.openRelay('resume');
+  }
+
+  retrySessionRelayNow() {
+    if (!this.reconnectTimer) return;
+    this.clearReconnectTimer();
+    this.openSessionResume();
   }
 
   handleSessionClosed(reason) {
     if (!this.session || this.terminal) return;
-    if (reason === 'removed' || reason === 'rejected') {
+    if (reason === 'removed' || reason === 'rejected' || reason === 'connection_lost') {
       this.handleHostGone(reason);
       return;
     }
@@ -517,6 +609,8 @@ export class GuestController {
   handleSignalingGone(reason) {
     this.hostGone = true;
     this.clearReconnectTimer();
+    this.clearRelayAttemptTimer();
+    this.stopRecovery();
     this.dropRelay();
     this.peerOnline = false;
     this.wsOnline = false;
@@ -540,17 +634,38 @@ export class GuestController {
     const session = this.session;
     this.hostGone = true;
     this.clearReconnectTimer();
+    this.clearRelayAttemptTimer();
+    this.stopRecovery();
     this.dropRelay();
     this.peerOnline = false;
     this.wsOnline = false;
     this.transportOnline = false;
     if (session) session.noteSignal(false, false);
+    const removed = reason === 'removed';
+    const lost = reason === 'connection_lost';
     if (this.hasSavableFiles()) {
-      this.closeWithFiles({ textKey: reason === 'removed' ? 'app.removedByHost' : 'app.sessionClosedFiles' });
+      this.closeWithFiles({
+        textKey: removed ? 'app.removedByHost' : (lost ? 'app.sessionConnectionLost' : 'app.sessionClosedFiles'),
+      });
       return;
     }
-    const bodyKey = reason === 'removed' ? 'app.removedByHost' : 'app.hostEnded';
+    const bodyKey = removed ? 'app.removedByHost' : (lost ? 'app.sessionConnectionLost' : 'app.hostEnded');
     this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey, vars: {}, isError: false });
+  }
+
+  handleConnectionTimeout() {
+    if (this.destroyed || this.terminal || !this.session || this.phase === 'closed' || this.phase === 'ended') return;
+    this.clearReconnectTimer();
+    this.clearRelayAttemptTimer();
+    this.dropRelay();
+    this.peerOnline = false;
+    this.wsOnline = false;
+    this.session.noteSignal(false, false);
+    if (this.hasSavableFiles()) {
+      this.closeWithFiles({ textKey: 'app.sessionConnectionLost' });
+      return;
+    }
+    this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.sessionConnectionLost', vars: {}, isError: false });
   }
 
   hasSavableFiles() {
@@ -569,6 +684,8 @@ export class GuestController {
     this.session = null;
     this.sessionTicket = null;
     this.clearReconnectTimer();
+    this.clearRelayAttemptTimer();
+    this.stopRecovery();
     if (session) session.dispose();
     this.dropRelay();
     this.transportOnline = false;
@@ -611,8 +728,9 @@ export class GuestController {
     this.transportOnline = false;
     this.peerOnline = true;
     this.connectionPath = 'checking';
-    this.reconnectDelay = 500;
+    this.reconnectAttempts = 0;
     this.phase = 'connecting';
+    this.startRecovery();
     this.render();
     this.updateBg();
     session.noteSignal(this.wsOnline, true);
@@ -632,6 +750,8 @@ export class GuestController {
     switch (type) {
       case 'transport':
         this.transportOnline = detail.state === 'online';
+        this.recovery?.setDirect(this.transportOnline);
+        if (this.destroyed || this.terminal || !this.session || this.phase === 'closed' || this.phase === 'ended') return;
         if (!this.transportOnline && this.hostGone) {
           if (this.hasSavableFiles()) this.closeWithFiles();
           else this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.hostEnded', vars: {}, isError: false });
@@ -777,6 +897,8 @@ export class GuestController {
     this.session = null;
     this.sessionTicket = null;
     this.clearReconnectTimer();
+    this.clearRelayAttemptTimer();
+    this.stopRecovery();
     if (session) session.dispose();
     this.dropRelay();
     this.closeStaging();
@@ -798,6 +920,8 @@ export class GuestController {
     this.session = null;
     this.sessionTicket = null;
     this.clearReconnectTimer();
+    this.clearRelayAttemptTimer();
+    this.stopRecovery();
     this.retainedFiles.clear();
     this.downloadedFiles.clear();
     this.saver.forgetPrepared();

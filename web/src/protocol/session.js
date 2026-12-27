@@ -20,6 +20,7 @@ import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } fro
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
 import { classifySelectedCandidatePair } from '../net/connection-path.js';
+import { sessionRetryDelay } from '../net/retry.js';
 import {
   MAX_TRANSPORTS, MAX_SIGNALS, MAX_NEGOTIATION_SIGNALS, MAX_REQUEST_OFFER_SIGNALS,
   MAX_PENDING_CANDIDATES, MAX_INBOUND_FRAMES, MAX_INBOUND_BYTES,
@@ -40,8 +41,6 @@ const ACK_EVERY = 8;
 const READ_CHUNK = 1024 * 1024;
 const OFFER_TIMEOUT_MS = 15000;
 const DISCONNECT_GRACE_MS = 1500;
-const RETRY_MIN_MS = 500;
-const RETRY_MAX_MS = 5000;
 const PATH_PROBE_DELAY_MS = 200;
 const PATH_PROBE_ATTEMPTS = 4;
 
@@ -94,7 +93,7 @@ export class SecureSession {
     this.signalOnline = false;
     this.peerOnline = false;
     this.retryTimer = null;
-    this.retryDelay = RETRY_MIN_MS;
+    this.retryAttempts = 0;
     this.authCount = 0;
     this.connectionPathState = 'checking';
 
@@ -638,7 +637,7 @@ export class SecureSession {
     this._clearTimer(t, 'offerTimer');
     this._clearTimer(t, 'authTimer');
     this._clearTimer(t, 'disconnectTimer');
-    this.retryDelay = RETRY_MIN_MS;
+    this.retryAttempts = 0;
     this.authCount += 1;
     this.emit('transport', { state: 'online' });
     if (this.role === 'h') {
@@ -1854,8 +1853,7 @@ export class SecureSession {
 
   _scheduleRetry() {
     if (this.role !== 'h' || this.ended || !this.signalOnline || !this.peerOnline || this.t || this.retryTimer) return;
-    const delay = this.retryDelay;
-    this.retryDelay = Math.min(this.retryDelay * 2, RETRY_MAX_MS);
+    const delay = sessionRetryDelay(++this.retryAttempts);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       if (!this.ended && this.signalOnline && this.peerOnline && !this.t) this._startHostOffer();

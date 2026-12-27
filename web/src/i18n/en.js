@@ -238,6 +238,7 @@ export default {
   'app.endedBody': 'This transfer is no longer active.',
   'app.peerEnded': 'The other side ended this session.',
   'app.hostEnded': 'The host ended the transfer.',
+  'app.sessionConnectionLost': 'The connection could not be restored, so this session was closed. Verified files can still be saved.',
   'app.sessionClosedFiles': 'This session has ended. Verified files can still be saved.',
   'app.removedByHost': 'The host removed this client from the transfer.',
   'app.fatalTitle': 'Stopped by a security check',

@@ -12,6 +12,7 @@ import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
 import { RelaySocket, RELAY_PROTOCOL_VERSION } from '../net/signaling.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../net/retry.js';
+import { SessionRecovery } from '../net/recovery.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import {
@@ -143,11 +144,16 @@ export class HostController {
     this.onWindowDragLeave = (ev) => this.handleWindowDragLeave(ev);
     this.onWindowDrop = (ev) => this.handleWindowDrop(ev);
     this.onWindowOnline = () => this.retryRelayNow();
+    this.onVisibilityChange = () => {
+      if (document.hidden) return;
+      for (const c of this.clients.values()) c.recovery?.check();
+    };
     window.addEventListener('dragenter', this.onWindowDragEnter);
     window.addEventListener('dragover', this.onWindowDragOver);
     window.addEventListener('dragleave', this.onWindowDragLeave);
     window.addEventListener('drop', this.onWindowDrop);
     window.addEventListener('online', this.onWindowOnline);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
 
     this._startAnalysisWorker();
     this.render();
@@ -282,6 +288,7 @@ export class HostController {
     this.player.close(false);
     this.roomAttempt += 1;
     for (const c of this.clients.values()) {
+      this.stopClientRecovery(c);
       try { c.session?.dispose(); } catch { /* ignore */ }
       c.session = null;
     }
@@ -294,6 +301,7 @@ export class HostController {
     window.removeEventListener('dragleave', this.onWindowDragLeave);
     window.removeEventListener('drop', this.onWindowDrop);
     window.removeEventListener('online', this.onWindowOnline);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
     window.removeEventListener('resize', this.onWindowResize);
     this.layoutMq?.removeEventListener?.('change', this.onLayoutChange);
     if (this.paginationFrame) cancelAnimationFrame(this.paginationFrame);
@@ -495,6 +503,7 @@ export class HostController {
           c.session.updateFiles(manifest, items);
         } catch {
           const session = c.session;
+          this.stopClientRecovery(c);
           c.session = null;
           c.status = 'error';
           c.error = 'manifest_failed';
@@ -727,6 +736,49 @@ export class HostController {
     return Boolean(c && this.room && this.relayState === 'online' && c.relayKey === this.room.key);
   }
 
+  clientRecoverySignaling(c) {
+    return Boolean(c && this.clientOnCurrentRoom(c) && c.peerOnline);
+  }
+
+  stopClientRecovery(c) {
+    const recovery = c?.recovery;
+    if (c) c.recovery = null;
+    if (recovery) recovery.dispose();
+  }
+
+  startClientRecovery(c, session) {
+    this.stopClientRecovery(c);
+    c.recovery = new SessionRecovery({
+      signaling: this.clientRecoverySignaling(c),
+      direct: c.transportOnline,
+      onClose: () => this.expireClient(c, session),
+    });
+  }
+
+  syncClientRecovery(c) {
+    c.recovery?.setSignaling(this.clientRecoverySignaling(c));
+  }
+
+  forgetClient(c) {
+    const session = c.session;
+    this.stopClientRecovery(c);
+    c.session = null;
+    try { session?.dispose(); } catch { /* ignore */ }
+    this.clients.delete(c.key);
+    if (!this.hasAcceptedClients()) {
+      this.speed.reset();
+      this.player.close(false);
+    }
+    this.render();
+    this.updateBg();
+  }
+
+  expireClient(c, session) {
+    if (!c || this.clients.get(c.key) !== c || c.session !== session) return;
+    if (this.clientOnCurrentRoom(c)) this.relay?.send({ type: 'expire', client: c.id });
+    this.forgetClient(c);
+  }
+
   sendClientDecision(roomKey, id, accept) {
     if (!this.room || this.relayState !== 'online' || this.room.key !== roomKey) return;
     this.relay?.send({ type: 'decision', client: id, accept });
@@ -846,6 +898,8 @@ export class HostController {
       }
       c.peerOnline = false;
       c.session?.noteSignal(false, false);
+      this.stopClientRecovery(c);
+      if (c.session && !c.transportOnline) this.expireClient(c, c.session);
     }
     if (this.phase === 'preparing' || this.phase === 'waiting') {
       this.scheduleRelayRetry();
@@ -951,6 +1005,7 @@ export class HostController {
         if (!c?.accepted) return;
         c.peerOnline = msg.type === 'peer_online';
         c.session?.noteSignal(this.clientOnCurrentRoom(c), c.peerOnline);
+        this.syncClientRecovery(c);
         this.render();
         this.updateBg();
         return;
@@ -961,6 +1016,7 @@ export class HostController {
         if (!c) return;
         c.peerOnline = false;
         c.session?.noteSignal(this.clientOnCurrentRoom(c), false);
+        this.syncClientRecovery(c);
         return;
       }
       case 'closed':
@@ -1033,7 +1089,7 @@ export class HostController {
     const c = {
       key, id, relayKey: roomKey, name: clientNameFromPublicKey(guestPub), pub: guestPub, connection, sas: connection.sas,
       accepted: false, pending: true, status: 'pending', peerOnline: true, transportOnline: false,
-      connectionPath: 'checking', session: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
+      connectionPath: 'checking', session: null, recovery: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
     };
     this.clients.set(key, c);
     this.clientPage = Number.MAX_SAFE_INTEGER;
@@ -1065,18 +1121,7 @@ export class HostController {
     if (!c) return;
     if (c.accepted && !window.confirm(t('app.confirmRemoveClient'))) return;
     if (this.clientOnCurrentRoom(c)) this.relay?.send({ type: 'remove', client: c.id });
-    const session = c.session;
-    c.session = null;
-    if (session) {
-      try { session.dispose(); } catch { /* ignore */ }
-    }
-    this.clients.delete(key);
-    if (!this.hasAcceptedClients()) {
-      this.speed.reset();
-      this.player.close(false);
-    }
-    this.render();
-    this.updateBg();
+    this.forgetClient(c);
   }
 
   sendClientSignal(c, data) {
@@ -1120,6 +1165,7 @@ export class HostController {
     c.fileStates = new Map(items.map((f) => [f.id, { status: 'queued', bytes: 0 }]));
     c.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: total };
     this.notice = null;
+    this.startClientRecovery(c, session);
     this.render();
     this.updateBg();
     session.noteSignal(this.clientOnCurrentRoom(c), true);
@@ -1130,6 +1176,12 @@ export class HostController {
     switch (type) {
       case 'transport':
         c.transportOnline = detail.state === 'online';
+        if (!c.transportOnline && !this.clientOnCurrentRoom(c) && c.session) {
+          this.expireClient(c, c.session);
+          return;
+        }
+        c.recovery?.setDirect(c.transportOnline);
+        if (this.clients.get(c.key) !== c || !c.session) return;
         if (this.phase !== 'ended') {
           this.render();
           this.updateBg();
@@ -1197,6 +1249,7 @@ export class HostController {
         this.updateBg();
         return;
       case 'peer-declined':
+        this.stopClientRecovery(c);
         c.status = 'declined';
         c.session = null;
         c.transportOnline = false;
@@ -1204,6 +1257,7 @@ export class HostController {
         this.updateBg();
         return;
       case 'peer-ended':
+        this.stopClientRecovery(c);
         c.status = 'ended';
         c.session = null;
         c.transportOnline = false;
@@ -1211,6 +1265,7 @@ export class HostController {
         this.updateBg();
         return;
       case 'peer-aborted':
+        this.stopClientRecovery(c);
         c.status = 'error';
         c.error = detail.code || 'peer_aborted';
         c.session = null;
@@ -1219,6 +1274,7 @@ export class HostController {
         this.updateBg();
         return;
       case 'fatal':
+        this.stopClientRecovery(c);
         c.status = 'error';
         c.error = detail.code || 'fatal';
         c.session = null;
@@ -1286,6 +1342,7 @@ export class HostController {
     if (!window.confirm(t('app.confirmEnd'))) return;
     const sessions = [];
     for (const c of this.clients.values()) {
+      this.stopClientRecovery(c);
       if (c.session) sessions.push(c.session);
       c.session = null;
     }
