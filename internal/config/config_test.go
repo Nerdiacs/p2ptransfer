@@ -1,6 +1,8 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,9 @@ func clearEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range envKeys {
 		t.Setenv(k, "")
+		if err := os.Unsetenv(k); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -32,12 +37,25 @@ func TestDefaults(t *testing.T) {
 	if len(cfg.SessionSecret) != 32 || cfg.SecretFromEnv {
 		t.Fatal("expected generated 32-byte secret not from env")
 	}
-	if cfg.ICEServers == nil || len(cfg.ICEServers) != 0 || len(cfg.PublicOrigins) != 0 || cfg.StatsFile != "" {
-		t.Fatalf("expected empty slices and disabled stats, got ice=%v origins=%v stats=%q", cfg.ICEServers, cfg.PublicOrigins, cfg.StatsFile)
+	wantStats := filepath.Join(os.TempDir(), "p2pft-stats")
+	if cfg.ICEServers == nil || len(cfg.ICEServers) != 0 || len(cfg.PublicOrigins) != 0 || cfg.StatsFile != wantStats {
+		t.Fatalf("expected empty slices and default stats path %q, got ice=%v origins=%v stats=%q", wantStats, cfg.ICEServers, cfg.PublicOrigins, cfg.StatsFile)
 	}
 	cfg2, _ := LoadFromEnv()
 	if string(cfg2.SessionSecret) == string(cfg.SessionSecret) {
 		t.Fatal("ephemeral secrets should differ per load")
+	}
+}
+
+func TestEmptyStatsFileDisables(t *testing.T) {
+	clearEnv(t)
+	t.Setenv("P2PFT_STATS_FILE", "")
+	cfg, err := LoadFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.StatsFile != "" {
+		t.Fatalf("explicit empty stats path = %q, want disabled", cfg.StatsFile)
 	}
 }
 

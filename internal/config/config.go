@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -55,13 +56,16 @@ func LoadFromEnv() (Config, error) {
 		SessionTTL:     12 * time.Hour,
 		TurnTTL:        1 * time.Hour,
 		LegalDir:       strings.TrimSpace(os.Getenv("P2PFT_LEGAL_DIR")),
-		StatsFile:      strings.TrimSpace(os.Getenv("P2PFT_STATS_FILE")),
+		StatsFile:      filepath.Join(os.TempDir(), "p2pft-stats"),
 		TLSCert:        strings.TrimSpace(os.Getenv("P2PFT_TLS_CERT")),
 		TLSKey:         strings.TrimSpace(os.Getenv("P2PFT_TLS_KEY")),
 		MaxRooms:       5000,
 		MaxConnections: 10000,
 	}
 	var err error
+	if raw, ok := os.LookupEnv("P2PFT_STATS_FILE"); ok {
+		c.StatsFile = strings.TrimSpace(raw)
+	}
 	if c.PendingTTL, err = envDuration("P2PFT_PENDING_TTL", c.PendingTTL); err != nil {
 		return c, err
 	}

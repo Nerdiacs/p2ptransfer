@@ -36,8 +36,7 @@ func main() {
 	}
 	store, err := stats.Open(cfg.StatsFile)
 	if err != nil {
-		logger.Error("initialize stats file", "err", err)
-		os.Exit(1)
+		logger.Warn("stats storage unavailable; continuing with stats disabled", "err", err)
 	}
 	hub := signaling.NewHub(cfg, store)
 	app, err := webapp.New(cfg, hub)

@@ -40,6 +40,7 @@ For a local demo using plain Docker commands:
 make release
 docker build -t p2pft:local .
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,nosuid,size=16m \
   -p 8080:8080 -e P2PFT_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 p2pft:local
 ```
 
@@ -62,7 +63,7 @@ All settings are environment variables. Defaults are safe for local evaluation.
 | `P2PFT_MAX_ROOMS`, `P2PFT_MAX_CONNECTIONS` | `5000`, `10000` | Global in-memory limits. |
 | `P2PFT_TRUST_PROXY` | `false` | Set `true` only behind a proxy that overwrites `X-Forwarded-For`; used solely for per-IP rate limiting. |
 | `P2PFT_LEGAL_DIR` | empty | Optional directory with `privacy.en.txt`, `privacy.de.txt`, `imprint.en.txt`, `imprint.de.txt`. Non-empty files enable localized legal pages and footer links; empty/missing files are omitted. |
-| `P2PFT_STATS_FILE` | empty | Optional path for the single aggregate completed-transfer counter (decimal uint64, mode `0600`, atomic writes). Empty disables stats and hides the landing counters. Completion is reported once per accepted client session after full verification; no file names, counts, or identifiers are stored. The landing also shows live accepted sessions derived in memory. |
+| `P2PFT_STATS_FILE` | `<temp>/p2pft-stats` (e.g. `/tmp/p2pft-stats`) | Path for the single aggregate completed-transfer counter (decimal uint64, mode `0600`, atomic writes). Set it to an empty string to disable stats and hide the landing counters. Completion is reported once per accepted client session after full verification; no file names, counts, or identifiers are stored. The landing also shows live accepted sessions derived in memory. If the path is unavailable, the relay logs a warning and continues with stats disabled. |
 
 ### Production checklist
 
@@ -71,7 +72,7 @@ All settings are environment variables. Defaults are safe for local evaluation.
 - Set a stable random `P2PFT_SESSION_SECRET` for guest resume-ticket verification. Room/session state is never restored across relay restarts; the host starts a new room.
 - Configure self-hosted STUN/TURN. Symmetric NATs need TURN; TURN relays encrypted traffic and sees IPs/volume. Prefer `P2PFT_TURN_URLS` + `P2PFT_TURN_SECRET` (coturn `static-auth-secret`/`use-auth-secret`) over long-lived static credentials in `P2PFT_ICE_SERVERS`.
 - Supply legal pages if your jurisdiction requires them. Landing and privacy copy disclose what the relay sees.
-- If `P2PFT_STATS_FILE` is enabled, mount its parent directory writable and persistent. Only one integer is stored; deleting it intentionally resets the completed count. Values are not unique users and can be inflated by scripted hosts.
+- The aggregate transfer counter is enabled by default at `<temp>/p2pft-stats` (for example `/tmp/p2pft-stats`). For durable counts across restarts/reboots, set `P2PFT_STATS_FILE` to a path on a writable persistent volume and mount its parent writable; set it to an empty string to disable stats. Only one integer is stored; deleting it intentionally resets the completed count. Values are not unique users and can be inflated by scripted hosts.
 - Keep the container non-root/read-only/no-capabilities, disable access logging of room URLs (`/t/...`) or redact paths, and publish reproducible builds.
 - Do not advertise Tor anonymity. Tor Browser cannot safely tunnel WebRTC UDP; a Tor-safe mode would require an encrypted relay over an onion service (not implemented, not P2P).
 
@@ -91,7 +92,7 @@ Host browser                         Go relay                         Guest brow
 - **Authentication:** every new WebRTC transport has a random `transportId`, fresh directional AES-GCM control keys, and HMAC `auth` frames before any manifest/data.
 - **Transfer:** manifest encrypted, guest accepts, files sent sequentially in fixed 16 KiB frames with private counters, ACKs every 8 records, 64-record window, random NOISE decoys and random padding inside ciphertext. Receiver verifies size + streaming Merkle root before exposing a download.
 - **Resume:** pause or transport loss increments each unverified file's epoch, deriving a new key; guest reports committed bytes and verified flags; transfer continues under fresh nonces.
-- **Relay:** room/session state is in-memory only; one persistent host socket owns a room with up to 20 client slots; strict JSON schemas; Origin checks; rate limits; bounded queues; no payload logs; no room TTL while the host stays attached; host close/disconnect deletes every room/client/session trace; guest-only resume tickets never recreate state. The optional aggregate completed-transfer counter is the only persisted value (`P2PFT_STATS_FILE`); the landing live-session count is derived from in-memory hub state.
+- **Relay:** room/session state is in-memory only; one persistent host socket owns a room with up to 20 client slots; strict JSON schemas; Origin checks; rate limits; bounded queues; no payload logs; no room TTL while the host stays attached; host close/disconnect deletes every room/client/session trace; guest-only resume tickets never recreate state. The aggregate completed-transfer counter is the only persisted value (`P2PFT_STATS_FILE`); the landing live-session count is derived from in-memory hub state.
 
 Normative details are in [docs/protocol.md](docs/protocol.md). Metadata behavior is in [docs/metadata-stripping.md](docs/metadata-stripping.md).
 
