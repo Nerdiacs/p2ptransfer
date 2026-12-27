@@ -1,149 +1,146 @@
-# P2PTransfer - private peer-to-peer file transfer
+<p align="center">
+  <img src="web/static/pwa/icon-192.png" width="144" height="144" alt="P2PTransfer logo">
+</p>
 
-P2PTransfer is a self-hostable browser tool for sending files directly between one host browser and as many as 20 approved clients. The Go relay only helps browsers meet; files, filenames, metadata and keys never touch the server. The UI is a dependency-free JavaScript app with a dark XP-inspired theme and a lightweight background: a locally seeded decorative animation on the landing page and an aggregate-transfer-driven scene in the app.
+<h1 align="center">P2PTransfer</h1>
 
-## What it does
+<p align="center">
+  <strong>Send files directly from one browser to another.</strong><br>
+  Encrypted peer-to-peer transfers from a small relay you host yourself.
+</p>
 
-- Host drops files anywhere and duplicates are skipped locally by content hash. Every new `/send` visit shows a direct-connection disclaimer: drops and sharing need acknowledgement/acceptance, while the invite link appears immediately.
-- The invite link puts an ephemeral P-256 host public key in the URL fragment. The room stays active while the host tab/socket is open and accepts <=20 pending+accepted clients; host close removes all relay state.
-- Each client uses a fresh ephemeral keypair and compares a unique six-symbol + six-digit code with the host out of band. The host approves every client separately.
-- Approved clients each get an independent direct WebRTC DataChannel with authenticated AES-256-GCM records. New files appear with their name and size but send no bytes until the receiver clicks Download for that row; the receiver verifies whole-file Merkle roots before exposing files. Pause/resume, manifest updates, transport loss and guest reconnect resume only the files already requested, from committed bytes with fresh epoch keys.
-- Metadata stripping is local and on by default with per-file/global controls; formats are content-detected, unsupported/oversized files need explicit confirmation, and choices lock on acceptance. Padding mode comes only from `P2PTRANSFER_PADDING_MODE`.
-- English/German UI, browser locale detection, optional operator legal pages, landing completed/live counters, and plain-language connection copy without STUN/TURN/relay jargon.
+<p align="center">
+  <a href="https://github.com/Nerdiacs/p2ptransfer/releases"><img src="https://img.shields.io/github/v/release/Nerdiacs/p2ptransfer?label=release" alt="Latest release"></a>
+  <a href="https://github.com/Nerdiacs/p2ptransfer/pkgs/container/p2ptransfer"><img src="https://img.shields.io/badge/GHCR-p2ptransfer-2496ED?logo=docker&amp;logoColor=white" alt="Container image on GHCR"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/Nerdiacs/p2ptransfer?label=license" alt="License"></a>
+</p>
 
-Read [docs/threat-model.md](docs/threat-model.md) for honest limits: no accounts/cookies/tracking/upload; P2P exposes IPs, server/STUN see signaling metadata, WebRTC is not Tor-safe, and a malicious publisher of served JavaScript can compromise any web app.
+P2PTransfer sends files over an encrypted WebRTC DataChannel between browsers. The host opens a transfer, shares a link, approves each client, and keeps the page open while files are sent. The Go server serves the app and coordinates connections, but has no upload endpoint and does not receive file contents, names, manifests, hashes, private keys or verification codes.
+
+One host can serve up to 20 approved clients at a time. Each client receives an independent copy of the files it selects.
+
+## Features
+
+- **End-to-end encryption.** File data, manifests and control messages are encrypted with AES-256-GCM using keys derived with HKDF-SHA-256 from ephemeral ECDH P-256 key pairs. Every client, WebRTC transport and file resume epoch has independent keys.
+- **Verified peers and files.** Host and client compare a six-symbol and six-digit code out of band before the host approves the client. A recipient verifies each file's SHA-256 Merkle root before the file is offered for preview or saving.
+- **Encrypted traffic padding.** Data travels in fixed 16 KiB encrypted records. Random bytes fill unused space, authenticated decoy records are mixed into transfers, and control messages are padded too. Names and contents are encrypted, and exact payload sizes are obscured within the configured padding limits. Padding uses a randomized extra-traffic budget: 0-10% in `balanced` and up to 25% with at most 64 MiB remaining or 15% above that in `strong`. The requested amount is rounded up to whole 16 KiB decoy records, and the cumulative budget is capped at 128 MiB per file. Padding does not hide transfer timing or total traffic volume.
+- **Pause, resume and recovery.** Transfers can pause and continue from committed bytes. A dropped client can reconnect and resume, and the host can add or remove files during a session. Unverified files move to a new key epoch after pause, manifest changes or transport loss.
+- **Local metadata stripping.** Supported images, audio and video can be stripped in the browser before sending. Unsupported content and files over 256 MiB are not inspected and require explicit confirmation to send unchanged. Source files are never modified.
+- **Small, self-hosted deployment.** The server is a static Go binary with an embedded frontend and no database. Settings are environment variables, the optional built-in STUN service is Binding-only, and the scratch-based container image runs as non-root and supports a read-only filesystem.
 
 ## Quick start
 
-Requires **GNU Make and Docker** (no local Go/Node/browser needed).
+### Docker
+
+The published image is hosted on GHCR. It does not need an external STUN server for transfers between browsers on the same machine:
 
 ```sh
-make            # print this help
-make release    # minified web assets + static binary into dist/release
-make dev        # readable dev assets + static binary into dist/dev
-make icons      # regenerate favicon/app icons from assets/logo_fullsize.png
-make run        # hot-reloading dev server on http://localhost:8080
-make test       # Go + tool + JS unit tests in parallel containers
-make e2e        # parallel Playwright browser tests
-make check      # docs guard + unit tests + e2e
-make clean      # removes dist/ and local test output
-```
-
-`make build` reads the version from root `VERSION`, runs `make release` and packages the static, stripped binary into a scratch-based, numeric non-root image for read-only root filesystems. It contains no shell, package manager, libc or writable files. `make run` runs read-only/non-root with only `dist/` writable: `tools/dev` watches sources, rebuilds dev assets/server, restarts after successful builds and refreshes tabs through a dev-only reload endpoint. Failed builds keep the previous server; reload code exists only with `-tags dev`. A refresh ends the in-memory session; use `make release`/`make build` for production testing.
-
-Local demo with plain Docker:
-
-```sh
-make release
-docker build -f docker/Dockerfile -t p2ptransfer:local .
 docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:rw,noexec,nosuid,size=1m \
-  -p 8080:8080 -p 3478:3478/udp \
-  -e P2PTRANSFER_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 \
-  -e P2PTRANSFER_STUN_URL=stun:localhost:3478 p2ptransfer:local
+  -p 8080:8080 \
+  -e P2PTRANSFER_PUBLIC_ORIGINS=http://localhost:8080 \
+  ghcr.io/nerdiacs/p2ptransfer:latest
 ```
 
-Release deployments can use [docker/compose.yaml](docker/compose.yaml) (GHCR `:latest` image by default):
+Open `http://localhost:8080/send`, add files and share the link.
+
+For an Internet-facing deployment, use the example Compose file and set a persistent session secret:
 
 ```sh
 cp docker/.env.example docker/.env
-# Edit docker/.env for the deployment and set a persistent session secret.
+# In docker/.env: pin P2PTRANSFER_IMAGE to a version tag or digest,
+# replace example.com, and set P2PTRANSFER_SESSION_SECRET.
+openssl rand -base64 32 | tr '+/' '-_' | tr -d '='
 docker compose --env-file docker/.env -f docker/compose.yaml up -d
 ```
 
-The example binds HTTP to `127.0.0.1:8080` for a local TLS proxy. [docker/nginx.example.conf](docker/nginx.example.conf) terminates TLS, redirects HTTP, forwards WebSocket upgrades and overwrites `X-Forwarded-For`; replace its example hostname and certificate paths before installing it. Published releases and images are described in [docs/releasing.md](docs/releasing.md).
+The example binds HTTP to `127.0.0.1:8080` behind a TLS-terminating reverse proxy. [docker/nginx.example.conf](docker/nginx.example.conf) is a starting template that redirects HTTP, forwards WebSocket upgrades and overwrites `X-Forwarded-For`. Replace its hostname and certificate paths before using it. Pin the image by version or digest in production and read [docs/releasing.md](docs/releasing.md) for image tags, retention and upgrade behavior.
 
-Open `http://localhost:8080/send`, add files and share the link. Without `P2PTRANSFER_STUN_URL`, built-in STUN is off and browsers use host candidates (works on localhost/LAN). For Internet deployments set the public STUN URL, publish UDP 3478 and allow it in the firewall; the binary binds UDP 3478 internally (map a different external port and name it in the URL). The HTTP/TLS proxy does not carry STUN. There is no TURN fallback: blocked direct hole punching cannot start a transfer.
+### Manual (native binary)
+
+Releases ship as container images. To run the server without Docker, build it with Go 1.27 or newer:
+
+```sh
+(cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web)
+CGO_ENABLED=0 go build -trimpath -o dist/release/p2ptransfer ./cmd/p2ptransfer
+P2PTRANSFER_PUBLIC_ORIGINS=http://localhost:8080 ./dist/release/p2ptransfer
+```
+
+For a public deployment, terminate TLS in front of the process or set `P2PTRANSFER_TLS_CERT` and `P2PTRANSFER_TLS_KEY`, and use the public HTTPS origin in `P2PTRANSFER_PUBLIC_ORIGINS`.
+
+### Development
+
+GNU Make and Docker provide the normal development workflow, with no local Go, Node or browser installation required:
+
+```sh
+make run   # hot-reloading development server on http://localhost:8080
+make test  # Go, tool and JavaScript unit tests
+make e2e   # browser end-to-end tests
+make check # documentation checks, unit tests and end-to-end tests
+```
+
+`make run` rebuilds assets and the server after source changes and refreshes open tabs. A refresh ends the in-memory session. See [AGENTS.md](AGENTS.md) for direct Go and Node commands and [SECURITY.md](SECURITY.md) before contributing.
 
 ## Configuration
 
-All settings are env vars; defaults are safe for local use.
+All runtime settings are environment variables. Defaults are intended for local use; review the production notes before exposing a deployment to the Internet.
 
-| Variable | Default | Meaning |
+### Network and public access
+
+| Variable | Default | Purpose |
 |---|---|---|
-| `P2PTRANSFER_LISTEN` | `:8080` | Listen address. |
-| `P2PTRANSFER_PUBLIC_ORIGINS` | empty (same Host allowed) | Comma-separated origins allowed for WebSocket upgrades; exact scheme+host(+port), no path. |
-| `P2PTRANSFER_TLS_CERT`, `P2PTRANSFER_TLS_KEY` | empty | Optional PEM files for direct TLS (both or neither); otherwise terminate TLS in front. HSTS only on TLS. |
-| `P2PTRANSFER_STUN_URL` | empty (disabled) | Public URL of built-in STUN Binding service, e.g. `stun:transfer.example.org:3478`. One `stun:` URI (DNS, IPv4 or bracketed IPv6, optional port); rejects `stuns:`, TURN, credentials, path/query/fragment. Binding-only UDP 3478; no file relay. |
-| `P2PTRANSFER_SESSION_SECRET` | random per start | 32 bytes unpadded base64url for guest resume tickets (live sessions only; never recreate state). Generate: `openssl rand -base64 32 \| tr '+/' '-_' \| tr -d '='`. |
-| `P2PTRANSFER_PENDING_TTL` | `2m` | Time host has to accept/reject a pending client. |
-| `P2PTRANSFER_SESSION_TTL` | `12h` | Guest resume-ticket lifetime; does not expire active sessions or the host link. |
-| `P2PTRANSFER_MAX_ROOMS`, `P2PTRANSFER_MAX_CONNECTIONS` | `5000`, `10000` | Global in-memory limits. |
-| `P2PTRANSFER_PADDING_MODE` | `balanced` | Padding via `/api/config`: `disabled` (block alignment only), `balanced` (0-10% extra), `strong` (<=25% up to 64 MiB, else 0-15%). Invalid fails startup; not in browser UI. |
-| `P2PTRANSFER_TRUST_PROXY` | `false` | `true` only behind a proxy overwriting `X-Forwarded-For`; used only for per-IP rate limiting. |
-| `P2PTRANSFER_LEGAL_DIR` | empty | Optional dir with `privacy.en.txt`, `privacy.de.txt`, `imprint.en.txt`, `imprint.de.txt`; non-empty files enable localized legal pages/footer links. |
-| `P2PTRANSFER_STATS_FILE` | `<temp>/p2ptransfer-stats` | Single aggregate completed-transfer counter (decimal uint64, mode `0600`, atomic writes). Empty disables stats/landing counters. Reported once per accepted session after verification; stores no names/counts/ids. Live count is in memory. Unavailable path warns and disables stats. |
+| `P2PTRANSFER_LISTEN` | `:8080` | HTTP listen address. When enabled, STUN always binds UDP `:3478`. |
+| `P2PTRANSFER_PUBLIC_ORIGINS` | unset (same Host allowed) | Comma-separated browser-facing origins permitted for WebSocket upgrades, with exact scheme, host and optional port, and no path. Set this to the deployment's public origin. |
+| `P2PTRANSFER_TLS_CERT`<br>`P2PTRANSFER_TLS_KEY` | unset | Paths to PEM certificate and key files for direct TLS. Set both or neither; otherwise terminate TLS in a reverse proxy. HSTS is sent only when TLS is active. |
+| `P2PTRANSFER_STUN_URL` | unset (disabled) | Public `stun:` URL of the built-in UDP STUN Binding service, for example `stun:transfer.example.com:3478`. Without it, browsers use only direct host candidates. TURN, `stuns:`, credentials, paths and queries are not supported. |
+| `P2PTRANSFER_TRUST_PROXY` | `false` | Honour `X-Forwarded-For` for per-IP rate limiting. Enable only when the HTTP listener is loopback-only and the proxy overwrites that header. |
 
-### Production checklist
+### Sessions and limits
 
-- Serve over HTTPS (TLS proxy or cert/key vars); Web Crypto requires a secure context. [docker/nginx.example.conf](docker/nginx.example.conf) is a starting template for a host nginx proxy.
-- Set `P2PTRANSFER_PUBLIC_ORIGINS` to exact HTTPS origin(s). Enable `P2PTRANSFER_TRUST_PROXY` only when the HTTP port is loopback-only and the proxy overwrites incoming `X-Forwarded-For`, as the nginx template does.
-- Set a stable random `P2PTRANSFER_SESSION_SECRET`; relay state is never restored after restart.
-- Configure `P2PTRANSFER_STUN_URL` and publish UDP 3478/firewall for cross-NAT connectivity; no TURN fallback.
-- Supply legal pages if required; landing/privacy copy discloses what the relay sees.
-- Point `P2PTRANSFER_STATS_FILE` to a writable persistent volume for durable counts (or empty to disable). One integer only: not unique users, inflatable by scripted hosts; delete to reset.
-- Keep container non-root/read-only/no-capabilities, disable/redact room URL access logs (`/receive/...`), publish reproducible builds.
-- Do not advertise Tor anonymity; Tor Browser cannot safely tunnel WebRTC UDP.
+| Variable | Default | Purpose |
+|---|---|---|
+| `P2PTRANSFER_SESSION_SECRET` | random per start | 32 random bytes encoded as unpadded base64url, used to sign guest resume tickets. If unset, a random value is generated on each start. Sessions and tickets are tied to live relay state, which is not restored after a restart. |
+| `P2PTRANSFER_PENDING_TTL` | `2m` | Time a host has to accept or reject a pending client. |
+| `P2PTRANSFER_SESSION_TTL` | `12h` | Guest resume-ticket lifetime. It does not expire the host link or active sessions while the host stays open. |
+| `P2PTRANSFER_MAX_ROOMS` | `5000` | Maximum number of in-memory rooms. |
+| `P2PTRANSFER_MAX_CONNECTIONS` | `10000` | Maximum number of in-memory connections. |
 
-## How it works
+### Privacy and storage
 
-- **Handshake/auth:** ephemeral ECDH P-256, transcript hash, HKDF-SHA-256 keys, 56-bit emoji+digit SAS compared out of band. Each WebRTC transport uses a random `transportId`, fresh directional AES-GCM control keys and HMAC `auth` before manifest/data.
-- **Transfer:** encrypted manifest and guest consent (empty list allowed); sequential files in fixed 16 KiB frames, private counters, ACK every 8 records, 64-record window, random NOISE/padding inside ciphertext. Limits: <=32 files/snapshot, <=256 GiB/file, <=512 GiB/manifest plus control/signaling bounds. Receiver verifies size and streaming Merkle root before exposing files. Hosts can add/remove files during a session via encrypted versioned `manifest_update` snapshots with monotonic ids; removal discards partial data. Pause, update or transport loss advances each unverified file's epoch/key.
-- **Relay:** in-memory rooms owned by one persistent host socket, <=20 slots, strict JSON schemas, Origin checks, rate limits, bounded queues, no payload logs, no room TTL while attached. Host close/disconnect deletes all room state; guest-only resume tickets never recreate state. Only the aggregate completed counter persists; live count derives from hub state.
-- **STUN:** optional built-in UDP service answers Binding requests with observed address only; no TURN/allocation/forwarding/credentials/file traffic; direct ICE must succeed.
+| Variable | Default | Purpose |
+|---|---|---|
+| `P2PTRANSFER_PADDING_MODE` | `balanced` | Traffic padding profile exposed to browsers: `disabled`, `balanced` or `strong`. Invalid values fail startup. |
+| `P2PTRANSFER_LEGAL_DIR` | unset | Directory with optional operator-supplied `privacy.en.txt`, `privacy.de.txt`, `imprint.en.txt` and `imprint.de.txt`. Non-empty files enable localized legal pages and footer links. |
+| `P2PTRANSFER_STATS_FILE` | `<temp>/p2ptransfer-stats` | Path for one persistent aggregate completed-transfer counter, stored as a decimal uint64 with mode `0600`. Set to an empty value to disable statistics and landing-page counters. An unwritable path disables statistics with a warning. |
 
-Normative details: [docs/protocol.md](docs/protocol.md); metadata: [docs/metadata-stripping.md](docs/metadata-stripping.md).
+### Production notes
 
-## Metadata stripping
+- Serve over HTTPS. Web Crypto requires a secure context; plain HTTP is suitable only for localhost development.
+- Set `P2PTRANSFER_PUBLIC_ORIGINS` to the exact public origin. Enable `P2PTRANSFER_TRUST_PROXY` only behind a loopback-only proxy that overwrites `X-Forwarded-For`.
+- Set a stable random `P2PTRANSFER_SESSION_SECRET`. Relay state is kept in memory and is never restored after a restart.
+- To connect across NATs, configure `P2PTRANSFER_STUN_URL`, publish UDP 3478 and allow it through the firewall. STUN does not travel through the HTTP or TLS proxy. There is no TURN fallback, so networks that block direct WebRTC connections cannot transfer files.
+- If statistics are enabled, mount a persistent writable path for `P2PTRANSFER_STATS_FILE` or leave it empty. The file contains one integer and no user or file information.
+- Supply legal pages when required. Keep the container read-only, non-root and without Linux capabilities; do not log room URLs.
 
-Local stripping is on by default. Pending supported files show a **Strip Metadata** boolean that locks on acceptance; accepted rows show preview, **Metadata** and **Remove**. A global checkbox beside **Accept all** sets pending eligible files/new-file defaults and shows a mixed state for overrides. Analysis/rewrite runs in a Worker and never modifies the source.
+## Security and limitations
 
-- Images: JPEG, PNG, WebP, GIF, TIFF/DNG, HEIF/AVIF. Audio/media: MP3, WAV/RF64, AIFF/AIFC, FLAC, OGG (Vorbis/Opus/Theora/FLAC), progressive MP4/M4A, Matroska/WebM, AVI.
-- Detection uses magic bytes/brands, not extensions; mismatch is noted but content decides. Stripping removes recognized descriptive metadata and rebuilds containers so removed bytes are gone; decode/display-critical data (ICC, orientation, codecs, payloads) is retained.
-- Malformed/unsupported layouts fail closed. Supported malformed files offer **Share original without stripping** or Deny; unsupported files and files >256 MiB show no toggle and need explicit **Send unchanged**. Unlisted formats are uninspected.
+P2PTransfer is designed to keep the relay blind to file content, but it is not anonymity software.
 
-## Repository and dependencies
+- The relay can observe IP addresses, room identifiers, guest public keys, SDP/ICE signaling, timing and control-frame sizes. It does not receive file contents, names, manifests, hashes, private keys or verification codes.
+- Direct WebRTC connections expose peer IP addresses to each other. Tor Browser cannot safely tunnel WebRTC UDP traffic.
+- Encryption keys exist only in the browser tabs. Closing or reloading the host ends the session; clients cannot resume after the host room is gone.
+- The server delivers the JavaScript that performs encryption. A compromised server, DNS or TLS path can serve modified code, and a compromised browser extension can read files directly.
+- Traffic padding obscures exact payload sizes within its configured bounds, not the existence, timing or total volume of a transfer. Metadata stripping covers only supported formats and can remove embedded signatures.
+- Large transfers depend on browser memory, storage quota and disk space. The protocol supports up to 32 files per manifest, 256 GiB per file and 512 GiB per manifest, but client resources may impose lower limits.
+- The cryptography is not post-quantum. See [docs/threat-model.md](docs/threat-model.md) for the complete trust model and residual risks.
 
-```text
-assets*.go                 embed selector: dist/release/web default, dist/dev/web with -tags dev
-cmd/p2ptransfer/           process entrypoint
-internal/approute/         shared /receive/<room> path helper
-internal/config/           env parsing/validation (single source of settings)
-internal/stun/             optional built-in UDP STUN Binding service
-internal/signaling/        in-memory multi-client rooms/sessions, WebSocket handler, guest tickets, rate limits
-internal/stats/            optional aggregate completed-transfer counter file
-internal/webapp/           embedded assets, headers/CSP, config/stats API, optional legal pages
-internal/devserver/        dev-only live-reload wrapper (release stub)
-internal/protocoltest/     independent Go stdlib verification of JS protocol vectors
-web/                       source HTML + frontend source + tests
-web/src/{core,protocol,net,strip,workers,app,i18n,bg,pwa,preview,staging}/
-web/tests/                 Node tests + deterministic protocol vectors
-tools/{minify,icons,dev}/  build-time Go modules (esbuild bundler, icon generator, dev supervisor)
-tools/release/             stdlib-only GitHub release and GHCR retention helper
-docker/                    production, dev and E2E Dockerfiles, build ignores, example Compose file
-.github/workflows/         VERSION-triggered release workflow
-e2e/                       Playwright tests and legal fixtures
-VERSION                    single source for the release and image version
-docs/                      protocol, threat model, metadata stripping, copy style, releasing
-dist/                      generated release/dev output (git-ignored)
-```
+## Documentation
 
-- **Go runtime:** `github.com/coder/websocket` **v1.8.17** only (direct and transitive count: one); everything else stdlib.
-- **Build tools:** esbuild **v0.28.2** in `tools/minify` (separate module), plus stdlib `tools/{icons,dev,release}`. **Tests:** Node test runner, `@playwright/test` **1.66.1**; no test package in runtime image.
-- **Frontend runtime:** zero packages; in-repo CSS design system and local system fonts.
+- [Protocol specification](docs/protocol.md): cryptographic handshake, frame formats, manifests, resume behavior, relay messages and limits.
+- [Threat model](docs/threat-model.md): trust boundaries, mitigations, non-goals and residual risks.
+- [Metadata stripping](docs/metadata-stripping.md): supported formats, retained fields and failure behavior.
+- [Releases and container images](docs/releasing.md): versioning, image publication, retention and deployment.
+- [Security policy](SECURITY.md): non-negotiable controls, reporting and required checks.
+- [Development guide](AGENTS.md): repository layout, direct build commands, tests and contribution rules.
 
-`dist/` is git-ignored. `make release` writes minified content-hashed assets + binary into `dist/release/`; `make dev` writes readable variants into `dist/dev/`. Go embeds `dist/release/web` by default and `dist/dev/web` with `-tags dev`. Before direct Go commands, build assets with `cd tools/minify && go run . -web ../../web -mode release -out ../../dist/release/web` (or `-mode dev -out ../../dist/dev/web`).
-
-Every feature folder has an `AGENTS.md` with purpose, files, invariants, tests and doc-update rules. Read root [AGENTS.md](AGENTS.md) and [SECURITY.md](SECURITY.md) before contributing.
-
-## Testing
-
-- `make test`: release assets, root `go test -race ./...`, `-tags dev` devserver tests, `go test ./...` in `tools/{minify,icons,dev,release}`, and `node --test web/tests/*.test.mjs`; parallel across `JOBS` cores (`make test JOBS=4` overrides).
-- `make e2e`: real Chromium/WebRTC/Web Crypto tests parallel across `E2E_WORKERS` (default `JOBS`); each worker gets an isolated relay on `127.0.0.1:<P2PTRANSFER_E2E_PORT + workerIndex>` (base 18181), fresh buckets, temp stats file and process-group teardown. Covers landing/legal/stats/PWA, disclaimer/key setup, empty-manifest/multi-client flows, metadata, manifest updates, relay secrecy, pause/resume/transport loss, tampered keys, preview/save, dialogs, responsive geometry and background.
-- `make check-docs`: verifies `SECURITY.md` and every tracked feature folder's `AGENTS.md` exist non-empty.
-
-Without Docker: build release assets, run `go test -race ./...`, tool tests and `cd web && node --test tests/*.test.mjs`; E2E needs Node 26, Go 1.27.3, Chromium and `npx playwright test` from `e2e/`. Dev build: `-mode dev -out ../../dist/dev/web`, `go build -tags dev ./cmd/p2ptransfer`. Direct commands: [AGENTS.md](AGENTS.md).
-
-## Known limitations
-
-See [docs/threat-model.md](docs/threat-model.md): no Tor/anonymity; no post-quantum confidentiality; reload loses keys/resume; large files depend on browser storage; <=256 GiB/file and <=512 GiB/manifest; only supported metadata formats inspected; no folder/archive transfers; no mobile background guarantee; traffic volume/timing observable; host must compare code out of band; WebRTC may fail without STUN or behind blocking firewalls (no server relay).
+P2PTransfer is licensed under the GNU General Public License v3.0. See [LICENSE](LICENSE).
