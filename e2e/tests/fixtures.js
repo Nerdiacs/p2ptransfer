@@ -1,4 +1,6 @@
 import { once } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { test as base } from '@playwright/test';
 import { spawn } from 'node:child_process';
@@ -41,7 +43,7 @@ function signalGroup(pid, signal) {
   }
 }
 
-function startRelay(port, baseURL) {
+function startRelay(port, baseURL, statsFile) {
   const logs = { text: '' };
   const capture = (chunk) => {
     logs.text += chunk.toString();
@@ -55,6 +57,7 @@ function startRelay(port, baseURL) {
       P2PFT_PUBLIC_ORIGINS: baseURL,
       P2PFT_SESSION_SECRET: testSecret,
       P2PFT_LEGAL_DIR: path.join(e2eDir, 'legal'),
+      P2PFT_STATS_FILE: statsFile,
     },
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -106,12 +109,15 @@ export const test = base.extend({
       throw new Error(`P2PFT_E2E_PORT ${basePort} leaves no TCP port for worker ${workerInfo.workerIndex}`);
     }
     const baseURL = `http://127.0.0.1:${port}`;
-    const relay = startRelay(port, baseURL);
+    const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2pft-e2e-'));
+    const statsFile = path.join(statsDir, 'stats');
+    const relay = startRelay(port, baseURL, statsFile);
     try {
       await waitForRelay(baseURL, relay);
-      await use({ baseURL, port });
+      await use({ baseURL, port, statsFile });
     } finally {
       await stopRelay(relay);
+      fs.rmSync(statsDir, { recursive: true, force: true });
     }
   }, { scope: 'worker' }],
   baseURL: [async ({ relay }, use) => {

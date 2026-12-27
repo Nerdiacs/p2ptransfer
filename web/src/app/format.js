@@ -22,3 +22,16 @@ export function percent(part, whole) {
   if (!Number.isFinite(part) || !Number.isFinite(whole) || whole <= 0) return 0;
   return Math.max(0, Math.min(1, part / whole));
 }
+
+const MAX_COUNT = 0xffffffffffffffffn;
+
+export function parseCount(raw) {
+  if (typeof raw !== 'string' || !/^(0|[1-9][0-9]{0,19})$/.test(raw)) return null;
+  const value = BigInt(raw);
+  return value <= MAX_COUNT ? value : null;
+}
+
+export function formatCount(value, lang) {
+  if (typeof value !== 'bigint' || value < 0n || value > MAX_COUNT) return '-';
+  return new Intl.NumberFormat(lang === 'de' ? 'de-DE' : 'en-US').format(value);
+}

@@ -12,6 +12,7 @@ export default {
   'landing.cta': 'Datei senden',
   'landing.how': 'So funktioniert es',
   'landing.micro': '1 LINK · BIS ZU 20 CLIENTS · 0 UPLOADS',
+  'landing.stats': 'Abgeschlossene Übertragungen: {completed} · Gerade aktive Sitzungen: {active}',
   'install.title': 'Als App nutzen',
   'install.iosBody': 'Tippe auf Teilen und dann auf Zum Home-Bildschirm, um P2PTransfer wie eine App zu öffnen.',
   'install.androidBody': 'Öffne das Browsermenü und wähle „App installieren“ oder „Zum Startbildschirm hinzufügen“.',

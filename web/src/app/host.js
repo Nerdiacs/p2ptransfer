@@ -41,6 +41,7 @@ export class HostController {
     this.config = config;
     this.bg = bg;
     this.maxClients = Number.isInteger(config.maxClients) ? config.maxClients : 20;
+    this.statsEnabled = config.stats === true;
 
     this.phase = 'disclaimer';
     this.consented = false;
@@ -632,7 +633,7 @@ export class HostController {
     const c = {
       id, n: this.clientSeq, pub: guestPub, connection, sas: connection.sas,
       accepted: false, pending: true, status: 'pending', peerOnline: true, transportOnline: false,
-      session: null, progress: emptyProgress(), fileStates: new Map(), error: null,
+      session: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
     };
     this.clients.set(id, c);
     this.clientPage = Number.MAX_SAFE_INTEGER;
@@ -797,6 +798,9 @@ export class HostController {
       case 'complete':
         c.status = 'complete';
         for (const f of c.fileStates.keys()) c.fileStates.set(f, { status: 'complete', bytes: this.transferFiles.find((x) => x.id === f)?.size || 0 });
+        if (this.statsEnabled && !c.statsReported && this.wsOnline && this.relay?.send({ type: 'complete', client: c.id })) {
+          c.statsReported = true;
+        }
         this.render();
         this.updateBg();
         this.updateStatus();

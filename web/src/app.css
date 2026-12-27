@@ -294,6 +294,7 @@ button { color: inherit; }
 .hero .eyebrow { margin-bottom: 1.1rem; }
 .hero .lead { font-size: clamp(1.05rem, 2vw, 1.35rem); margin-bottom: 1.6rem; color: #c7d2bb; }
 .hero .actions { margin-top: 0; }
+.landing-stats { margin: 0.9rem 0 0; color: var(--muted); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
 .section { padding: clamp(24px, 4vw, 42px) 0; }
 .section > h2 { font-size: clamp(1.35rem, 2.5vw, 1.95rem); margin-bottom: 1rem; font-weight: 800; }
 .cards { display: grid; gap: 12px; }

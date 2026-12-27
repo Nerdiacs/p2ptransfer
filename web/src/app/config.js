@@ -1,4 +1,6 @@
 // Runtime configuration fetched from the same-origin server.
+import { parseCount } from './format.js';
+
 let cached = null;
 
 export async function loadConfig() {
@@ -16,6 +18,7 @@ export async function loadConfig() {
     pendingTtl: Number.isFinite(raw.pendingTtl) ? raw.pendingTtl : 120,
     sessionTtl: Number.isFinite(raw.sessionTtl) ? raw.sessionTtl : 43200,
     legal,
+    stats: raw.stats === true,
   });
   return cached;
 }
@@ -25,4 +28,18 @@ export function legalPages(config, lang) {
   if (config?.legal?.privacy) links.push({ href: `/privacy?lang=${encodeURIComponent(lang)}`, key: 'nav.privacy' });
   if (config?.legal?.imprint) links.push({ href: `/imprint?lang=${encodeURIComponent(lang)}`, key: 'nav.imprint' });
   return links;
+}
+
+// Landing-only aggregate counters. Values are decimal strings from the
+// server and parsed as BigInt to preserve precision; disabled stats return null.
+export async function loadStats() {
+  const res = await fetch('/api/stats', { cache: 'no-store', credentials: 'same-origin' });
+  if (!res.ok) throw new Error('stats_http');
+  const raw = await res.json();
+  if (!raw || typeof raw !== 'object') throw new Error('stats_invalid');
+  if (raw.enabled !== true) return null;
+  const completedTransfers = parseCount(raw.completedTransfers);
+  const activeSessions = parseCount(raw.activeSessions);
+  if (completedTransfers === null || activeSessions === null) throw new Error('stats_invalid');
+  return Object.freeze({ completedTransfers, activeSessions });
 }

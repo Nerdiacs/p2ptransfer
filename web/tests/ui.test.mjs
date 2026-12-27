@@ -4,6 +4,8 @@ import {
   FILE_KINDS, SpeedMeter, emptyTypeMix, fileKind, summarizeFiles,
 } from '../src/app/metrics.js';
 import { MODES, buildScene, sceneLaneCount, scenePulseCount } from '../src/bg/scene.js';
+import { formatCount, parseCount } from '../src/app/format.js';
+import { loadStats } from '../src/app/config.js';
 
 test('file types collapse to coarse classes without exposing names', () => {
   assert.equal(fileKind('photo.PNG'), 'image');
@@ -72,4 +74,50 @@ test('scene drivers change with files, clients, type mix and speed', () => {
   assert.ok(scenePulseCount(large) > scenePulseCount(small));
   assert.equal(small.mixShare.image, 1);
   assert.equal(large.mixShare.document, 1);
+});
+
+test('stats counters parse strictly as uint64 decimal strings', () => {
+  assert.equal(parseCount('0'), 0n);
+  assert.equal(parseCount('18446744073709551615'), 18446744073709551615n);
+  for (const bad of ['', '01', '-1', '+1', '1,000', ' 1', '1\n', '18446744073709551616', 123, null, undefined]) {
+    assert.equal(parseCount(bad), null, `accepted ${String(bad)}`);
+  }
+});
+
+test('formatCount uses locale grouping for large values', () => {
+  assert.equal(formatCount(0n, 'en'), '0');
+  assert.equal(formatCount(1234567n, 'en'), '1,234,567');
+  assert.equal(formatCount(1234567n, 'de'), '1.234.567');
+  assert.equal(formatCount(9007199254740993n, 'en'), '9,007,199,254,740,993');
+  assert.equal(formatCount(18446744073709551615n, 'de'), '18.446.744.073.709.551.615');
+  assert.equal(formatCount(18446744073709551616n, 'en'), '-');
+  assert.equal(formatCount(-1n, 'en'), '-');
+  assert.equal(formatCount('123', 'en'), '-');
+});
+
+test('loadStats accepts only enabled strict decimal payloads', async () => {
+  const original = globalThis.fetch;
+  let body = { enabled: false };
+  let ok = true;
+  globalThis.fetch = async () => ({ ok, json: async () => body });
+  try {
+    assert.equal(await loadStats(), null);
+    body = { enabled: true, completedTransfers: '1234567', activeSessions: '3' };
+    const stats = await loadStats();
+    assert.equal(stats.completedTransfers, 1234567n);
+    assert.equal(stats.activeSessions, 3n);
+    for (const bad of [
+      { enabled: true, completedTransfers: '1,234', activeSessions: '3' },
+      { enabled: true, completedTransfers: '1', activeSessions: '-1' },
+      { enabled: true },
+      null,
+    ]) {
+      body = bad;
+      await assert.rejects(loadStats(), /stats_invalid/);
+    }
+    ok = false;
+    await assert.rejects(loadStats(), /stats_http/);
+  } finally {
+    globalThis.fetch = original;
+  }
 });

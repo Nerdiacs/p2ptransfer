@@ -249,6 +249,10 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   await host.page.reload();
   await passDisclaimer(host.page);
   await expect(host.page.locator('h1')).toHaveText('Send files');
+  const beforeStats = await host.page.evaluate(() => fetch('/api/stats', { cache: 'no-store' }).then((res) => res.json()));
+  expect(beforeStats.enabled).toBe(true);
+  expect(typeof beforeStats.completedTransfers).toBe('string');
+  expect(typeof beforeStats.activeSessions).toBe('string');
 
   await host.page.locator('input[type=file]').setInputFiles(pngPath);
   await acceptAddedFiles(host.page);
@@ -269,6 +273,26 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 30000 });
   await expect(guest.page.locator('#overall-progress-bar')).toHaveJSProperty('value', 1);
 
+  const expectedCompleted = (BigInt(beforeStats.completedTransfers) + 1n).toString();
+  await expect.poll(() => host.page.evaluate(() => fetch('/api/stats', { cache: 'no-store' }).then((res) => res.json()).then((s) => s.completedTransfers))).toBe(expectedCompleted);
+  const afterStats = await host.page.evaluate(() => fetch('/api/stats', { cache: 'no-store' }).then((res) => res.json()));
+  expect(afterStats.activeSessions).toBe('1');
+  expect(fs.readFileSync(relay.statsFile, 'utf8')).toBe(`${expectedCompleted}\n`);
+
+  const landingContext = await browser.newContext({ baseURL: relay.baseURL });
+  const landing = await landingContext.newPage();
+  const landingErrors = trackErrors(landing);
+  await landing.goto('/');
+  const statsLine = landing.locator('[data-stats]');
+  await expect(statsLine).toBeVisible();
+  const enCompleted = new Intl.NumberFormat('en-US').format(BigInt(expectedCompleted));
+  await expect(statsLine).toHaveText(`Completed transfers: ${enCompleted} · Live sessions right now: 1`);
+  await landing.locator('.lang-btn[data-lang="de"]').click();
+  const deCompleted = new Intl.NumberFormat('de-DE').format(BigInt(expectedCompleted));
+  await expect(statsLine).toHaveText(`Abgeschlossene Übertragungen: ${deCompleted} · Gerade aktive Sitzungen: 1`);
+  await expectNoConsoleErrors(landingErrors);
+  await landingContext.close();
+
   const downloaded = await saveGuestFile(guest.page, 'photo.png');
   expect(downloaded.name).toBe('photo.png');
   expect(downloaded.data.equals(expected), 'decrypted sanitized bytes must match the local sanitizer output').toBe(true);
@@ -288,13 +312,20 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
   expect(all).not.toContain(hostSas.digits.replace(' ', ''));
   for (const s of secrets) expect(all).not.toContain(s);
   const types = new Set();
+  const completeFrames = [];
   for (const frame of [...hostFrames, ...guestFrames]) {
-    try { types.add(JSON.parse(frame).type); } catch { /* all relay frames are JSON */ }
+    try {
+      const parsed = JSON.parse(frame);
+      types.add(parsed.type);
+      if (parsed.type === 'complete') completeFrames.push(parsed);
+    } catch { /* all relay frames are JSON */ }
   }
   for (const type of types) {
-    expect(['create', 'created', 'join', 'waiting', 'request', 'decision', 'accepted', 'signal', 'resumed', 'peer_online', 'peer_offline', 'request_closed', 'remove', 'close', 'error', 'closed']).toContain(type);
+    expect(['create', 'created', 'join', 'waiting', 'request', 'decision', 'accepted', 'signal', 'complete', 'resumed', 'peer_online', 'peer_offline', 'request_closed', 'remove', 'close', 'error', 'closed']).toContain(type);
   }
   expect(types.has('signal')).toBe(true);
+  expect(completeFrames).toHaveLength(1);
+  expect(Object.keys(completeFrames[0]).sort()).toEqual(['client', 'type']);
 
   await expectNoConsoleErrors([...host.errors, ...guest.errors]);
   await host.context.close();
