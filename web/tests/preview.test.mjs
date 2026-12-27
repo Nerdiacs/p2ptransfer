@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { previewKind, isPreviewKind, buildPreviewItems, previewNeighbor } from '../src/preview/catalog.js';
 import { createMemoryFileSink } from '../src/staging/memory.js';
+import { HostController } from '../src/app/host.js';
+import { GuestController } from '../src/app/guest.js';
 
 test('preview allowlist handles case and refuses active or document formats', () => {
   assert.equal(previewKind('holiday.PNG'), 'image');
@@ -40,6 +42,16 @@ test('preview neighbor clamps at both ends and ignores unknown current ids', () 
   assert.equal(previewNeighbor(items, 5, -1).id, 2);
   assert.equal(previewNeighbor(items, 8, 1), null);
   assert.equal(previewNeighbor(items, 99, 1), null);
+});
+
+test('controllers expose the preview and lifecycle contract used by file rows', () => {
+  for (const Controller of [HostController, GuestController]) {
+    for (const method of ['previewItems', 'openPreview', 'onLocaleChange', 'dispose']) {
+      assert.equal(typeof Controller.prototype[method], 'function', `${Controller.name}.${method}`);
+    }
+  }
+  assert.equal(typeof GuestController.prototype.closeStaging, 'function');
+  assert.equal(typeof GuestController.prototype.createFileSink, 'function');
 });
 
 test('memory staging sink preserves authenticated chunks and verifies size', async () => {

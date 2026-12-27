@@ -166,7 +166,7 @@ export class GuestController {
     else if (pending) void pending.then((s) => s.close()).catch(() => {});
   }
 
-  closeStaging() {
+  previewItems() {
     const out = [];
     for (const f of this.manifest?.files || []) {
       const fs = this.fileStates.get(f.id);

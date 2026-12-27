@@ -219,7 +219,7 @@ export class HostController {
     try { this.worker.terminate(); } catch { /* ignore */ }
   }
 
-  onLocaleChange() {
+  previewItems() {
     const out = [];
     for (const f of this.transferFiles) {
       if (f.blob instanceof Blob) out.push({ id: f.id, name: f.name, blob: f.blob });
