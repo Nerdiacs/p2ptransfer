@@ -69,11 +69,17 @@ export async function waitForLink(page) {
   return page.locator('#link-input').inputValue();
 }
 
+export async function startGuest(page) {
+  const button = page.getByRole('button', { name: 'Continue' });
+  await button.waitFor({ state: 'visible', timeout: 8000 });
+  await button.click();
+}
+
 export async function readGuestSas(page) {
-  await page.locator('.sas-symbols').waitFor({ state: 'visible' });
+  await page.locator('.sas-mini-symbols').waitFor({ state: 'visible' });
   return {
-    symbols: (await page.locator('.sas-symbols').first().innerText()).trim(),
-    digits: (await page.locator('.sas-digits').first().innerText()).trim(),
+    symbols: (await page.locator('.sas-mini-symbols').first().innerText()).trim(),
+    digits: (await page.locator('.sas-mini-digits').first().innerText()).trim(),
   };
 }
 
@@ -88,7 +94,8 @@ export async function readHostSas(page) {
 
 export async function joinAsGuest(host, guest, link) {
   await guest.goto(link);
-  await guest.locator('.sas-symbols').waitFor({ state: 'visible' });
+  await startGuest(guest);
+  await guest.locator('.sas-mini-symbols').waitFor({ state: 'visible' });
   await host.locator('.client-row.is-pending').first().waitFor({ state: 'visible' });
   const hostSas = await readHostSas(host);
   const guestSas = await readGuestSas(guest);
@@ -97,8 +104,9 @@ export async function joinAsGuest(host, guest, link) {
 
 export async function acceptGuestAndManifest(host, guest) {
   await host.locator('.client-row.is-pending').last().getByRole('button', { name: 'Accept', exact: true }).click();
-  await guest.getByRole('button', { name: 'Accept & receive' }).waitFor({ state: 'visible', timeout: 25000 });
-  await guest.getByRole('button', { name: 'Accept & receive' }).click();
+  const accept = guest.getByRole('button', { name: 'Accept files' });
+  await accept.waitFor({ state: 'visible', timeout: 25000 });
+  await accept.click();
 }
 
 export async function saveGuestFile(guest, name) {

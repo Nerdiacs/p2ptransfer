@@ -5,11 +5,12 @@ import { updateSaveAction } from '../preview/entry-actions.js';
 const ERROR_RESET_MS = 4500;
 
 export class FileSaver {
-  constructor({ root, lookup, onDownloaded = () => {}, onSaveSettled = () => {} }) {
+  constructor({ root, lookup, onDownloaded = () => {}, onSaveSettled = () => {}, onStateChange = () => {} }) {
     this.root = root;
     this.lookup = lookup;
     this.onDownloaded = onDownloaded;
     this.onSaveSettled = onSaveSettled;
+    this.onStateChange = onStateChange;
     this.states = new Map();
     this.aborts = new Map();
     this.timers = new Map();
@@ -45,6 +46,7 @@ export class FileSaver {
     this.timers.delete(fileId);
     this.states.set(fileId, state);
     this._update(fileId, entry, state);
+    this.onStateChange(fileId, state);
     if (resetAfter > 0) {
       const timer = setTimeout(() => {
         this.timers.delete(fileId);
@@ -52,23 +54,10 @@ export class FileSaver {
         const idle = { status: 'idle', progress: 0 };
         this.states.set(fileId, idle);
         this._update(fileId, entry, idle);
+        this.onStateChange(fileId, idle);
       }, resetAfter);
       this.timers.set(fileId, timer);
     }
-  }
-
-  // The Save all control uses native downloads directly; reflect that in the
-  // per-entry state so every triggered row shows the same persistent Saved state.
-  markSaved(fileId) {
-    const entry = this.lookup(fileId);
-    if (!entry || !(entry.blob instanceof Blob)) return false;
-    if (this.states.get(fileId)?.status === 'saving') return false;
-    const previous = this.aborts.get(fileId);
-    if (previous) previous.abort();
-    this.saved.add(fileId);
-    this._set(fileId, entry, { status: 'saved', progress: 1 });
-    this.onDownloaded(fileId);
-    return true;
   }
 
   async save(fileId) {

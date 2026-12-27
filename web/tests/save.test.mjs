@@ -96,12 +96,14 @@ test('FileSaver keeps Saved after re-download cancellation and allows another sa
   const button = fakeSaveButton();
   const downloaded = [];
   const settled = [];
+  const rowStates = [];
   const entry = { name: 'safe.bin', blob: new Blob([new Uint8Array([1, 2, 3])]) };
   const saver = new FileSaver({
     root: { querySelectorAll: (selector) => (selector === '[data-save-id="1"]' ? [button] : []) },
     lookup: (id) => (id === 1 ? entry : null),
     onDownloaded: (id) => downloaded.push(id),
     onSaveSettled: (id, outcome) => settled.push([id, outcome]),
+    onStateChange: (id, state) => rowStates.push([id, state.status]),
   });
   await saver.save(1);
   assert.equal(saver.get(1).status, 'saved');
@@ -109,6 +111,7 @@ test('FileSaver keeps Saved after re-download cancellation and allows another sa
   assert.equal(button.disabled, false);
   assert.equal(button.classList.contains('is-saved'), true);
   assert.deepEqual(downloaded, [1]);
+  assert.deepEqual(rowStates, [[1, 'saving'], [1, 'saved']]);
 
   pickerOutcome = 'cancel';
   await saver.save(1);
@@ -116,10 +119,7 @@ test('FileSaver keeps Saved after re-download cancellation and allows another sa
   assert.equal(button.textContent, 'Saved');
   assert.equal(button.disabled, false);
   assert.equal(settled.at(-1)[1], 'cancelled');
-
-  saver.markSaved(1);
-  assert.equal(saver.get(1).status, 'saved');
-  assert.equal(downloaded.length, 2);
+  assert.equal(downloaded.length, 1);
   saver.clear();
   assert.equal(saver.get(1), undefined);
   assert.equal(saver.saved.size, 0);
