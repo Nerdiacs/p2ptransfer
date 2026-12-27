@@ -729,6 +729,11 @@ test('initial connection dialog view tracks first-attempt progress and terminal 
   assert.equal(view.mode, 'failed');
   assert.equal(view.terminalKey, 'app.hostEnded');
   assert.equal(view.failureKey, 'app.connectionFailure.noCommonFamily');
+  guest.destroyed = false;
+  guest.initialConnectionOpen = true;
+  assert.equal(guest.shouldConfirmLeave(), true, 'the dialog X always runs the leave confirmation');
+  guest.initialConnectionOpen = false;
+  assert.equal(guest.shouldConfirmLeave(), false);
 });
 
 test('analysis queue runs one latest job per file and drops obsolete results', () => {

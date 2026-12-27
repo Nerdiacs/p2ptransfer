@@ -137,7 +137,9 @@ export class GuestController {
   }
 
   shouldConfirmLeave() {
-    return !this.destroyed && !this.terminal && !['boot', 'intro', 'ended'].includes(this.phase);
+    if (this.destroyed) return false;
+    if (this.initialConnectionOpen) return true;
+    return !this.terminal && !['boot', 'intro', 'ended'].includes(this.phase);
   }
 
   dispose() {
