@@ -173,7 +173,7 @@ async function spectrumLayout(page) {
 async function acceptClient(host, guest, link) {
   await joinAsGuest(host.page, guest.page, link);
   await host.page.locator('.client-row.is-pending').last().getByRole('button', { name: 'Accept', exact: true }).click();
-  await expect(guest.page.locator('[data-guest-path]')).toContainText('Direct connection', { timeout: 25000 });
+  await expect(host.page.locator('.client-row.is-accepted')).toHaveCount(1, { timeout: 25000 });
 }
 
 async function guestGeometry(page) {

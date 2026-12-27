@@ -13,7 +13,7 @@ function noticeItem([titleKey, bodyKey]) {
 }
 
 export function renderAcknowledgement({ titleKey, subtitleKey, notices, actions = [], footer = null }) {
-  return [
+  return el('div', { class: 'ack-layout' },
     el('div', { class: 'stage-head' },
       el('div', {},
         el('h1', { text: t(titleKey) }),
@@ -25,5 +25,5 @@ export function renderAcknowledgement({ titleKey, subtitleKey, notices, actions 
       el('div', { class: 'actions' }, ...actions),
       footer,
     ),
-  ];
+  );
 }

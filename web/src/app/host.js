@@ -1513,7 +1513,7 @@ export class HostController {
   }
 
   renderDisclaimer() {
-    this.screen(...renderAcknowledgement({
+    this.screen(renderAcknowledgement({
       titleKey: 'app.disclaimerTitle',
       subtitleKey: 'app.disclaimerSub',
       notices: [

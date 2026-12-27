@@ -706,6 +706,83 @@ test('host accepts a client before any files exist and later additions connect w
   await guest.context.close();
 });
 
+async function measureAcknowledgement(page) {
+  return page.evaluate(() => {
+    const body = document.querySelector('.window-body');
+    const bodyStyle = getComputedStyle(body);
+    const bodyRect = body.getBoundingClientRect();
+    const ackRect = document.querySelector('.ack-layout').getBoundingClientRect();
+    const stageRect = document.querySelector('.ack-layout .stage-head').getBoundingClientRect();
+    const panelRect = document.querySelector('.disclaimer-panel').getBoundingClientRect();
+    const buttons = Array.from(document.querySelectorAll('.disclaimer-panel .actions .btn')).map((button) => {
+      const rect = button.getBoundingClientRect();
+      return { top: rect.top, height: rect.height };
+    });
+    return {
+      content: {
+        left: bodyRect.left + parseFloat(bodyStyle.paddingLeft),
+        right: bodyRect.right - parseFloat(bodyStyle.paddingRight),
+        top: bodyRect.top + parseFloat(bodyStyle.paddingTop),
+        bottom: bodyRect.bottom - parseFloat(bodyStyle.paddingBottom),
+      },
+      ack: { left: ackRect.left, right: ackRect.right, top: ackRect.top, bottom: ackRect.bottom },
+      stage: { left: stageRect.left, right: stageRect.right },
+      panel: { left: panelRect.left, right: panelRect.right },
+      buttons,
+      buttonsBottom: Math.max(...buttons.map((button) => button.top + button.height)),
+      overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    };
+  });
+}
+
+test('send and receive acknowledgements are centered with even spacing', async ({ browser, relay }) => {
+  const hostContext = await browser.newContext({ baseURL: relay.baseURL, viewport: { width: 1440, height: 900 } });
+  const guestContext = await browser.newContext({ baseURL: relay.baseURL, viewport: { width: 1440, height: 900 } });
+  const host = await hostContext.newPage();
+  const guest = await guestContext.newPage();
+  const hostErrors = trackErrors(host);
+  const guestErrors = trackErrors(guest);
+
+  await host.goto('/send');
+  await expect(host.getByRole('heading', { name: 'Before you send' })).toBeVisible();
+  const hostAck = await measureAcknowledgement(host);
+  expect(Math.abs((hostAck.ack.left - hostAck.content.left) - (hostAck.content.right - hostAck.ack.right))).toBeLessThan(1.5);
+  expect(Math.abs((hostAck.ack.top - hostAck.content.top) - (hostAck.content.bottom - hostAck.ack.bottom))).toBeLessThan(1.5);
+  expect(hostAck.ack.right - hostAck.ack.left).toBeLessThanOrEqual(1081);
+  expect(Math.abs(hostAck.stage.left - hostAck.ack.left)).toBeLessThan(1);
+  expect(Math.abs(hostAck.panel.left - hostAck.ack.left)).toBeLessThan(1);
+  expect(Math.abs(hostAck.stage.right - hostAck.ack.right)).toBeLessThan(1);
+  expect(Math.abs(hostAck.panel.right - hostAck.ack.right)).toBeLessThan(1);
+  expect(Math.max(...hostAck.buttons.map((button) => button.top)) - Math.min(...hostAck.buttons.map((button) => button.top))).toBeLessThan(1);
+  expect(Math.max(...hostAck.buttons.map((button) => button.height)) - Math.min(...hostAck.buttons.map((button) => button.height))).toBeLessThan(1);
+  expect(hostAck.buttonsBottom).toBeLessThanOrEqual(hostAck.content.bottom + 1);
+  expect(hostAck.overflow).toBeLessThanOrEqual(1);
+
+  await passDisclaimer(host);
+  const link = await waitForLink(host);
+  await guest.goto(link);
+  await expect(guest.getByRole('heading', { name: 'Before you receive' })).toBeVisible();
+  const guestAck = await measureAcknowledgement(guest);
+  expect(Math.abs((guestAck.ack.left - guestAck.content.left) - (guestAck.content.right - guestAck.ack.right))).toBeLessThan(1.5);
+  expect(Math.abs((guestAck.ack.top - guestAck.content.top) - (guestAck.content.bottom - guestAck.ack.bottom))).toBeLessThan(1.5);
+  expect(guestAck.ack.right - guestAck.ack.left).toBeLessThanOrEqual(1081);
+  expect(Math.abs(guestAck.stage.left - guestAck.ack.left)).toBeLessThan(1);
+  expect(Math.abs(guestAck.panel.left - guestAck.ack.left)).toBeLessThan(1);
+  expect(Math.abs(guestAck.stage.right - guestAck.ack.right)).toBeLessThan(1);
+  expect(Math.abs(guestAck.panel.right - guestAck.ack.right)).toBeLessThan(1);
+  expect(Math.max(...guestAck.buttons.map((button) => button.top)) - Math.min(...guestAck.buttons.map((button) => button.top))).toBeLessThan(1);
+  expect(guestAck.buttonsBottom).toBeLessThanOrEqual(guestAck.content.bottom + 1);
+  expect(guestAck.overflow).toBeLessThanOrEqual(1);
+
+  await guest.setViewportSize({ width: 390, height: 844 });
+  const mobileAck = await measureAcknowledgement(guest);
+  expect(mobileAck.overflow).toBeLessThanOrEqual(1);
+  expect(Math.abs((mobileAck.panel.left - mobileAck.content.left) - (mobileAck.content.right - mobileAck.panel.right))).toBeLessThan(1.5);
+  await expectNoConsoleErrors([...hostErrors, ...guestErrors]);
+  await hostContext.close();
+  await guestContext.close();
+});
+
 async function measureGuestHeader(page) {
   return page.evaluate(() => {
     const header = document.querySelector('.guest-header');

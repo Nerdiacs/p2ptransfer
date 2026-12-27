@@ -812,7 +812,7 @@ export class GuestController {
     return { retained, fs, ready, saveState, ratio };
   }
 
-  guestFileStatus(file, view = this.guestFileView(file)) {
+  guestFileStatus(view) {
     const saveStatus = view.saveState?.status;
     if (view.retained) return t('app.saved');
     if (saveStatus === 'saved') return t('app.saved');
@@ -834,7 +834,7 @@ export class GuestController {
     const row = this.root.querySelector(`[data-guest-id="${Number(fileId)}"]`);
     if (row) row.classList.toggle('is-complete', view.ready);
     const status = this.root.querySelector(`[data-guest-status="${Number(fileId)}"]`);
-    if (status) status.textContent = this.guestFileStatus(file, view);
+    if (status) status.textContent = this.guestFileStatus(view);
     const bar = this.root.querySelector(`[data-guest-bar="${Number(fileId)}"]`);
     if (bar) bar.value = view.ratio;
   }
@@ -1008,7 +1008,7 @@ export class GuestController {
   }
 
   renderIntro() {
-    this.screen(...renderAcknowledgement({
+    this.screen(renderAcknowledgement({
       titleKey: 'app.guestAckTitle',
       subtitleKey: 'app.guestAckSub',
       notices: [
@@ -1056,7 +1056,7 @@ export class GuestController {
   renderGuestFileRow(file, withProgress) {
     const view = this.guestFileView(file);
     const ext = file.name.includes('.') ? file.name.split('.').pop().slice(0, 4).toUpperCase() : 'FILE';
-    const status = this.guestFileStatus(file, view);
+    const status = this.guestFileStatus(view);
     const row = el('li', { class: `file-row transfer-row${view.ready ? ' is-complete' : ''}${view.retained ? ' is-retained' : ''}`, dataset: { guestId: file.id } },
       el('div', { class: 'file-top' },
         el('div', { class: 'file-info' },
