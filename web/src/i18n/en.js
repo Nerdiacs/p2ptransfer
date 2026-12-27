@@ -219,9 +219,6 @@ export default {
   'app.removedByHost': 'The host removed this client from the transfer.',
   'app.leftSession': 'You left the session.',
   'app.fatalTitle': 'Stopped by a security check',
-  'app.fatalBody': 'The protocol rejected unexpected or unauthenticated data ({code}). No unverified file was accepted.',
-  'app.peerAborted': 'The other side stopped the session ({code}).',
-
   'app.fatalReason.auth': 'The other side could not prove it is the approved peer, or sent invalid transport authentication. The session was closed before any file data was accepted ({code}).',
   'app.fatalReason.integrity': 'A frame failed authentication or integrity validation, or arrived in the wrong order. The session was closed and no unverified file was accepted ({code}).',
   'app.fatalReason.limit': 'The other side exceeded a data, control or resource limit agreed for this session. The session was stopped to protect this device ({code}).',

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { detectLocale, normalizeLocale, dictionariesForTest, t } from '../src/i18n/index.js';
+import { auditI18nUsage } from './i18n-usage.mjs';
 
 test('locale detection follows browser preference order and falls back to English', () => {
   assert.equal(normalizeLocale('de-DE'), 'de');
@@ -26,4 +27,17 @@ test('English and German dictionaries have identical keys and matching placehold
     assert.ok(de[key].length > 0, `empty de ${key}`);
     assert.deepEqual(placeholders(de[key]), placeholders(en[key]), `placeholder mismatch ${key}`);
   }
+});
+
+test('every dictionary key is used and every referenced key is translated', () => {
+  const { missing, abandoned } = auditI18nUsage(dictionariesForTest());
+  const lines = [];
+  for (const [title, problems] of [['Missing i18n keys:', missing], ['Abandoned i18n keys:', abandoned]]) {
+    if (!problems.size) continue;
+    lines.push(title);
+    for (const [key, locales] of [...problems].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+      lines.push(`  ${key} (${[...new Set(locales)].sort().join(', ')})`);
+    }
+  }
+  assert.equal(lines.length, 0, `\n${lines.join('\n')}\n`);
 });

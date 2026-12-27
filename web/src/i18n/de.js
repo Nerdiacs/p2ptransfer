@@ -219,9 +219,6 @@ export default {
   'app.removedByHost': 'Der Host hat diesen Client aus der Übertragung entfernt.',
   'app.leftSession': 'Du hast die Sitzung verlassen.',
   'app.fatalTitle': 'Durch eine Sicherheitsprüfung gestoppt',
-  'app.fatalBody': 'Das Protokoll hat unerwartete oder nicht authentifizierte Daten abgelehnt ({code}). Es wurde keine ungeprüfte Datei angenommen.',
-  'app.peerAborted': 'Die andere Seite hat die Sitzung gestoppt ({code}).',
-
   'app.fatalReason.auth': 'Die Gegenseite konnte nicht als freigegebener Peer authentifiziert werden oder hat ungültige Transport-Authentifizierung gesendet. Die Sitzung wurde geschlossen, bevor Dateidaten angenommen wurden ({code}).',
   'app.fatalReason.integrity': 'Ein Frame hat die Authentifizierungs- oder Integritätsprüfung nicht bestanden oder kam in falscher Reihenfolge. Die Sitzung wurde geschlossen und keine ungeprüfte Datei angenommen ({code}).',
   'app.fatalReason.limit': 'Die Gegenseite hat ein Daten-, Kontroll- oder Ressourcenlimit dieser Sitzung überschritten. Die Sitzung wurde zum Schutz dieses Geräts beendet ({code}).',
