@@ -9,12 +9,8 @@ function aborted(signal) {
   return Boolean(signal && signal.aborted);
 }
 
-function hasSaveDestinationPicker() {
-  return typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
-}
-
 export async function chooseSaveHandle(filename) {
-  if (!hasSaveDestinationPicker()) return { status: 'fallback' };
+  if (typeof window === 'undefined' || typeof window.showSaveFilePicker !== 'function') return { status: 'fallback' };
   try {
     const handle = await window.showSaveFilePicker({ suggestedName: filename });
     return { status: 'handle', handle };
