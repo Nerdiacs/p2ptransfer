@@ -710,6 +710,27 @@ test('connection progress and failure copy update without rebuilding the page', 
   assert.equal(guest.guestConnectionDetailKey(), 'app.connectionFailure.noDirectPath');
 });
 
+test('initial connection dialog view tracks first-attempt progress and terminal failure', () => {
+  const guest = Object.create(GuestController.prototype);
+  guest.phase = 'connecting';
+  guest.terminal = null;
+  guest.connectionProgress = { phase: 'checking', attempt: 1, initiator: 'h' };
+  guest.connectionFailure = null;
+  let view = guest.initialConnectionDialogView();
+  assert.equal(view.mode, 'connecting');
+  assert.equal(view.phase, 'checking');
+  assert.equal(view.failureKey, null);
+  guest.connectionFailure = 'no-common-family';
+  view = guest.initialConnectionDialogView();
+  assert.equal(view.failureKey, 'app.connectionFailure.noCommonFamily');
+  guest.phase = 'ended';
+  guest.terminal = { bodyKey: 'app.hostEnded', vars: {} };
+  view = guest.initialConnectionDialogView();
+  assert.equal(view.mode, 'failed');
+  assert.equal(view.terminalKey, 'app.hostEnded');
+  assert.equal(view.failureKey, 'app.connectionFailure.noCommonFamily');
+});
+
 test('analysis queue runs one latest job per file and drops obsolete results', () => {
   const sent = [];
   const results = [];

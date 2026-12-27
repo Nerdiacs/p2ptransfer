@@ -27,6 +27,7 @@ import {
 import { logConnectionEvent } from '../net/connection-log.js';
 import { receiveRoom } from './route.js';
 import { renderAcknowledgement } from './ack.js';
+import { ConnectionDialog } from './connection-dialog.js';
 
 const ROOM_RE = /^[A-Za-z0-9_-]{22}$/;
 const CLOSED_BODY = {
@@ -66,6 +67,8 @@ export class GuestController {
     this.connectionPath = 'checking';
     this.connectionProgress = { phase: 'signaling', attempt: 0, initiator: 'h' };
     this.connectionFailure = null;
+    this.initialConnectionOpen = false;
+    this.connectionDialog = null;
     this.clientName = '';
 
     this.relay = null;
@@ -141,6 +144,7 @@ export class GuestController {
     if (this.destroyed) return;
     this.destroyed = true;
     this.cancelKeySetup();
+    this.dismissInitialConnectionDialog();
     this.player.close(false);
     this.saver.clear();
     this.clearReconnectTimer();
@@ -161,7 +165,46 @@ export class GuestController {
     this.render();
     this.updateBg();
     this.updateProgressUI();
+    this.syncInitialConnectionDialog();
     this.player.onLocaleChange();
+  }
+
+  initialConnectionDialogView() {
+    const failed = this.phase === 'ended' && Boolean(this.terminal);
+    return {
+      mode: failed ? 'failed' : 'connecting',
+      phase: this.connectionProgress?.phase || 'signaling',
+      failureKey: this.connectionFailure ? connectionFailureKey(this.connectionFailure) : null,
+      terminalKey: failed ? this.terminal.bodyKey : null,
+      vars: failed ? this.terminal.vars : undefined,
+    };
+  }
+
+  showInitialConnectionDialog() {
+    if (this.destroyed || this.initialConnectionOpen) return;
+    this.initialConnectionOpen = true;
+    this.connectionDialog = new ConnectionDialog({ onRequestLeave: () => this.requestLeave() });
+    this.syncInitialConnectionDialog();
+  }
+
+  syncInitialConnectionDialog() {
+    if (!this.initialConnectionOpen || this.destroyed) return;
+    if (!this.connectionDialog) {
+      this.connectionDialog = new ConnectionDialog({ onRequestLeave: () => this.requestLeave() });
+    }
+    this.connectionDialog.update(this.initialConnectionDialogView());
+  }
+
+  dismissInitialConnectionDialog() {
+    if (this.connectionDialog) this.connectionDialog.close();
+    this.connectionDialog = null;
+    this.initialConnectionOpen = false;
+  }
+
+  requestLeave() {
+    const close = document.querySelector('.xp-titlebar .titlebar-close');
+    if (close instanceof HTMLElement) close.click();
+    else window.location.assign('/');
   }
 
   dropRelay() {
@@ -741,6 +784,7 @@ export class GuestController {
     this.startRecovery();
     this.render();
     this.updateBg();
+    this.showInitialConnectionDialog();
     session.noteSignal(this.wsOnline, true);
   }
 
@@ -763,7 +807,10 @@ export class GuestController {
     switch (type) {
       case 'transport':
         this.transportOnline = detail.state === 'online';
-        if (this.transportOnline) this.connectionFailure = null;
+        if (this.transportOnline) {
+          this.connectionFailure = null;
+          if (this.initialConnectionOpen) this.dismissInitialConnectionDialog();
+        }
         this.recovery?.setDirect(this.transportOnline);
         if (this.destroyed || this.terminal || !this.session || this.phase === 'closed' || this.phase === 'ended') return;
         if (!this.transportOnline && this.hostGone) {
@@ -784,11 +831,13 @@ export class GuestController {
         };
         if (this.connectionProgress.phase !== 'retrying') this.connectionFailure = null;
         this.updateConnectionPathUI();
+        this.syncInitialConnectionDialog();
         return;
       case 'connection-failure':
         this.connectionFailure = normalizeConnectionFailure(detail?.reason);
         this.connectionProgress = { ...this.connectionProgress, phase: 'retrying' };
         this.updateConnectionPathUI();
+        this.syncInitialConnectionDialog();
         return;
       case 'connection-path':
         this.connectionPath = normalizeConnectionPath(detail?.state);
@@ -940,6 +989,7 @@ export class GuestController {
     this.render();
     this.updateBg();
     this.updateProgressUI();
+    this.syncInitialConnectionDialog();
   }
 
   handleStorageError() {

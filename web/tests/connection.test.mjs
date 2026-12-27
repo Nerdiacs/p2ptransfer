@@ -260,3 +260,23 @@ test('failed direct attempts emit a safe reason and alternate the next initiator
     guest.dispose();
   }
 });
+
+test('initial connection dialog copy explains phases, retry failures and final outcomes', async () => {
+  const { connectionDialogCopy } = await import('../src/app/connection-dialog.js');
+  const connecting = connectionDialogCopy({ mode: 'connecting', phase: 'checking', failureKey: null });
+  assert.equal(connecting.heading, 'Connecting directly');
+  assert.equal(connecting.status, 'Testing direct routes');
+  assert.equal(connecting.detail, '');
+  const retrying = connectionDialogCopy({
+    mode: 'connecting', phase: 'retrying', failureKey: 'app.connectionFailure.noDirectPath',
+  });
+  assert.equal(retrying.status, 'Trying another direct route');
+  assert.match(retrying.detail, /No direct route was found between these networks/);
+  const failed = connectionDialogCopy({
+    mode: 'failed', phase: 'retrying', failureKey: 'app.connectionFailure.noDirectPath',
+    terminalKey: 'app.sessionConnectionLost', vars: {},
+  });
+  assert.equal(failed.heading, 'Connection could not be established');
+  assert.match(failed.status, /No direct route was found between these networks/);
+  assert.match(failed.detail, /The connection could not be restored/);
+});
