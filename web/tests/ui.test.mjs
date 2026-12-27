@@ -12,11 +12,12 @@ import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../src/net/retry.js';
 import {
   classifySelectedCandidatePair, connectionPathKey, normalizeConnectionPath,
 } from '../src/net/connection-path.js';
-import {
-  KEY_SETUP_MIN_MS, KEY_SETUP_SUCCESS_MS, KeySetupRun, formatKeySetupPercent,
-} from '../src/app/key-setup.js';
+import { KEY_SETUP_MIN_MS, KeySetupRun, formatKeySetupPercent } from '../src/app/key-setup.js';
 import { HostController } from '../src/app/host.js';
 import { GuestController } from '../src/app/guest.js';
+import { AnalysisQueue } from '../src/app/analysis-queue.js';
+import { generateIdentity } from '../src/core/crypto.js';
+import { b64uEncode, randomId } from '../src/core/encoding.js';
 
 test('file types collapse to coarse classes without exposing names', () => {
   assert.equal(fileKind('photo.PNG'), 'image');
@@ -291,7 +292,6 @@ test('loadStats accepts only enabled strict decimal payloads', async () => {
 
 test('key setup percentage formatting clamps and uses integer percent', () => {
   assert.equal(KEY_SETUP_MIN_MS, 2000);
-  assert.equal(KEY_SETUP_SUCCESS_MS, 3000);
   assert.equal(formatKeySetupPercent(0), '0%');
   assert.equal(formatKeySetupPercent(0.42), '42%');
   assert.equal(formatKeySetupPercent(0.999), '100%');
@@ -300,115 +300,52 @@ test('key setup percentage formatting clamps and uses integer percent', () => {
   assert.equal(formatKeySetupPercent(Number.NaN), '0%');
 });
 
-function fakeKeySetupTimers() {
+function fakeKeySetupIntervals() {
   let id = 1;
   const timers = new Map();
   return {
-    setIntervalFn: () => id++,
-    clearIntervalFn: () => {},
-    setTimeoutFn: (fn, ms) => {
+    setIntervalFn: (fn, ms) => {
       const handle = id++;
       timers.set(handle, { fn, ms });
       return handle;
     },
-    clearTimeoutFn: (handle) => { timers.delete(handle); },
+    clearIntervalFn: (handle) => { timers.delete(handle); },
     pending: () => Array.from(timers.values()),
-    fire: () => {
-      const [handle, timer] = timers.entries().next().value || [];
-      if (handle === undefined) return false;
-      timers.delete(handle);
-      timer.fn();
-      return true;
-    },
   };
 }
 
-const flushMicrotasks = async () => {
-  await Promise.resolve();
-  await Promise.resolve();
-};
-
-test('key setup shows percentage progress then holds the success animation for three seconds', async () => {
+test('key setup shows progress while generating and resolves immediately without an animation hold', async () => {
   let now = 0;
-  const timers = fakeKeySetupTimers();
+  const timers = fakeKeySetupIntervals();
   const ticks = [];
-  const run = new KeySetupRun({
-    now: () => now,
-    onTick: (state) => ticks.push(state),
-    ...timers,
-  });
-  let settled = false;
-  const pending = run.run(async () => 'key');
-  pending.then(() => { settled = true; });
-  await flushMicrotasks();
-  assert.equal(run.state.phase, 'generating');
+  let finish = null;
+  const run = new KeySetupRun({ now: () => now, onTick: (state) => ticks.push(state), ...timers });
+  const pending = run.run(() => new Promise((resolve) => { finish = resolve; }));
   assert.equal(run.state.progress, 0);
-  assert.equal(timers.pending()[0].ms, KEY_SETUP_MIN_MS);
+  assert.equal(timers.pending()[0].ms, 100);
   now = 1000;
   assert.ok(Math.abs(run.state.progress - 0.5) < 1e-9);
   assert.equal(formatKeySetupPercent(run.state.progress), '50%');
-  assert.equal(settled, false);
-  assert.equal(ticks.at(-1).phase, 'generating');
-  now = 2000;
-  assert.equal(run.state.progress, 1);
-  assert.equal(timers.fire(), true);
-  await flushMicrotasks();
-  assert.equal(run.state.phase, 'success');
-  assert.equal(run.state.progress, 1);
-  assert.equal(ticks.at(-1).phase, 'success');
-  assert.equal(settled, false);
-  const successTimer = timers.pending()[0];
-  assert.equal(successTimer.ms, KEY_SETUP_SUCCESS_MS);
-  now = 5000;
-  assert.equal(timers.fire(), true);
-  await flushMicrotasks();
+  timers.pending()[0].fn();
+  assert.ok(Math.abs(ticks.at(-1).progress - 0.5) < 1e-9);
+  now = 3200;
+  assert.ok(run.state.progress >= 0.99 && run.state.progress < 1);
+  finish('key');
   assert.equal(await pending, 'key');
-  assert.equal(settled, true);
+  assert.equal(timers.pending().length, 0);
 });
 
-test('key setup caps pending progress below 100 percent and waits before success', async () => {
+test('key setup cancellation stops progress and discards the completed task', async () => {
   let now = 0;
-  const timers = fakeKeySetupTimers();
+  const timers = fakeKeySetupIntervals();
   let finish = null;
   const run = new KeySetupRun({ now: () => now, ...timers });
   const pending = run.run(() => new Promise((resolve) => { finish = resolve; }));
-  await flushMicrotasks();
-  now = 3200;
-  assert.equal(run.state.phase, 'generating');
-  assert.ok(run.state.progress >= 0.99 && run.state.progress < 1);
-  finish('slow-key');
-  await flushMicrotasks();
-  assert.equal(run.state.phase, 'success');
-  assert.equal(run.state.progress, 1);
-  assert.equal(timers.pending()[0].ms, KEY_SETUP_SUCCESS_MS);
-  now = 6200;
-  timers.fire();
-  await flushMicrotasks();
-  assert.equal(await pending, 'slow-key');
-});
-
-test('key setup can be cancelled while generating or during success animation', async () => {
-  let now = 0;
-  const firstTimers = fakeKeySetupTimers();
-  const first = new KeySetupRun({ now: () => now, ...firstTimers });
-  const pendingFirst = first.run(async () => 'key');
-  await flushMicrotasks();
-  assert.ok(firstTimers.pending().length > 0);
-  first.cancel();
-  assert.equal(await pendingFirst, null);
-  assert.equal(firstTimers.pending().length, 0);
-
-  const secondTimers = fakeKeySetupTimers();
-  const second = new KeySetupRun({ now: () => now, ...secondTimers });
-  const pendingSecond = second.run(async () => 'key');
-  await flushMicrotasks();
-  now = 2000;
-  secondTimers.fire();
-  await flushMicrotasks();
-  assert.equal(second.state.phase, 'success');
-  second.cancel();
-  assert.equal(await pendingSecond, null);
-  assert.equal(secondTimers.pending().length, 0);
+  assert.equal(timers.pending().length, 1);
+  run.cancel();
+  assert.equal(timers.pending().length, 0);
+  finish('key');
+  assert.equal(await pending, null);
 });
 
 test('candidate pair classification reports direct and NAT traversal paths without addresses', () => {
@@ -471,4 +408,84 @@ test('connection path events update only the matching host client and the guest 
   guest.onSessionEvent('connection-path', { state: 'direct-nat' });
   assert.equal(guest.connectionPath, 'direct-nat');
   assert.equal(guestUpdates, 1);
+});
+
+test('analysis queue runs one latest job per file and drops obsolete results', () => {
+  const sent = [];
+  const results = [];
+  const errors = [];
+  const worker = { postMessage: (job) => sent.push(job) };
+  const queue = new AnalysisQueue({ worker, onResult: (result) => results.push(result), onError: (job) => errors.push(job) });
+  queue.schedule({ id: 1, requestId: 1, strip: true });
+  queue.schedule({ id: 1, requestId: 2, strip: false });
+  queue.schedule({ id: 2, requestId: 3, strip: true });
+  assert.deepEqual(sent.map((job) => job.requestId), [1]);
+  worker.onmessage({ data: { requestId: 1, id: 1, ok: true } });
+  assert.deepEqual(results, []);
+  assert.deepEqual(sent.map((job) => job.requestId), [1, 2]);
+  worker.onmessage({ data: { requestId: 2, id: 1, ok: true } });
+  assert.deepEqual(results.map((result) => result.requestId), [2]);
+  queue.cancel(2);
+  worker.onmessage({ data: { requestId: 3, id: 2, ok: false } });
+  assert.deepEqual(results.map((result) => result.requestId), [2]);
+  queue.schedule({ id: 3, requestId: 4, strip: true });
+  worker.onerror();
+  assert.deepEqual(errors.map((job) => job.requestId), [4]);
+  queue.dispose();
+});
+
+test('a closed pending request cannot become a host client after derivation starts', async () => {
+  const hostIdentity = await generateIdentity();
+  const guestIdentity = await generateIdentity();
+  const host = Object.create(HostController.prototype);
+  host.destroyed = false;
+  host.identity = hostIdentity;
+  host.room = { id: randomId(), key: 1 };
+  host.clients = new Map();
+  host.pendingTokens = new Map();
+  host.clientSeq = 0;
+  host.maxClients = 20;
+  host.render = () => {};
+  host.updateBg = () => {};
+  host.sendClientDecision = () => {};
+  const clientId = randomId();
+  const pending = host.addPendingClient(clientId, b64uEncode(guestIdentity.publicKeyRaw), 1, host.room.id);
+  host.handleRelayMessage({ type: 'request_closed', client: clientId }, 1);
+  await pending;
+  await Promise.resolve();
+  assert.equal(host.clients.size, 0);
+  assert.equal(host.pendingTokens.size, 0);
+});
+
+test('guest relay loss preserves a live direct transport until that transport closes', () => {
+  const guest = Object.create(GuestController.prototype);
+  guest.destroyed = false;
+  guest.terminal = null;
+  guest.hostGone = false;
+  guest.phase = 'transfer';
+  guest.transportOnline = true;
+  guest.peerOnline = true;
+  guest.wsOnline = true;
+  guest.sessionTicket = 'ticket';
+  let disposed = 0;
+  let signalled = 0;
+  guest.session = {
+    noteSignal() { signalled += 1; },
+    dispose() { disposed += 1; },
+  };
+  guest.clearReconnectTimer = () => {};
+  guest.dropRelay = () => {};
+  guest.updateBg = () => {};
+  guest.render = () => {};
+  const finished = [];
+  guest.finishTerminal = (detail) => { finished.push(detail); guest.terminal = detail; };
+  guest.handleSignalingGone('host_left');
+  assert.equal(guest.hostGone, true);
+  assert.equal(disposed, 0);
+  assert.equal(finished.length, 0);
+  assert.equal(signalled, 1);
+  guest.onSessionEvent('transport', { state: 'offline' });
+  assert.equal(finished.length, 1);
+  assert.equal(finished[0].bodyKey, 'app.hostEnded');
+  assert.equal(disposed, 0);
 });

@@ -9,15 +9,6 @@ export function formatBytes(bytes, lang) {
   return `${nf.format(value)} ${units[unit]}`;
 }
 
-export function formatDuration(totalSeconds, lang) {
-  const s = Math.max(0, Math.ceil(totalSeconds));
-  const m = Math.floor(s / 60);
-  const sec = s % 60;
-  if (lang === 'de') return m > 0 ? `${m} Min. ${String(sec).padStart(2, '0')} Sek.` : `${sec} Sek.`;
-  if (lang === 'en') return m > 0 ? `${m} min ${String(sec).padStart(2, '0')} sec` : `${sec} sec`;
-  return formatDuration(totalSeconds, 'en');
-}
-
 export function percent(part, whole) {
   if (!Number.isFinite(part) || !Number.isFinite(whole) || whole <= 0) return 0;
   return Math.max(0, Math.min(1, part / whole));

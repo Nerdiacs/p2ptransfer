@@ -286,39 +286,14 @@ button { color: inherit; }
   background: var(--accent-bright);
   box-shadow: 12px 7px 0 -1px var(--accent-bright), 19px 7px 0 -1px var(--accent-bright);
 }
-.key-setup-check {
-  position: absolute; width: 20px; height: 34px; opacity: 0;
-  border-right: 6px solid var(--accept); border-bottom: 6px solid var(--accept);
-  transform: translateY(-4px) rotate(45deg) scale(0);
-}
-.key-setup-animation.is-success {
-  border-color: #4e682a; background: #182013;
-  box-shadow: inset 1px 1px 0 rgba(214, 241, 187, 0.18), 0 0 0 2px rgba(120, 203, 84, 0.14);
-  animation: key-setup-success-pulse 1.5s ease-in-out infinite alternate;
-}
-.key-setup-animation.is-success .key-setup-ring { animation: none; opacity: 0; transform: scale(0.75); }
-.key-setup-animation.is-success .key-setup-key { opacity: 0; transform: scale(0.55) rotate(-18deg); }
-.key-setup-animation.is-success .key-setup-check {
-  animation: key-setup-check 0.45s ease-out 0.05s forwards;
-}
-.key-setup-panel.is-success h2 { color: #d6f1bb; }
 .key-setup-progress-row { display: flex; align-items: center; gap: 0.65rem; margin-top: 0.85rem; }
 .key-setup-percent {
   min-width: 3.1rem; text-align: right; font-family: var(--mono); font-size: 0.88rem; font-weight: 700;
   letter-spacing: 0.03em; color: var(--accent-bright); font-variant-numeric: tabular-nums;
 }
-.key-setup-panel.is-success .key-setup-percent { color: #d6f1bb; }
 .key-setup-progress { flex: 1 1 auto; height: 10px; margin: 0; color: var(--accent); }
-.key-setup-panel.is-success .key-setup-progress::-webkit-progress-value {
-  background: linear-gradient(180deg, #a5ed82 0%, var(--accept) 100%);
-}
-.key-setup-panel.is-success .key-setup-progress::-moz-progress-bar {
-  background: linear-gradient(180deg, #a5ed82 0%, var(--accept) 100%);
-}
 @keyframes key-setup-spin { to { transform: rotate(360deg); } }
 @keyframes key-setup-pulse { from { opacity: 0.65; } to { opacity: 1; } }
-@keyframes key-setup-check { to { opacity: 1; transform: translateY(-4px) rotate(45deg) scale(1); } }
-@keyframes key-setup-success-pulse { from { box-shadow: inset 1px 1px 0 rgba(214, 241, 187, 0.18), 0 0 0 2px rgba(120, 203, 84, 0.1); } to { box-shadow: inset 1px 1px 0 rgba(214, 241, 187, 0.22), 0 0 0 4px rgba(120, 203, 84, 0.2); } }
 
 .state-card, .verify-card { text-align: center; padding: clamp(18px, 2.4vw, 30px); }
 .state-card h2, .verify-card h2 { font-size: 1.3rem; margin-bottom: 0.4rem; }

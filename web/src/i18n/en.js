@@ -109,7 +109,6 @@ export default {
   'app.note.tooLarge': 'This file is too large to inspect locally.',
 
   'app.setupTitle': 'Creating your private key',
-  'app.setupSuccessTitle': 'Private key ready',
   'app.setupBody': 'Your browser generates a fresh, single-use private key before anything else. It never leaves this device.',
   'app.setupProgressLabel': 'Private key generation progress',
   'app.guestRequirementTitle': 'Connection setup needs the server',

@@ -220,7 +220,7 @@ test('disclaimer is shown on every fresh send visit before any key or link exist
   await expectNoConsoleErrors(errors);
 });
 
-test('private key setup shows percentage progress then holds the success animation', async ({ browser, relay }) => {
+test('private key setup does not delay room creation after key generation', async ({ browser, relay }) => {
   const context = await browser.newContext({ baseURL: relay.baseURL });
   const page = await context.newPage();
   const errors = trackErrors(page);
@@ -228,22 +228,8 @@ test('private key setup shows percentage progress then holds the success animati
   await expect(page.getByText('The server is needed to connect')).toBeVisible();
   const started = Date.now();
   await page.getByRole('button', { name: 'I understand - choose files' }).click();
-  const setup = page.locator('.key-setup-panel');
-  await expect(setup).toBeVisible();
-  await expect(setup).toContainText('Creating your private key');
-  await expect(setup.locator('.key-setup-percent')).toHaveText(/^\d+%$/);
-  await expect(setup.locator('[data-setup-progress]')).toBeVisible();
-  await expect(setup).not.toContainText(/server|relay|TURN|STUN/i);
-  await expect(page.locator('.client-panel')).toHaveCount(0);
-  const success = page.locator('.key-setup-animation.is-success');
-  await expect(success).toBeVisible({ timeout: 8000 });
-  const successAt = Date.now();
-  expect(successAt - started).toBeGreaterThanOrEqual(1900);
-  await expect(setup).toContainText('Private key ready');
-  await expect(setup.locator('.key-setup-percent')).toHaveText('100%');
-  await page.locator('.files-panel').waitFor({ state: 'visible', timeout: 15000 });
-  expect(Date.now() - successAt).toBeGreaterThanOrEqual(2800);
-  expect(Date.now() - started).toBeGreaterThanOrEqual(4900);
+  await page.locator('.files-panel').waitFor({ state: 'visible', timeout: 5000 });
+  expect(Date.now() - started).toBeLessThan(4000);
   await expect(page.locator('#link-input')).toBeVisible();
   await expectNoConsoleErrors(errors);
   await context.close();
@@ -265,12 +251,10 @@ test('private key setup shows percentage progress then holds the success animati
   await slowPage.getByRole('button', { name: 'I understand - choose files' }).click();
   const slowSetup = slowPage.locator('.key-setup-panel');
   await expect(slowSetup).toBeVisible();
-  await expect(slowPage.locator('[data-setup-progress]')).toBeVisible({ timeout: 8000 });
-  await expect(slowPage.locator('.key-setup-percent')).toHaveText('99%', { timeout: 6000 });
-  await expect(slowPage.locator('.key-setup-animation.is-success')).toBeVisible({ timeout: 5000 });
-  await expect(slowPage.locator('.key-setup-percent')).toHaveText('100%');
-  await slowPage.locator('.files-panel').waitFor({ state: 'visible', timeout: 15000 });
-  expect(Date.now() - slowStarted).toBeGreaterThanOrEqual(5900);
+  await expect(slowSetup).not.toContainText(/server|relay|TURN|STUN/i);
+  await slowPage.locator('.files-panel').waitFor({ state: 'visible', timeout: 6000 });
+  expect(Date.now() - slowStarted).toBeGreaterThanOrEqual(2800);
+  expect(Date.now() - slowStarted).toBeLessThan(5500);
   await expectNoConsoleErrors(slowErrors);
   await slowContext.close();
 });
@@ -286,14 +270,8 @@ test('guest setup stays key-only and connection state is shown per client after 
   const guest = await openGuest(browser, relay.baseURL);
   const guestStarted = Date.now();
   await guest.page.goto(link);
-  const guestSetup = guest.page.locator('.key-setup-panel');
-  await expect(guestSetup).toBeVisible();
-  await expect(guestSetup).toContainText('Creating your private key');
-  await expect(guestSetup).not.toContainText(/server|relay|TURN|STUN/i);
-  await expect(guest.page.locator('.key-setup-animation.is-success')).toBeVisible({ timeout: 8000 });
-  await expect(guest.page.locator('.key-setup-percent')).toHaveText('100%');
   await guest.page.locator('.sas-symbols').waitFor({ state: 'visible', timeout: 15000 });
-  expect(Date.now() - guestStarted).toBeGreaterThanOrEqual(4900);
+  expect(Date.now() - guestStarted).toBeLessThan(4000);
   await host.page.locator('.client-row.is-pending').first().waitFor({ state: 'visible' });
 
   await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
@@ -925,7 +903,7 @@ test('a tampered client key changes the code and authentication blocks the trans
   await guest.context.close();
 });
 
-test('host relay loss replaces the invite link and registers a new room automatically', async ({ browser, relay }) => {
+test('host relay loss replaces the invite link and registers a new room with a fresh identity', async ({ browser, relay }) => {
   const context = await browser.newContext({ baseURL: relay.baseURL });
   const page = await context.newPage();
   const errors = trackErrors(page);
@@ -953,7 +931,7 @@ test('host relay loss replaces the invite link and registers a new room automati
   await expect(page.locator('#link-input')).toBeVisible({ timeout: 15000 });
   const newLink = await waitForLink(page);
   expect(newLink).not.toBe(oldLink);
-  expect(new URL(newLink).hash).toBe(new URL(oldLink).hash);
+  expect(new URL(newLink).hash).not.toBe(new URL(oldLink).hash);
   await expect(notice).toHaveCount(0);
   await expectNoConsoleErrors(errors);
   await context.close();

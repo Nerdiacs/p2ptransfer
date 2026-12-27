@@ -54,7 +54,13 @@ async function analyze(msg) {
     throw new Error('read_failed');
   }
 
-  const sourceHash = strip ? rootToB64(await computeMerkleRootFromBytes(bytes)) : null;
+  let sourceHash = null;
+  if (strip) {
+    const known = typeof msg.sourceHash === 'string' && /^[A-Za-z0-9_-]{43}$/.test(msg.sourceHash)
+      ? msg.sourceHash
+      : null;
+    sourceHash = known || rootToB64(await computeMerkleRootFromBytes(bytes));
+  }
 
   let result;
   try {

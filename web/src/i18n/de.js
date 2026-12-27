@@ -109,7 +109,6 @@ export default {
   'app.note.tooLarge': 'Diese Datei ist zu groß für die lokale Prüfung.',
 
   'app.setupTitle': 'Privater Schlüssel wird erstellt',
-  'app.setupSuccessTitle': 'Privater Schlüssel bereit',
   'app.setupBody': 'Dein Browser erzeugt vor allem anderen einen frischen, einmaligen privaten Schlüssel. Er verlässt dieses Gerät nie.',
   'app.setupProgressLabel': 'Fortschritt der Schlüsselerstellung',
   'app.guestRequirementTitle': 'Der Verbindungsaufbau braucht den Server',

@@ -58,7 +58,7 @@ export function detectFormat(head) {
   if (head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
       head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a) return 'png';
   if (head.length >= 12 && ascii4(head, 0) === 'RIFF' && ascii4(head, 8) === 'WEBP') return 'webp';
-  if (head.length >= 6 && (ascii4(head, 0) === 'GIF8' || ascii4(head, 0) === 'GIF8') && (head[4] === 0x37 || head[4] === 0x39) && head[5] === 0x61) return 'gif';
+  if (head.length >= 6 && ascii4(head, 0) === 'GIF8' && (head[4] === 0x37 || head[4] === 0x39) && head[5] === 0x61) return 'gif';
   if (head.length >= 4 && ((head[0] === 0x49 && head[1] === 0x49 && (head[2] === 0x2a || head[2] === 0x2b) && head[3] === 0x00) ||
       (head[0] === 0x4d && head[1] === 0x4d && head[2] === 0x00 && (head[3] === 0x2a || head[3] === 0x2b)))) return 'tiff';
   if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) return 'matroska';

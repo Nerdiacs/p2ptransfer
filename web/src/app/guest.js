@@ -93,6 +93,7 @@ export class GuestController {
     this.filePageSize = 3;
     this.fileRowUnit = 0;
     this.paginationFrame = 0;
+    this.progressFrame = 0;
     this.layoutMq = typeof matchMedia === 'function' ? matchMedia('(max-width: 1180px), (max-height: 760px), (pointer: coarse)') : null;
     this.onLayoutChange = () => {
       this.filePage = 1;
@@ -126,6 +127,7 @@ export class GuestController {
     window.removeEventListener('resize', this.onWindowResize);
     this.layoutMq?.removeEventListener?.('change', this.onLayoutChange);
     if (this.paginationFrame) cancelAnimationFrame(this.paginationFrame);
+    if (this.progressFrame) cancelAnimationFrame(this.progressFrame);
     if (this.session) { this.session.dispose(); this.session = null; }
     this.dropRelay();
     this.closeStaging();
@@ -267,13 +269,22 @@ export class GuestController {
     this.setupRun = run;
     this.render();
     this.updateBg();
-    let result;
     try {
-      result = await run.run(async () => {
+      await run.run(async () => {
         const identity = await generateIdentity();
         const connection = await deriveConnection({
           privateKey: identity.privateKey, hostPubRaw: hostPub, guestPubRaw: identity.publicKeyRaw, roomId, role: 'g',
         });
+        if (this.destroyed || this.setupRun !== run || this.phase !== 'setup') return null;
+        this.setupRun = null;
+        this.identity = identity;
+        this.connection = connection;
+        this.sas = connection.sas;
+        this.clientName = clientNameFromPublicKey(identity.publicKeyRaw);
+        this.phase = 'joining';
+        this.render();
+        this.updateBg();
+        this.openRelay('join');
         return { identity, connection };
       });
     } catch {
@@ -282,16 +293,6 @@ export class GuestController {
       this.invalid('app.invalidLink.key');
       return;
     }
-    if (this.destroyed || this.setupRun !== run || !result) return;
-    this.setupRun = null;
-    this.identity = result.identity;
-    this.connection = result.connection;
-    this.sas = result.connection.sas;
-    this.clientName = clientNameFromPublicKey(this.identity.publicKeyRaw);
-    this.phase = 'joining';
-    this.render();
-    this.updateBg();
-    this.openRelay('join');
   }
 
   cancelKeySetup() {
@@ -430,27 +431,51 @@ export class GuestController {
 
   handleSessionClosed(reason) {
     if (!this.session || this.terminal) return;
-    if (reason === 'host_left' || reason === 'removed') {
-      this.handleHostGone(reason);
+    if (reason === 'removed' || reason === 'rejected') {
+      this.handleHostGone(reason, { revoked: true });
       return;
     }
-    if (reason === 'expired' || reason === 'invalid_ticket' || reason === 'rejected' || reason === 'unavailable') {
-      this.handleHostGone(reason);
+    if (reason === 'host_left' || reason === 'expired' || reason === 'invalid_ticket' || reason === 'unavailable') {
+      this.handleSignalingGone(reason);
       return;
     }
     this.dropRelay();
     this.scheduleSessionReconnect();
   }
 
-  handleHostGone(reason) {
+  handleSignalingGone(reason) {
+    this.hostGone = true;
+    this.clearReconnectTimer();
+    this.dropRelay();
+    this.peerOnline = false;
+    this.wsOnline = false;
+    this.session?.noteSignal(false, false);
+    if (this.session && (this.transportOnline || this.phase === 'complete')) {
+      // Signaling is gone permanently, but an authenticated direct transport
+      // is independent of the relay and keeps delivering until it closes.
+      this.updateBg();
+      this.render();
+      return;
+    }
+    const bodyKey = reason === 'removed' ? 'app.removedByHost' : 'app.hostEnded';
+    this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey, vars: {}, isError: false });
+  }
+
+  handleHostGone(reason, { revoked = false } = {}) {
     const session = this.session;
     this.hostGone = true;
     this.clearReconnectTimer();
     this.dropRelay();
     this.peerOnline = false;
     this.wsOnline = false;
+    this.transportOnline = false;
     if (session) session.noteSignal(false, false);
     if (this.phase === 'complete') {
+      if (revoked && session) {
+        session.dispose();
+        this.session = null;
+        this.sessionTicket = null;
+      }
       // Verified downloads stay available; only signaling is gone.
       this.updateBg();
       this.render();
@@ -501,6 +526,10 @@ export class GuestController {
     switch (type) {
       case 'transport':
         this.transportOnline = detail.state === 'online';
+        if (!this.transportOnline && this.hostGone && this.phase !== 'complete') {
+          this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.hostEnded', vars: {}, isError: false });
+          return;
+        }
         if (this.phase !== 'ended') {
           this.render();
           this.updateBg();
@@ -572,7 +601,7 @@ export class GuestController {
         }
         this.speed.sample(detail.totalBytes || 0, nowMs());
         if (this.phase === 'paused') { this.phase = 'transfer'; this.render(); }
-        this.updateProgressUI();
+        this.scheduleProgressUI();
         return;
       case 'file-ready': {
         const f = this.manifest?.files.find((x) => x.id === detail.fileId);
@@ -774,6 +803,18 @@ export class GuestController {
     if (this.phase === 'complete' || fs?.status === 'ready') return 1;
     const total = Number.isFinite(file.size) && file.size > 0 ? file.size : 0;
     return total > 0 ? percent(fs?.bytes || 0, total) : 0;
+  }
+
+  scheduleProgressUI() {
+    if (this.destroyed || this.progressFrame) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      this.updateProgressUI();
+      return;
+    }
+    this.progressFrame = requestAnimationFrame(() => {
+      this.progressFrame = 0;
+      this.updateProgressUI();
+    });
   }
 
   updateProgressUI() {
@@ -1070,7 +1111,8 @@ export class GuestController {
       ));
     }
     if (this.hostGone) {
-      overlays.push(this.calloutBox(t(complete ? 'app.hostEndedComplete' : 'app.hostEnded'), 'warn'));
+      const notice = complete ? 'app.hostEndedComplete' : (this.transportOnline ? 'app.signalingInterrupted' : 'app.hostEnded');
+      overlays.push(this.calloutBox(t(notice), 'warn'));
     }
     if (!this.transportOnline && this.phase !== 'connecting' && !complete && !storageBlocked) {
       overlays.push(this.calloutBox(this.phase === 'paused' ? t('app.directOffline') : t('app.connectionInterrupted'), 'warn'));

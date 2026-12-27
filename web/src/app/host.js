@@ -19,6 +19,7 @@ import { SecureSession } from '../protocol/session.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
+import { AnalysisQueue } from './analysis-queue.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 import { receiveLink } from './route.js';
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -96,6 +97,7 @@ export class HostController {
     this.relayFailures = 0;
 
     this.clients = new Map();
+    this.pendingTokens = new Map();
     this.clientSeq = 0;
     this.sharedFiles = [];
     this.player = new PreviewPlayer();
@@ -113,6 +115,7 @@ export class HostController {
     this.fileRowUnit = 0;
     this.clientRowUnit = 0;
     this.paginationFrame = 0;
+    this.clientProgressFrame = 0;
     this.layoutMq = typeof matchMedia === 'function' ? matchMedia('(max-width: 1180px), (max-height: 760px), (pointer: coarse)') : null;
     this.onLayoutChange = () => {
       this.filePage = 1;
@@ -136,8 +139,11 @@ export class HostController {
     window.addEventListener('online', this.onWindowOnline);
 
     this.worker = createAnalysisWorker();
-    this.worker.onmessage = (ev) => this.onWorkerResult(ev.data);
-    this.worker.onerror = () => this.onWorkerCrash();
+    this.analysisQueue = new AnalysisQueue({
+      worker: this.worker,
+      onResult: (result) => this.onWorkerResult(result),
+      onError: () => this.onWorkerCrash(),
+    });
     this.render();
     this.updateBg();
   }
@@ -266,11 +272,13 @@ export class HostController {
     window.removeEventListener('resize', this.onWindowResize);
     this.layoutMq?.removeEventListener?.('change', this.onLayoutChange);
     if (this.paginationFrame) cancelAnimationFrame(this.paginationFrame);
+    if (this.clientProgressFrame) cancelAnimationFrame(this.clientProgressFrame);
     if (this.dropOverlay) {
       this.dropOverlay.remove();
       this.dropOverlay = null;
     }
     this.closeMetadataWindow(false);
+    this.analysisQueue.dispose();
     try { this.worker.terminate(); } catch { /* ignore */ }
   }
 
@@ -408,6 +416,7 @@ export class HostController {
     if (!this.isEditable() || this.terminal) return;
     this.notice = null;
     if (this.metadataWindow?.entryKey === key) this.closeMetadataWindow(false);
+    this.analysisQueue.cancel(key);
     this.files = this.files.filter((f) => f.key !== key);
     this.onFilesChanged();
   }
@@ -572,9 +581,9 @@ export class HostController {
     entry.error = null;
     entry.ack = false;
     entry.result = null;
-    this.worker.postMessage({
+    this.analysisQueue.schedule({
       requestId: entry.requestId, id: entry.key, name: entry.file.name, file: entry.file,
-      strip: Boolean(entry.stripMetadata),
+      strip: Boolean(entry.stripMetadata), sourceHash: entry.sourceHash,
     });
   }
 
@@ -586,7 +595,7 @@ export class HostController {
     if (this.destroyed || !res || typeof res !== 'object') return;
     const entry = this.files.find((f) => f.key === res.id);
     if (!entry || entry.requestId !== res.requestId) return;
-    entry.sourceHash = typeof res.sourceHash === 'string' && res.sourceHash.length > 0 && res.sourceHash.length <= 128
+    entry.sourceHash = typeof res.sourceHash === 'string' && b64uDecode(res.sourceHash)?.length === 32
       ? res.sourceHash
       : null;
     if (this.isDuplicateFile(entry)) {
@@ -621,6 +630,7 @@ export class HostController {
   }
 
   onWorkerCrash() {
+    this.analysisQueue.clear();
     let changed = false;
     for (const entry of this.files) {
       if (entry.status === 'analyzing') {
@@ -650,6 +660,8 @@ export class HostController {
   dropRelay() {
     this.connGen += 1;
     this.clearRelayTimers();
+    for (const token of this.pendingTokens.values()) token.cancelled = true;
+    this.pendingTokens.clear();
     const relay = this.relay;
     this.relay = null;
     this.relayState = 'idle';
@@ -693,15 +705,19 @@ export class HostController {
     this.notice = null;
     const run = new KeySetupRun({ onTick: (state) => this.onKeySetupState(state) });
     this.setupRun = run;
-    const task = run.run(() => generateIdentity());
     this.render();
     this.updateBg();
-    task.then((identity) => {
-      if (this.destroyed || this.setupRun !== run || this.phase !== 'setup' || !identity) return;
+    const task = run.run(async () => {
+      const identity = await generateIdentity();
+      if (this.destroyed || this.setupRun !== run || this.phase !== 'setup') return null;
+      // Key generation is the only gate on opening the room. The setup visual
+      // is not given artificial animation time.
       this.setupRun = null;
       this.identity = identity;
       this.createRoom();
-    }, () => {
+      return identity;
+    });
+    void task.catch(() => {
       if (this.destroyed || this.setupRun !== run || this.phase !== 'setup') return;
       this.setupRun = null;
       this.relayState = 'idle';
@@ -773,6 +789,9 @@ export class HostController {
   handleRelayLost() {
     if (this.destroyed || this.phase === 'ended') return;
     this.room = null;
+    // A closed room never shares its ephemeral host identity with a
+    // replacement room. Existing direct sessions keep their derived keys.
+    this.identity = null;
     for (const [key, c] of this.clients) {
       if (c.pending) {
         this.clients.delete(key);
@@ -781,7 +800,7 @@ export class HostController {
       c.peerOnline = false;
       c.session?.noteSignal(false, false);
     }
-    if (this.identity && (this.phase === 'preparing' || this.phase === 'waiting')) {
+    if (this.phase === 'preparing' || this.phase === 'waiting') {
       this.scheduleRelayRetry();
     }
     this.render();
@@ -789,16 +808,31 @@ export class HostController {
   }
 
   scheduleRelayRetry(immediate = false) {
-    if (this.destroyed || !this.identity || (this.phase !== 'preparing' && this.phase !== 'waiting')) return;
+    if (this.destroyed || (this.phase !== 'preparing' && this.phase !== 'waiting')) return;
     this.clearRelayTimers();
     this.relayState = 'retrying';
     const delay = immediate ? 0 : relayRetryDelay(++this.relayFailures);
     const attempt = this.roomAttempt;
     this.relayTimer = setTimeout(() => {
       this.relayTimer = 0;
-      if (this.destroyed || attempt !== this.roomAttempt || !this.identity) return;
-      this.openRoomRelay(attempt);
+      void this.openFreshRoomRelay(attempt);
     }, delay);
+  }
+
+  async openFreshRoomRelay(attempt) {
+    if (this.destroyed || attempt !== this.roomAttempt || !['preparing', 'waiting'].includes(this.phase)) return;
+    let identity = this.identity;
+    if (!identity) {
+      try {
+        identity = await generateIdentity();
+      } catch {
+        if (!this.destroyed && attempt === this.roomAttempt) this.scheduleRelayRetry();
+        return;
+      }
+    }
+    if (this.destroyed || attempt !== this.roomAttempt || !['preparing', 'waiting'].includes(this.phase)) return;
+    this.identity = identity;
+    this.openRoomRelay(attempt);
   }
 
   retryRelayNow() {
@@ -838,6 +872,11 @@ export class HostController {
       }
       case 'request_closed': {
         if (typeof msg.client !== 'string') return;
+        const token = this.pendingTokens.get(msg.client);
+        if (token && token.roomKey === this.room?.key) {
+          token.cancelled = true;
+          this.pendingTokens.delete(msg.client);
+        }
         const c = this.clientForRelay(msg.client);
         if (c && c.pending) {
           this.clients.delete(c.key);
@@ -897,20 +936,24 @@ export class HostController {
   }
 
   async addPendingClient(id, pubText, roomKey, roomId) {
-    if (!this.identity || !this.room || this.room.key !== roomKey || this.clientForRelay(id)) return;
+    if (!this.room || this.room.key !== roomKey || this.clientForRelay(id)) return;
+    if (this.pendingTokens.has(id)) return;
+    const rejectPending = () => this.sendClientDecision(roomKey, id, false);
     if (typeof pubText !== 'string') {
-      this.sendClientDecision(roomKey, id, false);
+      rejectPending();
       return;
     }
     const guestPub = b64uDecode(pubText);
     if (!guestPub || guestPub.length !== 65 || guestPub[0] !== 0x04) {
-      this.sendClientDecision(roomKey, id, false);
+      rejectPending();
       return;
     }
-    if (this.clients.size >= this.maxClients) {
-      this.sendClientDecision(roomKey, id, false);
+    if (this.clients.size + this.pendingTokens.size >= this.maxClients) {
+      rejectPending();
       return;
     }
+    const token = { roomKey, cancelled: false };
+    this.pendingTokens.set(id, token);
     let connection;
     try {
       connection = await deriveConnection({
@@ -918,14 +961,23 @@ export class HostController {
         roomId, role: 'h',
       });
     } catch {
-      this.sendClientDecision(roomKey, id, false);
+      if (!token.cancelled && this.pendingTokens.get(id) === token) {
+        this.pendingTokens.delete(id);
+        rejectPending();
+      }
       return;
     }
-    if (this.destroyed || !this.room || this.room.key !== roomKey || this.clientForRelay(id)) return;
+    if (token.cancelled || this.pendingTokens.get(id) !== token) return;
+    if (this.destroyed || !this.room || this.room.key !== roomKey || this.clientForRelay(id)) {
+      this.pendingTokens.delete(id);
+      return;
+    }
     if (this.clients.size >= this.maxClients) {
-      this.sendClientDecision(roomKey, id, false);
+      this.pendingTokens.delete(id);
+      rejectPending();
       return;
     }
+    this.pendingTokens.delete(id);
     this.clientSeq += 1;
     const key = `client-${this.clientSeq}`;
     const c = {
@@ -1054,14 +1106,14 @@ export class HostController {
           }
         }
         this.speed.sample(this.totalSentBytes(), nowMs());
-        this.updateClientProgressUI();
+        this.scheduleClientProgressUI();
         return;
       case 'file-complete': {
         const file = this.sharedFiles.find((f) => f.id === detail.fileId);
         const fs = c.fileStates.get(detail.fileId);
         if (fs) { fs.status = 'complete'; fs.bytes = file ? file.size : 0; }
         this.speed.sample(this.totalSentBytes(), nowMs());
-        this.updateClientProgressUI();
+        this.scheduleClientProgressUI();
         return;
       }
       case 'paused':
@@ -1168,13 +1220,17 @@ export class HostController {
     this.render();
   }
 
-  endSession() {
+  async endSession() {
     if (this.phase === 'ended') return;
     if (!window.confirm(t('app.confirmEnd'))) return;
+    const sessions = [];
     for (const c of this.clients.values()) {
-      try { c.session?.dispose(); } catch { /* ignore */ }
+      if (c.session) sessions.push(c.session);
       c.session = null;
     }
+    // Give graceful `bye` controls a chance to cross healthy direct transports
+    // before the relay teardown and local socket close.
+    await Promise.allSettled(sessions.map((session) => session.end()));
     if (this.relay && this.relayState === 'online') {
       try { this.relay.send({ type: 'close' }); } catch { /* ignore */ }
     }
@@ -1248,6 +1304,18 @@ export class HostController {
       typeMix: summary.typeMix,
       clients: active,
       speed: this.speed.rate,
+    });
+  }
+
+  scheduleClientProgressUI() {
+    if (this.destroyed || this.clientProgressFrame) return;
+    if (typeof requestAnimationFrame !== 'function') {
+      this.updateClientProgressUI();
+      return;
+    }
+    this.clientProgressFrame = requestAnimationFrame(() => {
+      this.clientProgressFrame = 0;
+      this.updateClientProgressUI();
     });
   }
 
