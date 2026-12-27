@@ -216,6 +216,81 @@ test('disclaimer is shown on every fresh send visit before any key or link exist
   await expectNoConsoleErrors(errors);
 });
 
+test('private key setup screen runs for two seconds and reports slow key generation', async ({ browser, relay }) => {
+  const context = await browser.newContext({ baseURL: relay.baseURL });
+  const page = await context.newPage();
+  const errors = trackErrors(page);
+  await page.goto('/send');
+  await expect(page.getByText('The server is needed to connect')).toBeVisible();
+  const started = Date.now();
+  await page.getByRole('button', { name: 'I understand - choose files' }).click();
+  const setup = page.locator('.key-setup-panel');
+  await expect(setup).toBeVisible();
+  await expect(setup).toContainText('Creating your private key');
+  await expect(setup).not.toContainText(/server|relay|TURN|STUN/i);
+  await expect(page.locator('.client-panel')).toHaveCount(0);
+  await page.locator('.files-panel').waitFor({ state: 'visible', timeout: 15000 });
+  expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
+  await expect(page.locator('#link-input')).toBeVisible();
+  await expectNoConsoleErrors(errors);
+  await context.close();
+
+  const slowContext = await browser.newContext({ baseURL: relay.baseURL });
+  await slowContext.addInitScript(() => {
+    const proto = SubtleCrypto.prototype;
+    const original = proto.generateKey;
+    proto.generateKey = async function generateKey(...args) {
+      const result = await original.apply(this, args);
+      await new Promise((resolve) => setTimeout(resolve, 2800));
+      return result;
+    };
+  });
+  const slowPage = await slowContext.newPage();
+  const slowErrors = trackErrors(slowPage);
+  await slowPage.goto('/send');
+  const slowStarted = Date.now();
+  await slowPage.getByRole('button', { name: 'I understand - choose files' }).click();
+  await expect(slowPage.locator('.key-setup-panel')).toBeVisible();
+  await expect(slowPage.locator('[data-setup-progress]')).toBeVisible({ timeout: 8000 });
+  const elapsedText = await slowPage.locator('.key-setup-elapsed').innerText();
+  const elapsedSeconds = Number(elapsedText.replace(',', '.').replace(/[^0-9.]/g, ''));
+  expect(elapsedSeconds).toBeGreaterThanOrEqual(2);
+  await slowPage.locator('.files-panel').waitFor({ state: 'visible', timeout: 15000 });
+  expect(Date.now() - slowStarted).toBeGreaterThanOrEqual(2700);
+  await expectNoConsoleErrors(slowErrors);
+  await slowContext.close();
+});
+
+test('guest setup stays key-only and connection state is shown per client after acceptance', async ({ browser, relay }, testInfo) => {
+  const dir = testDir(testInfo);
+  const pngPath = writeFixture(dir, 'setup-check.png', buildPng());
+  const host = await openHost(browser, relay.baseURL);
+  await host.page.locator('input[type=file]').setInputFiles(pngPath);
+  await acceptAddedFiles(host.page);
+  const link = await waitForLink(host.page);
+
+  const guest = await openGuest(browser, relay.baseURL);
+  const guestStarted = Date.now();
+  await guest.page.goto(link);
+  const guestSetup = guest.page.locator('.key-setup-panel');
+  await expect(guestSetup).toBeVisible();
+  await expect(guestSetup).toContainText('Creating your private key');
+  await expect(guestSetup).not.toContainText(/server|relay|TURN|STUN/i);
+  await guest.page.locator('.sas-symbols').waitFor({ state: 'visible', timeout: 15000 });
+  expect(Date.now() - guestStarted).toBeGreaterThanOrEqual(1900);
+  await host.page.locator('.client-row.is-pending').first().waitFor({ state: 'visible' });
+
+  await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect(guest.page.locator('.guest-requirement')).toBeVisible({ timeout: 25000 });
+  await expect(guest.page.locator('.guest-requirement')).toContainText('Connection setup needs the server');
+  await expect(guest.page.getByRole('button', { name: 'Accept & receive' })).toBeVisible({ timeout: 25000 });
+  await expect(host.page.locator('.client-row.is-accepted .connection-path')).toContainText('Direct, no hole punching needed', { timeout: 25000 });
+  await expect(guest.page.locator('[data-guest-path]').first()).toContainText('Direct, no hole punching needed', { timeout: 25000 });
+  await expectNoConsoleErrors([...host.errors, ...guest.errors]);
+  await host.context.close();
+  await guest.context.close();
+});
+
 test('file drops on the disclaimer are blocked until acknowledged', async ({ page }) => {
   const errors = trackErrors(page);
   await page.goto('/send');

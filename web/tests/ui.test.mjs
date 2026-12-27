@@ -9,6 +9,14 @@ import { pageSlice, fitPageSize } from '../src/app/pagination.js';
 import { formatCount, parseCount } from '../src/app/format.js';
 import { loadStats } from '../src/app/config.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../src/net/retry.js';
+import {
+  classifySelectedCandidatePair, connectionPathKey, normalizeConnectionPath,
+} from '../src/net/connection-path.js';
+import {
+  KEY_SETUP_MIN_MS, KeySetupRun, formatKeySetupElapsed, keySetupLongRunning,
+} from '../src/app/key-setup.js';
+import { HostController } from '../src/app/host.js';
+import { GuestController } from '../src/app/guest.js';
 
 test('file types collapse to coarse classes without exposing names', () => {
   assert.equal(fileKind('photo.PNG'), 'image');
@@ -190,4 +198,141 @@ test('loadStats accepts only enabled strict decimal payloads', async () => {
   } finally {
     globalThis.fetch = original;
   }
+});
+
+
+test('key setup formats elapsed time and switches to long-running only after two seconds', () => {
+  assert.equal(KEY_SETUP_MIN_MS, 2000);
+  assert.equal(formatKeySetupElapsed(0, 'en'), '0.0 s');
+  assert.equal(formatKeySetupElapsed(2000, 'en'), '2.0 s');
+  assert.equal(formatKeySetupElapsed(2000, 'de'), '2,0 s');
+  assert.equal(formatKeySetupElapsed(12345, 'en'), '12.3 s');
+  assert.equal(formatKeySetupElapsed(-10, 'en'), '0.0 s');
+  assert.equal(keySetupLongRunning(1999), false);
+  assert.equal(keySetupLongRunning(2000), false);
+  assert.equal(keySetupLongRunning(2001), true);
+});
+
+test('key setup run waits for the minimum duration before resolving', async () => {
+  let now = 0;
+  let timeout = null;
+  let interval = null;
+  const ticks = [];
+  const run = new KeySetupRun({
+    now: () => now,
+    onTick: (ms) => ticks.push(ms),
+    setIntervalFn: (fn) => { interval = fn; return 1; },
+    clearIntervalFn: () => { interval = null; },
+    setTimeoutFn: (fn, ms) => { timeout = { fn, ms }; return 2; },
+    clearTimeoutFn: () => { timeout = null; },
+  });
+  let settled = false;
+  const pending = run.run(async () => 'key');
+  pending.then(() => { settled = true; });
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(timeout, 'fast key generation is held until the minimum duration');
+  assert.equal(timeout.ms, 2000);
+  now = 1000;
+  interval();
+  assert.equal(ticks.at(-1), 1000);
+  assert.equal(settled, false);
+  assert.equal(keySetupLongRunning(run.elapsedMs), false);
+  now = 2000;
+  timeout.fn();
+  assert.equal(await pending, 'key');
+  assert.equal(settled, true);
+  assert.equal(interval, null);
+  assert.equal(run.elapsedMs, 2000);
+});
+
+test('key setup run keeps real elapsed time for a slow task and can be cancelled', async () => {
+  let now = 0;
+  let finish = null;
+  const slow = new KeySetupRun({ now: () => now, setIntervalFn: () => 1, clearIntervalFn: () => {} });
+  const pendingSlow = slow.run(() => new Promise((resolve) => { finish = resolve; }));
+  await Promise.resolve();
+  now = 3200;
+  finish('slow-key');
+  assert.equal(await pendingSlow, 'slow-key');
+  assert.equal(slow.elapsedMs, 3200);
+  assert.equal(keySetupLongRunning(slow.elapsedMs), true);
+
+  let timeout = null;
+  const cancelled = new KeySetupRun({
+    now: () => now,
+    setIntervalFn: () => 1,
+    clearIntervalFn: () => {},
+    setTimeoutFn: (fn, ms) => { timeout = { fn, ms }; return 2; },
+    clearTimeoutFn: () => { timeout = null; },
+  });
+  const pendingCancel = cancelled.run(async () => 'key');
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.ok(timeout);
+  cancelled.cancel();
+  assert.equal(await pendingCancel, null);
+  assert.equal(timeout, null);
+});
+
+test('candidate pair classification reports direct, NAT traversal and relay paths without addresses', () => {
+  const stats = (localType, remoteType, extra = {}) => new Map([
+    ['T', { id: 'T', type: 'transport', selectedCandidatePairId: 'P', ...extra.transport }],
+    ['P', { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', nominated: true, state: 'succeeded', ...extra.pair }],
+    ['L', { id: 'L', type: 'local-candidate', candidateType: localType }],
+    ['R', { id: 'R', type: 'remote-candidate', candidateType: remoteType }],
+  ]);
+  assert.equal(classifySelectedCandidatePair(stats('host', 'host')), 'direct-local');
+  assert.equal(classifySelectedCandidatePair(stats('srflx', 'host')), 'direct-nat');
+  assert.equal(classifySelectedCandidatePair(stats('host', 'prflx')), 'direct-nat');
+  assert.equal(classifySelectedCandidatePair(stats('host', 'relay')), 'relay');
+  assert.equal(classifySelectedCandidatePair(stats('relay', 'relay')), 'relay');
+  assert.equal(classifySelectedCandidatePair(stats('host', 'host', { transport: { selectedCandidatePairId: 'missing' } })), 'direct-local');
+  assert.equal(classifySelectedCandidatePair(stats(undefined, 'host')), null);
+  assert.equal(classifySelectedCandidatePair(new Map()), null);
+  assert.equal(classifySelectedCandidatePair(null), null);
+
+  const noTransport = new Map([
+    ['P', { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', nominated: true, state: 'succeeded' }],
+    ['L', { id: 'L', type: 'local-candidate', candidateType: 'host' }],
+    ['R', { id: 'R', type: 'remote-candidate', candidateType: 'host' }],
+  ]);
+  assert.equal(classifySelectedCandidatePair(noTransport), 'direct-local');
+  assert.equal(normalizeConnectionPath('relay'), 'relay');
+  assert.equal(normalizeConnectionPath('bogus'), 'unavailable');
+  assert.equal(normalizeConnectionPath(null), 'unavailable');
+  assert.equal(connectionPathKey('direct-local'), 'app.connectionPath.directLocal');
+  assert.equal(connectionPathKey('direct-nat'), 'app.connectionPath.directNat');
+  assert.equal(connectionPathKey('relay'), 'app.connectionPath.relay');
+  assert.equal(connectionPathKey('unknown'), 'app.connectionPath.unavailable');
+});
+
+
+test('connection path events update only the matching host client and the guest view', () => {
+  const host = Object.create(HostController.prototype);
+  host.destroyed = false;
+  host.phase = 'waiting';
+  const first = { key: 'one', accepted: true, connectionPath: 'checking' };
+  const second = { key: 'two', accepted: true, connectionPath: 'checking' };
+  host.clients = new Map([[first.key, first], [second.key, second]]);
+  let hostUpdates = 0;
+  host.updateClientProgressUI = () => { hostUpdates += 1; };
+  host.onClientEvent(first, 'connection-path', { state: 'relay' });
+  assert.equal(first.connectionPath, 'relay');
+  assert.equal(second.connectionPath, 'checking');
+  assert.equal(hostUpdates, 1);
+  host.onClientEvent(second, 'connection-path', { state: 'direct-local' });
+  assert.equal(first.connectionPath, 'relay');
+  assert.equal(second.connectionPath, 'direct-local');
+  host.onClientEvent(second, 'connection-path', { state: 'invalid' });
+  assert.equal(second.connectionPath, 'unavailable');
+
+  const guest = Object.create(GuestController.prototype);
+  guest.destroyed = false;
+  guest.connectionPath = 'checking';
+  let guestUpdates = 0;
+  guest.updateConnectionPathUI = () => { guestUpdates += 1; };
+  guest.onSessionEvent('connection-path', { state: 'direct-nat' });
+  assert.equal(guest.connectionPath, 'direct-nat');
+  assert.equal(guestUpdates, 1);
 });
