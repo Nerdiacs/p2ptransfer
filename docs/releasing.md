@@ -48,9 +48,9 @@ Package deletion requires the token to retain package administration through tha
 
 ## Container image
 
-The production image is built from `docker/Dockerfile` after `make release`. The binary is static, built with `CGO_ENABLED=0`, stripped of debug information and repository paths, and embeds the minified frontend. The final `scratch` stage contains one binary and runs as UID/GID `65532:65532`.
+The production image is built from `docker/Dockerfile` after `make release`. The binary is static, built with `CGO_ENABLED=0`, stripped of debug information and repository paths, and embeds the minified frontend. The final `scratch` stage contains the binary and a `/var/lib/p2ptransfer` mount-point directory owned by UID/GID `65532:65532`, and runs as that user.
 
-There is no shell, package manager, libc, CA bundle, timezone database or writable directory. The server does not call outbound HTTPS; operator-supplied TLS files are read from mounted paths. The example `docker/compose.yaml` mounts a small tmpfs at `/tmp` for the optional aggregate stats file and otherwise runs with a read-only root filesystem. Images target `linux/amd64`.
+There is no shell, package manager, libc, CA bundle, timezone database or writable temp directory. The server does not call outbound HTTPS; operator-supplied TLS files are read from mounted paths. The example `docker/compose.yaml` runs with a read-only root filesystem and mounts the `p2ptransfer-data` named volume at `/var/lib/p2ptransfer` for the optional aggregate stats counter, persisting it across container recreation. Docker initializes a fresh volume with the directory ownership from the image; a bind-mounted replacement must be writable by UID/GID `65532:65532`. Images target `linux/amd64`.
 
 The example uses `ghcr.io/nerdiacs/p2ptransfer:latest`. Replace the owner for forks and prefer an immutable version tag or digest in production. Upgrading a deployment means changing that tag or digest and recreating the container; session state is in memory and is not migrated.
 

@@ -121,7 +121,7 @@ All runtime settings are environment variables. Defaults are intended for local 
 - Set `P2PTRANSFER_PUBLIC_ORIGINS` to the exact public origin. Enable `P2PTRANSFER_TRUST_PROXY` only behind a loopback-only proxy that overwrites `X-Forwarded-For`.
 - Set a stable random `P2PTRANSFER_SESSION_SECRET`. Relay state is kept in memory and is never restored after a restart.
 - To connect across NATs, configure `P2PTRANSFER_STUN_URL`, publish UDP 3478 and allow it through the firewall. STUN does not travel through the HTTP or TLS proxy. There is no TURN fallback, so networks that block direct WebRTC connections cannot transfer files.
-- If statistics are enabled, mount a persistent writable path for `P2PTRANSFER_STATS_FILE` or leave it empty. The file contains one integer and no user or file information.
+- The example Compose file persists the optional aggregate stats counter on the `p2ptransfer-data` named volume by setting `P2PTRANSFER_STATS_FILE=/var/lib/p2ptransfer/stats`. Set `P2PTRANSFER_STATS_FILE` to an empty value to disable statistics; with a bind mount, make the host directory writable by UID/GID `65532:65532`. The file contains one integer and no user or file information.
 - Supply legal pages when required. Keep the container read-only, non-root and without Linux capabilities; do not log room URLs.
 
 ## Security and limitations
