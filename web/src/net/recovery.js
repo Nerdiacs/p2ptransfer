@@ -13,8 +13,8 @@ export class SessionRecovery {
     signaling = false,
     direct = false,
     now = defaultNow,
-    setTimer = setTimeout,
-    clearTimer = clearTimeout,
+    setTimer = (fn, ms) => setTimeout(fn, ms),
+    clearTimer = (id) => clearTimeout(id),
     onClose = () => {},
     limits = SESSION_RECOVERY_LIMITS,
   } = {}) {

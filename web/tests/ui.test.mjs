@@ -421,6 +421,28 @@ test('session recovery keeps one deadline across signaling retries and closes on
   assert.equal(closes, 1);
 });
 
+test('session recovery calls default timers without an instance receiver', () => {
+  const { setTimeout: defaultSet, clearTimeout: defaultClear } = globalThis;
+  const timerId = 7;
+  let cleared = 0;
+  const checkReceiver = (name, receiver) => {
+    assert.ok(receiver === undefined || receiver === globalThis, `${name} receiver`);
+  };
+  globalThis.setTimeout = function () { checkReceiver('setTimeout', this); return timerId; };
+  globalThis.clearTimeout = function (id) {
+    checkReceiver('clearTimeout', this);
+    assert.equal(id, timerId);
+    cleared += 1;
+  };
+  try {
+    new SessionRecovery({ signaling: true, direct: false }).dispose();
+    assert.equal(cleared, 1);
+  } finally {
+    globalThis.setTimeout = defaultSet;
+    globalThis.clearTimeout = defaultClear;
+  }
+});
+
 test('session recovery clears only after a stable direct connection and never grants a fresh minute after it drops', () => {
   let now = 0;
   let nextId = 1;
