@@ -715,48 +715,14 @@ export class GuestController {
     this.updateBg();
   }
 
-  async declineFiles() {
-    if (!this.session || this.phase !== 'manifest') return;
-    const session = this.session;
-    this.player.close(false);
-    this.saver.clear();
-    this.session = null;
-    this.sessionTicket = null;
-    await session.declineManifest();
-    this.closeStaging();
-    this.phase = 'ended';
-    this.terminal = { titleKey: 'app.endedTitle', bodyKey: 'app.declinedLocal', vars: {}, isError: false };
-    this.dropRelay();
-    this.render();
-    this.updateBg();
-    this.updateProgressUI();
-  }
-
-  async leave() {
-    if (this.terminal || this.phase === 'ended') return;
-    if (!this.session) {
-      this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.leftSession', vars: {}, isError: false });
-      return;
-    }
-    if (!window.confirm(t('app.confirmLeave'))) return;
-    if (this.phase === 'manifest') {
-      await this.declineFiles();
-      return;
-    }
-    this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.leftSession', vars: {}, isError: false, notify: true });
-  }
-
-  finishTerminal({ titleKey, bodyKey, vars = {}, isError = false, notify = false }) {
+  finishTerminal({ titleKey, bodyKey, vars = {}, isError = false }) {
     const session = this.session;
     this.player.close(false);
     this.saver.clear();
     this.session = null;
     this.sessionTicket = null;
     this.clearReconnectTimer();
-    if (session) {
-      if (notify) void session.end().catch(() => {});
-      else session.dispose();
-    }
+    if (session) session.dispose();
     this.dropRelay();
     this.closeStaging();
     this.retainedFiles.clear();
@@ -1085,9 +1051,6 @@ export class GuestController {
         el('div', { class: 'xp-panel verify-card' },
           el('h2', { text: t('app.waitingGuestTitle') }),
           el('p', { class: 'muted', text: t('app.waitingGuestBody') }),
-          el('div', { class: 'actions actions-center' },
-            el('button', { type: 'button', class: 'btn btn-ghost', text: t('app.leave'), onclick: () => { void this.leave(); } }),
-          ),
         ),
       ),
     ]));
@@ -1160,10 +1123,6 @@ export class GuestController {
     return panel;
   }
 
-  leaveButton() {
-    return el('button', { type: 'button', class: 'btn btn-ghost btn-small', text: t('app.leave'), onclick: () => { void this.leave(); } });
-  }
-
   renderManifest() {
     const files = this.manifest?.files || [];
     const overlays = [];
@@ -1173,7 +1132,6 @@ export class GuestController {
         type: 'button', class: 'btn btn-primary btn-small',
         text: t(files.length ? 'app.manifestAccept' : 'app.manifestConnect'), onclick: () => this.acceptManifest(),
       }),
-      this.leaveButton(),
     ];
     this.screen(this.renderWorkspace([
       this.guestHeader(),
@@ -1210,7 +1168,7 @@ export class GuestController {
     }
     this.screen(this.renderWorkspace([
       this.guestHeader(),
-      this.renderGuestFilesPanel(files, [this.leaveButton()]),
+      this.renderGuestFilesPanel(files),
     ], overlays));
     this.updateProgressUI();
     this.player.refresh(this.previewItems());
@@ -1224,7 +1182,7 @@ export class GuestController {
       : [];
     this.screen(this.renderWorkspace([
       this.guestHeader(),
-      this.renderGuestFilesPanel(files, [this.leaveButton()]),
+      this.renderGuestFilesPanel(files),
     ], overlays));
     this.updateProgressUI();
     this.player.refresh(this.previewItems());

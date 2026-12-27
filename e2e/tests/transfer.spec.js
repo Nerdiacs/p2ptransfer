@@ -669,6 +669,7 @@ test('host accepts a client before any files exist and files added later reach w
   await expect(guest.page.locator('.files-panel')).not.toContainText('No files yet');
   await expect(guest.page.getByRole('button', { name: 'Accept & wait' })).toHaveCount(0);
   await expect(guest.page.getByRole('button', { name: 'Decline' })).toHaveCount(0);
+  await expect(guest.page.getByRole('button', { name: 'Leave' })).toHaveCount(0);
   await expect(guest.page.getByRole('button', { name: 'Accept files' })).toHaveCount(0);
   await expect(guest.page.locator('.guest-header')).toContainText(guestSas.symbols);
   await expect(guest.page.locator('.guest-header')).toContainText(guestSas.digits);
@@ -1182,7 +1183,7 @@ test('host relay loss replaces the invite link and registers a new room with a f
   await context.close();
 });
 
-test('reject, guest leave before consent, invalid link and rejected links behave safely', async ({ browser, relay }, testInfo) => {
+test('reject, guest close before consent, invalid link and rejected links behave safely', async ({ browser, relay }, testInfo) => {
   const dir = testDir(testInfo);
   const pngPath = writeFixture(dir, 'photo.png', buildPng());
 
@@ -1219,17 +1220,18 @@ test('reject, guest leave before consent, invalid link and rejected links behave
   await expect(host.page.locator('.client-row.is-pending')).toHaveCount(0);
   expect(await waitForLink(host.page)).toBe(link);
 
-  // A second guest can use the same link and leave before accepting the manifest.
+  // A second guest can use the same link and close before accepting the manifest.
   const guest2 = await openGuest(browser, relay.baseURL);
   const second = await joinAsGuest(host.page, guest2.page, link);
   expect(second.hostSas).toEqual(second.guestSas);
   await host.page.locator('.client-row.is-pending').getByRole('button', { name: 'Accept', exact: true }).click();
   await guest2.page.getByRole('button', { name: 'Accept files' }).waitFor({ state: 'visible', timeout: 25000 });
   await expect(guest2.page.getByRole('button', { name: 'Decline', exact: true })).toHaveCount(0);
-  guest2.page.once('dialog', (dialog) => dialog.accept());
-  await guest2.page.getByRole('button', { name: 'Leave', exact: true }).click();
-  await expect(guest2.page.locator('h1')).toHaveText('Session ended');
-  await expect(guest2.page.locator('.terminal-body')).toContainText('You declined');
+  await expect(guest2.page.getByRole('button', { name: 'Leave', exact: true })).toHaveCount(0);
+  await guest2.page.locator('.titlebar-close').click();
+  await expect(guest2.page.locator('.xp-dialog')).toBeVisible();
+  await guest2.page.locator('.xp-dialog').getByRole('button', { name: 'OK' }).click();
+  await expect(guest2.page).toHaveURL(/\/$/);
   await expect(host.page.locator('.client-row.is-accepted').last()).toContainText(/Declined|Disconnected/, { timeout: 20000 });
   await expect(host.page.locator('#window-title')).toHaveText('Direct transfer');
   await expect(host.page.locator('#window-title')).not.toHaveText('Transfer complete');

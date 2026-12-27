@@ -301,7 +301,6 @@ button { color: inherit; }
 .state-card > .spinner { margin-left: auto; margin-right: auto; }
 .state-card .muted { max-width: 42rem; margin-left: auto; margin-right: auto; }
 .verify-card > p { max-width: 44rem; margin-left: auto; margin-right: auto; }
-.verify-card .actions { margin-top: 1rem; }
 
 .spinner {
   width: 26px; height: 26px; margin-bottom: 0.8rem; border: 3px solid #30435c; border-top-color: var(--accent-bright);
