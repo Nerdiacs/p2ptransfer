@@ -20,6 +20,10 @@ import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } fro
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
 import { classifySelectedCandidatePair } from '../net/connection-path.js';
+import {
+  MAX_TRANSPORTS, MAX_SIGNALS, MAX_PENDING_CANDIDATES, MAX_INBOUND_FRAMES,
+  MAX_INBOUND_BYTES, MAX_HOST_CONTROL_FRAMES, MAX_PAUSE_CYCLES, SIGNAL_WINDOW_MS,
+} from '../core/limits.js';
 
 const HELLO_PREFIX = 'p2ptransfer2:hello:';
 const HELLO_RE = /^p2ptransfer2:hello:([A-Za-z0-9_-]{22})$/;
@@ -140,6 +144,11 @@ export class SecureSession {
       ? opts.createFileSink
       : (fileId, size) => Promise.resolve(createMemoryFileSink(size));
     this.pendingData = new Set();
+    this.seenTransportIds = new Set();
+    this.signalWindowStart = 0;
+    this.signalCount = 0;
+    this.everAcceptedManifest = false;
+    this.hostFileLedger = new Map();
 
     this.t = null;
     this.ended = false;
@@ -170,6 +179,8 @@ export class SecureSession {
     this.guestFiles = new Map();
     this.highestFileId = 0;
     this.removedFiles = new Map();
+    this.guestPaused = false;
+    this.guestPauseCycles = 0;
 
     if (this.role === 'h') {
       const list = Array.isArray(opts.files) ? opts.files : [];
@@ -342,12 +353,20 @@ export class SecureSession {
 
   handleSignal(msg) {
     if (this.ended || !isObject(msg) || typeof msg.t !== 'string') return;
+    const now = Date.now();
+    if (!this.signalWindowStart || now - this.signalWindowStart >= SIGNAL_WINDOW_MS) {
+      this.signalWindowStart = now;
+      this.signalCount = 0;
+    }
+    if (this.signalCount >= MAX_SIGNALS) return;
+    this.signalCount += 1;
     if (msg.t === 'offer') this._acceptOffer(msg);
     else if (msg.t === 'answer') this._acceptAnswer(msg);
     else if (msg.t === 'ice') this._acceptRemoteCandidate(msg);
     else if (msg.t === 'request_offer' && this.role === 'h' && Object.keys(msg).length === 1) {
-      // The guest lost its transport or signaling path. Re-offer even if our
-      // side still believes the old channel is alive.
+      // Signaling is untrusted. A relay can forge request_offer, so never tear
+      // down a healthy authenticated direct transport for it.
+      if (this.t && this.t.authenticated && this._transportHealthy(this.t)) return;
       if (this.t) {
         this._teardownTransport(this.t);
         this.emit('transport', { state: 'offline' });
@@ -359,6 +378,11 @@ export class SecureSession {
     }
   }
 
+  _transportHealthy(t) {
+    return Boolean(t && !t.closed && t.authenticated && t.dc && t.dc.readyState === 'open'
+      && t.pc && t.pc.connectionState !== 'failed' && t.pc.connectionState !== 'closed');
+  }
+
   // ------------------------------------------------------------- host offers
 
   _startHostOffer() {
@@ -367,10 +391,21 @@ export class SecureSession {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
+    if (this.seenTransportIds.size >= MAX_TRANSPORTS) {
+      this._fatal('transport_limit');
+      return;
+    }
+    let transportId;
+    let transportKey;
+    do {
+      transportId = randomBytes(16);
+      transportKey = b64uEncode(transportId);
+    } while (this.seenTransportIds.has(transportKey));
+    this.seenTransportIds.add(transportKey);
     let t;
     try {
       const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-      t = this._newTransport('h', randomId(8), randomBytes(16), pc);
+      t = this._newTransport('h', randomId(8), transportId, pc);
       this.t = t;
       this._setConnectionPath('checking');
       const dc = pc.createDataChannel('p2ptransfer', { ordered: true });
@@ -411,7 +446,8 @@ export class SecureSession {
       ownAuth: false, peerAuth: false, authenticated: false, authQueued: false,
       candidateBuffer: [], localSignaled: false, pendingRemoteCandidates: [],
       answerApplying: false, remoteSet: false,
-      offerTimer: null, disconnectTimer: null, pathTimer: null,
+      offerTimer: null, disconnectTimer: null, pathTimer: null, authTimer: null,
+      inboundFrames: 0, inboundBytes: 0, hostControlCount: 0,
       runner: null,
     };
   }
@@ -419,12 +455,18 @@ export class SecureSession {
   _acceptOffer(msg) {
     if (this.role !== 'g' || this.ended) return;
     if (typeof msg.id !== 'string' || !OFFER_ID_RE.test(msg.id) || typeof msg.sdp !== 'string' || msg.sdp.length < 16 || msg.sdp.length > 64 * 1024) return;
+    // A malicious relay must not replace an authenticated direct transfer.
+    if (this.t && this.t.authenticated && this._transportHealthy(this.t)) return;
     if (this.t) this._dropCurrentForNewOffer();
     let t;
     try {
       const pc = new RTCPeerConnection({ iceServers: this.iceServers });
       t = this._newTransport('g', msg.id, null, pc);
       this.t = t;
+      t.authTimer = setTimeout(() => {
+        t.authTimer = null;
+        if (this.t === t && !t.authenticated) this._transportLost(t, 'auth_timeout');
+      }, OFFER_TIMEOUT_MS);
       this._setConnectionPath('checking');
       pc.ondatachannel = (ev) => {
         if (this.t === t && !t.closed) this._attachDataChannel(t, ev.channel);
@@ -465,7 +507,7 @@ export class SecureSession {
   _acceptAnswer(msg) {
     if (this.role !== 'h' || this.ended) return;
     const t = this.t;
-    if (!t || t.closed || msg.id !== t.offerId || t.remoteSet || t.answerApplying) return;
+    if (!t || t.closed || t.authenticated || msg.id !== t.offerId || t.remoteSet || t.answerApplying) return;
     if (typeof msg.sdp !== 'string' || msg.sdp.length < 16 || msg.sdp.length > 64 * 1024) return;
     t.answerApplying = true;
     (async () => {
@@ -482,7 +524,7 @@ export class SecureSession {
   _queueLocalCandidate(t, obj) {
     if (t.localSignaled) {
       if (!this._signal(obj) && !t.authenticated) this._transportLost(t, 'ice_signal_failed');
-    } else {
+    } else if (t.candidateBuffer.length < MAX_PENDING_CANDIDATES) {
       t.candidateBuffer.push(obj);
     }
   }
@@ -501,7 +543,7 @@ export class SecureSession {
 
   _acceptRemoteCandidate(msg) {
     const t = this.t;
-    if (!t || t.closed || msg.id !== t.offerId || (msg.r !== 'h' && msg.r !== 'g') || msg.r === this.role) return;
+    if (!t || t.closed || t.authenticated || msg.id !== t.offerId || (msg.r !== 'h' && msg.r !== 'g') || msg.r === this.role) return;
     const c = msg.c;
     if (!isObject(c) || typeof c.candidate !== 'string' || c.candidate.length > 2048) return;
     const init = { candidate: c.candidate };
@@ -514,8 +556,11 @@ export class SecureSession {
       init.sdpMLineIndex = c.sdpMLineIndex;
     }
     if (typeof c.usernameFragment === 'string' && c.usernameFragment.length <= 256) init.usernameFragment = c.usernameFragment;
-    if (t.remoteSet) void t.pc.addIceCandidate(init).catch(() => {});
-    else t.pendingRemoteCandidates.push(init);
+    if (t.remoteSet) {
+      void t.pc.addIceCandidate(init).catch(() => {});
+    } else if (t.pendingRemoteCandidates.length < MAX_PENDING_CANDIDATES) {
+      t.pendingRemoteCandidates.push(init);
+    }
   }
 
   async _flushRemoteCandidates(t) {
@@ -545,7 +590,14 @@ export class SecureSession {
       }
     };
     dc.onmessage = (ev) => {
-      if (this.t !== t || t.closed) return;
+      if (this.t !== t || t.closed || this.ended) return;
+      const size = typeof ev.data === 'string' ? ev.data.length : (ev.data?.byteLength ?? 0);
+      if (t.inboundFrames >= MAX_INBOUND_FRAMES || t.inboundBytes + size > MAX_INBOUND_BYTES) {
+        this._fatal('receive_queue_limit');
+        return;
+      }
+      t.inboundFrames += 1;
+      t.inboundBytes += size;
       t.rxChain = t.rxChain
         .then(async () => {
           if (t.readyPromise) await t.readyPromise;
@@ -554,6 +606,10 @@ export class SecureSession {
         })
         .catch((err) => {
           if (this.t === t && !t.closed) this._protocolFailure(err);
+        })
+        .finally(() => {
+          t.inboundFrames -= 1;
+          t.inboundBytes -= size;
         });
     };
     dc.onclose = () => {
@@ -598,6 +654,7 @@ export class SecureSession {
     if (t.closed || t !== this.t || t.authenticated || !t.ownAuth || !t.peerAuth) return;
     t.authenticated = true;
     this._clearTimer(t, 'offerTimer');
+    this._clearTimer(t, 'authTimer');
     this._clearTimer(t, 'disconnectTimer');
     this.retryDelay = RETRY_MIN_MS;
     this.authCount += 1;
@@ -683,6 +740,10 @@ export class SecureSession {
     }
     if (object.t === 'auth') fail('auth_repeat');
     if (this.ended) return;
+    if (this.role === 'g') {
+      t.hostControlCount += 1;
+      if (t.hostControlCount > MAX_HOST_CONTROL_FRAMES) fail('control_limit');
+    }
     await this._dispatchControl(t, object);
   }
 
@@ -692,6 +753,10 @@ export class SecureSession {
     if (!m) fail('hello_format');
     const id = b64uDecode(m[1]);
     if (!id || id.length !== 16) fail('hello_format');
+    const key = b64uEncode(id);
+    if (this.seenTransportIds.has(key)) fail('transport_replay');
+    if (this.seenTransportIds.size >= MAX_TRANSPORTS) fail('transport_limit');
+    this.seenTransportIds.add(key);
     await this._initTransportCrypto(t, id);
     if (t.closed || this.t !== t) return;
     await this._sendAuth(t);
@@ -738,10 +803,18 @@ export class SecureSession {
       case 'manifest_update': return this._handleManifestUpdate(t, object);
       case 'paused':
         if (!exactKeys(object, ['t'])) fail('paused_format');
-        this.emit('paused', {});
+        if (this.manifestState !== 'accepted' || this.completed) fail('paused_state');
+        if (!this.guestPaused) {
+          this.guestPaused = true;
+          this.emit('paused', {});
+        }
         return;
       case 'resume_please':
         if (!exactKeys(object, ['t'])) fail('resume_please_format');
+        if (this.manifestState !== 'accepted' || !this.guestPaused) fail('resume_state');
+        this.guestPauseCycles += 1;
+        if (this.guestPauseCycles > MAX_PAUSE_CYCLES) fail('pause_limit');
+        this.guestPaused = false;
         this.emit('resumed', {});
         this._sendResumeState(t);
         return;
@@ -759,10 +832,47 @@ export class SecureSession {
 
   // --------------------------------------------------------------- host state
 
+  _hostLedger(fileId, size) {
+    let ledger = this.hostFileLedger.get(fileId);
+    if (!ledger) {
+      ledger = { maxEpoch: -1, decoyBudget: maxDecoysForBytes(size) };
+      this.hostFileLedger.set(fileId, ledger);
+    }
+    return ledger;
+  }
+
+  _ensureHostLedgers(manifest) {
+    for (const f of manifest?.files || []) this._hostLedger(f.id, f.size);
+  }
+
+  _hostAnyKeyUsed() {
+    for (const ledger of this.hostFileLedger.values()) if (ledger.maxEpoch >= 0) return true;
+    return false;
+  }
+
+  _validateLedgerEntries(entries) {
+    for (const entry of entries) {
+      if (entry.verified) continue;
+      const ledger = this.hostFileLedger.get(entry.id);
+      if (ledger && ledger.maxEpoch >= 0 && entry.epoch <= ledger.maxEpoch) fail('resume_epoch');
+    }
+  }
+
+  _validateLedgerStates(states, manifest) {
+    for (const f of manifest.files) {
+      const state = states.get(f.id);
+      if (!state || state.verified) continue;
+      const ledger = this._hostLedger(f.id, f.size);
+      if (ledger.maxEpoch >= 0 && state.epoch <= ledger.maxEpoch) fail('resume_epoch');
+    }
+  }
+
   _handleManifestOk(t, object) {
     validateManifestOk(object);
     if (!this.initialOfferedRevs.has(object.rev) || object.rev > this.manifest.rev) fail('manifest_ok_state');
+    this._ensureHostLedgers(this.manifest);
     if (this.manifestAccepted) {
+      if (this._hostAnyKeyUsed()) fail('manifest_ok_state');
       // A stale manifest_ok can cross a list replacement sent while the
       // guest was reviewing an earlier snapshot. Treat a higher offered
       // revision from that sequence as the pending guest's consent.
@@ -784,6 +894,7 @@ export class SecureSession {
       return;
     }
     this.manifestAccepted = true;
+    this.everAcceptedManifest = true;
     this.guestRev = object.rev;
     this.paused = false;
     this.pauseRequested = false;
@@ -814,6 +925,8 @@ export class SecureSession {
       } catch {
         fail('manifest_update_files');
       }
+      this._ensureHostLedgers(pending);
+      this._validateLedgerStates(states, pending);
       this.guestFiles = states;
       this.guestRev = pending.rev;
       this.pendingUpdate = null;
@@ -833,6 +946,8 @@ export class SecureSession {
       } catch {
         fail('manifest_update_files');
       }
+      this._ensureHostLedgers(this.manifest);
+      this._validateLedgerStates(states, this.manifest);
       this.guestFiles = states;
       this.guestRev = object.rev;
       this.initialPendingSync = false;
@@ -849,6 +964,7 @@ export class SecureSession {
     if (t.runner) fail('resume_unexpected');
     if (!object.accepted) {
       if (object.files.length !== 0) fail('resume_state');
+      if (this.everAcceptedManifest || this.manifestAccepted || this._hostAnyKeyUsed()) fail('resume_reset');
       this.manifestAccepted = false;
       this.guestFiles = new Map();
       this.guestRev = 0;
@@ -862,11 +978,13 @@ export class SecureSession {
       return;
     }
     const entries = validateStateEntries(object.files);
+    this._validateLedgerEntries(entries);
     if (object.rev > this.manifest.rev) fail('resume_rev');
     if (object.rev < this.manifest.rev) {
       if (object.rev === 0) fail('resume_rev');
       const wasAccepted = this.manifestAccepted;
       this.manifestAccepted = true;
+      this.everAcceptedManifest = true;
       this.guestRev = object.rev;
       this.guestFiles = new Map();
       this.initialPendingSync = false;
@@ -878,9 +996,12 @@ export class SecureSession {
       return;
     }
     if (object.rev === 0) fail('resume_rev');
+    this._ensureHostLedgers(this.manifest);
     const states = validateStateList(entries, this.manifest);
+    this._validateLedgerStates(states, this.manifest);
     const wasAccepted = this.manifestAccepted;
     this.manifestAccepted = true;
+    this.everAcceptedManifest = true;
     this.guestRev = object.rev;
     this.guestFiles = states;
     this.pendingUpdate = null;
@@ -917,10 +1038,17 @@ export class SecureSession {
       fail('unexpected_ack');
     }
     if (object.fileId !== runner.file.id || object.epoch !== runner.epoch) fail('ack_epoch');
-    if (object.next < runner.acked || object.next > runner.sent) fail('ack_range');
-    if (object.bytes < runner.bytes || object.bytes > runner.file.size) fail('ack_bytes');
+    if (object.next <= runner.acked || object.next > runner.sent) fail('ack_range');
+    if (!Array.isArray(runner.recordLengths) || object.next - runner.acked > runner.recordLengths.length) fail('ack_range');
+    let expectedBytes = runner.ackedBytes;
+    for (let i = 0; i < object.next - runner.acked; i += 1) expectedBytes += runner.recordLengths[i];
+    if (object.bytes !== expectedBytes || object.bytes > runner.file.size) fail('ack_bytes');
+    runner.ackCount += 1;
+    if (runner.ackCount > Math.ceil(runner.totalRecords / ACK_EVERY) + 4) fail('ack_limit');
+    runner.recordLengths.splice(0, object.next - runner.acked);
     runner.acked = object.next;
-    runner.bytes = object.bytes;
+    runner.ackedBytes = expectedBytes;
+    runner.bytes = expectedBytes;
     this._notifyRunner(runner);
     this._emitHostProgress(runner, runner.file);
   }
@@ -933,6 +1061,8 @@ export class SecureSession {
       fail('unexpected_file_done');
     }
     if (object.fileId !== runner.file.id || object.epoch !== runner.epoch || runner.fileDoneResolved) fail('file_done_state');
+    if (!runner.endSent || runner.sent !== runner.totalRecords || runner.acked !== runner.sent
+      || runner.bytes !== runner.file.size) fail('file_done_state');
     runner.fileDoneResolved = true;
     runner.resolveFileDone(true);
     this._notifyRunner(runner);
@@ -956,7 +1086,8 @@ export class SecureSession {
     if (this.paused || this.completed || this._isSyncing()) return;
     const runner = {
       t, cancelled: false, waiters: new Set(), file: null, epoch: 0, key: null, sent: 0, acked: 0,
-      bytes: 0, fileDoneResolved: false, resolveFileDone: null, fileDonePromise: null,
+      bytes: 0, ackedBytes: 0, recordLengths: [], totalRecords: 0, endSent: false, ackCount: 0,
+      fileDoneResolved: false, resolveFileDone: null, fileDonePromise: null,
     };
     t.runner = runner;
     (async () => {
@@ -990,10 +1121,15 @@ export class SecureSession {
     if (!(blob instanceof Blob) || blob.size !== file.size || gs.bytes > file.size) fail('state');
     const epoch = gs.epoch;
     if (!Number.isInteger(epoch) || epoch < 0 || epoch > 0xffffffff) fail('epoch');
+    const ledger = this._hostLedger(file.id, file.size);
+    if (ledger.maxEpoch >= 0 && epoch <= ledger.maxEpoch) fail('resume_epoch');
     const start = gs.bytes;
     const remaining = file.size - start;
     const dataRecords = Math.ceil(remaining / MAX_DATA_CHUNK);
-    const decoys = decoyCount(this.paddingMode, remaining, randomUnit());
+    const wantedDecoys = decoyCount(this.paddingMode, remaining, randomUnit());
+    const decoys = Math.min(wantedDecoys, ledger.decoyBudget);
+    ledger.decoyBudget -= decoys;
+    ledger.maxEpoch = epoch;
     const total = dataRecords + decoys + 1; // END is always last
     const allowed = dataRecords + maxDecoysForBytes(remaining) + 3;
     if (total > allowed) fail('padding');
@@ -1004,7 +1140,8 @@ export class SecureSession {
     if (runner.cancelled || t.closed || t !== this.t) return;
 
     Object.assign(runner, {
-      file, epoch, key, sent: 0, acked: 0, bytes: start, fileDoneResolved: false, resolveFileDone: null,
+      file, epoch, key, sent: 0, acked: 0, bytes: start, ackedBytes: start, recordLengths: [],
+      totalRecords: total, endSent: false, ackCount: 0, fileDoneResolved: false, resolveFileDone: null,
     });
     runner.fileDonePromise = new Promise((resolve) => { runner.resolveFileDone = resolve; });
 
@@ -1076,7 +1213,9 @@ export class SecureSession {
         this._transportLost(t, 'send_failed');
         return;
       }
+      runner.recordLengths.push(data.length);
       runner.sent += 1;
+      if (kind === RECORD_END) runner.endSent = true;
       index += 1;
     }
 
@@ -1118,7 +1257,7 @@ export class SecureSession {
 
   _newGuestFileState(file) {
     return {
-      bytes: 0, sink: null, verified: false, blob: null, epoch: 0, recordCount: 0,
+      bytes: 0, sink: null, verified: false, blob: null, epoch: 0, recordCount: 0, noiseCount: 0,
       epochStartBytes: 0, key: null, keyEpoch: -1, merkle: new MerkleAccumulator(file.size),
     };
   }
@@ -1171,6 +1310,7 @@ export class SecureSession {
     if (this.role !== 'g' || this.ended || this.manifestState !== 'pending') return false;
     this.manifestState = 'accepted';
     this.completed = false;
+    this.guestPaused = false;
     this.guestFiles = new Map();
     for (const f of this.manifest.files) this.guestFiles.set(f.id, this._newGuestFileState(f));
     const t = this.t;
@@ -1386,7 +1526,8 @@ export class SecureSession {
       await st.merkle.update(rec.data);
       if (t.closed || t !== this.t || this.ended) return;
     } else if (rec.kind === RECORD_NOISE) {
-      // Authenticated padding: intentionally discarded.
+      st.noiseCount += 1;
+      if (st.noiseCount > maxDecoysForBytes(file.size)) fail('data_bound');
     } else if (rec.kind === RECORD_END) {
       if (st.bytes !== file.size) fail('file_incomplete');
       const actual = await st.merkle.finalize();
@@ -1553,14 +1694,18 @@ export class SecureSession {
     this._discardRemovedFiles();
     const t = this.t;
     if (t) this._cancelRunner(t);
-    const finish = () => {
-      this._teardownTransport(t);
-      this.emit('fatal', { code });
-    };
+    // Stop the UI and protocol immediately; a delayed abort must never keep a
+    // compromised or flooding peer alive behind a queued control backlog.
+    this.emit('fatal', { code });
     if (t && t.authenticated && t === this.t) {
-      this._queueControl(t, { t: 'abort', code }).finally(finish);
+      const abort = this._queueControl(t, { t: 'abort', code });
+      const timer = setTimeout(() => this._teardownTransport(t), 250);
+      Promise.resolve(abort).finally(() => {
+        clearTimeout(timer);
+        this._teardownTransport(t);
+      });
     } else {
-      finish();
+      this._teardownTransport(t);
     }
   }
 
@@ -1643,6 +1788,7 @@ export class SecureSession {
     this._clearTimer(t, 'offerTimer');
     this._clearTimer(t, 'disconnectTimer');
     this._clearTimer(t, 'pathTimer');
+    this._clearTimer(t, 'authTimer');
     this._cancelRunner(t);
     if (this.t === t) this.t = null;
     try { if (t.dc) t.dc.close(); } catch { /* ignore */ }

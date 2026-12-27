@@ -5,7 +5,7 @@ import { el, clear } from './dom.js';
 import { brandLogo } from './brand.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
-import { setWindowTitle, errorText } from './chrome.js';
+import { setWindowTitle, errorText, fatalReasonKey } from './chrome.js';
 import { SpeedMeter, aggregateFileProgress, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
 import { pageSlice, renderPager as buildPager, fitPageSize } from './pagination.js';
@@ -1864,7 +1864,11 @@ export class HostController {
         el('div', { class: 'client-copy' },
           el('div', { class: 'client-title' },
             el('strong', { class: 'client-name', text: c.name }),
-            el('span', { class: `client-status${offline ? ' is-offline' : ''}`, text: this.clientStatus(c) }),
+            el('span', {
+              class: `client-status${offline ? ' is-offline' : ''}`,
+              text: this.clientStatus(c),
+              ...(c.status === 'error' && c.error ? { title: t(fatalReasonKey(c.error), { code: c.error }) } : {}),
+            }),
             c.accepted
               ? el('span', {
                 class: 'client-progress-text', 'data-client-progress': c.key,

@@ -3,7 +3,7 @@
 import { el, clear } from './dom.js';
 import { t, getLocale } from '../i18n/index.js';
 import { formatBytes, percent } from './format.js';
-import { setWindowTitle, downloadBlob } from './chrome.js';
+import { setWindowTitle, downloadBlob, fatalReasonKey } from './chrome.js';
 import { FileSaver } from './file-saver.js';
 import { SpeedMeter, summarizeFiles } from './metrics.js';
 import { clientNameFromPublicKey } from './client-name.js';
@@ -14,6 +14,7 @@ import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { SecureSession } from '../protocol/session.js';
 import { openStagingStore, StorageError } from '../staging/store.js';
 import { createMemoryFileSink } from '../staging/memory.js';
+import { MAX_MEMORY_SINK_BYTES } from '../core/limits.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction, saveAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupTimer } from './key-setup.js';
@@ -164,6 +165,7 @@ export class GuestController {
         if (store) void store.close().catch(() => {});
       }
     }
+    if (size > MAX_MEMORY_SINK_BYTES) throw new StorageError('storage_too_large');
     return createMemoryFileSink(size);
   }
 
@@ -592,13 +594,34 @@ export class GuestController {
         this.render();
         return;
       case 'peer-ended':
+        if (this.phase === 'complete') {
+          if (this.session) { this.session.dispose(); this.session = null; }
+          this.dropRelay();
+          this.updateBg();
+          this.render();
+          return;
+        }
         this.finishTerminal({ titleKey: 'app.endedTitle', bodyKey: 'app.peerEnded', vars: {}, isError: false });
         return;
       case 'peer-aborted':
-        this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: 'app.peerAborted', vars: { code: detail.code || 'unknown' }, isError: true });
+        if (this.phase === 'complete') {
+          if (this.session) { this.session.dispose(); this.session = null; }
+          this.dropRelay();
+          this.updateBg();
+          this.render();
+          return;
+        }
+        this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: fatalReasonKey(detail.code, true), vars: { code: detail.code || 'unknown' }, isError: true });
         return;
       case 'fatal':
-        this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: 'app.fatalBody', vars: { code: detail.code || 'unknown' }, isError: true });
+        if (this.phase === 'complete') {
+          if (this.session) { this.session.dispose(); this.session = null; }
+          this.dropRelay();
+          this.updateBg();
+          this.render();
+          return;
+        }
+        this.finishTerminal({ titleKey: 'app.fatalTitle', bodyKey: fatalReasonKey(detail.code), vars: { code: detail.code || 'unknown' }, isError: true });
         return;
       case 'storage-error':
         this.handleStorageError();

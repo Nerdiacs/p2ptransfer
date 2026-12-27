@@ -7,6 +7,7 @@
 // counter starting at zero never repeats a (key, nonce) pair.
 import { concatBytes, readU16be, readU32be, readU64be, utf8, utf8Decode, writeU16be, writeU32be, writeU64be } from './encoding.js';
 import { ProtocolError } from './errors.js';
+import { MAX_CONTROL_FRAME_BYTES } from './limits.js';
 
 export const FRAME_VERSION = 1;
 const CHANNEL_CONTROL = 1;
@@ -59,7 +60,7 @@ async function encryptBytes(key, header, transcriptHash, plaintext) {
   return concatBytes(header, ciphertext);
 }
 
-async function decryptFrame(key, transcriptHash, frame) {
+function readHeader(frame) {
   if (!(frame instanceof Uint8Array) || frame.length < HEADER_BYTES + TAG_BYTES) throw new ProtocolError('frame_truncated');
   const header = frame.subarray(0, HEADER_BYTES);
   if (header[0] !== FRAME_VERSION) throw new ProtocolError('frame_version');
@@ -69,6 +70,11 @@ async function decryptFrame(key, transcriptHash, frame) {
   const counter = readU64be(header, 10);
   const cipherLen = readU32be(header, 18);
   if (counter === null || cipherLen < TAG_BYTES || frame.length !== HEADER_BYTES + cipherLen) throw new ProtocolError('frame_length');
+  return { header, channel, fileId, epoch, counter, cipherLen };
+}
+
+async function decryptFrame(key, transcriptHash, frame, parsed) {
+  const { header, channel, fileId, epoch, counter, cipherLen } = parsed;
   const nonce = nonceFor(counter);
   const aad = concatBytes(header, transcriptHash);
   let plaintext;
@@ -108,12 +114,15 @@ export async function encodeControl(key, transcriptHash, counter, object, pad) {
 
 export async function decodeControl(key, transcriptHash, frame, expectedCounter) {
   checkCounter(expectedCounter);
-  const decoded = await decryptFrame(key, transcriptHash, frame);
-  if (decoded.channel !== CHANNEL_CONTROL || decoded.fileId !== 0 || decoded.epoch !== 0 || decoded.counter !== expectedCounter) {
+  if (!(frame instanceof Uint8Array) || frame.length > MAX_CONTROL_FRAME_BYTES) throw new ProtocolError('control_frame_length');
+  const parsed = readHeader(frame);
+  if (parsed.channel !== CHANNEL_CONTROL || parsed.fileId !== 0 || parsed.epoch !== 0 || parsed.counter !== expectedCounter) {
     throw new ProtocolError('control_header');
   }
-  const bucket = decoded.plaintext.length;
+  const bucket = parsed.cipherLen - TAG_BYTES;
   if (!CONTROL_BUCKETS.includes(bucket)) throw new ProtocolError('control_bucket');
+  const decoded = await decryptFrame(key, transcriptHash, frame, parsed);
+  if (decoded.plaintext.length !== bucket) throw new ProtocolError('control_bucket');
   const jsonLen = readU32be(decoded.plaintext, 0);
   if (jsonLen < 2 || jsonLen > bucket - 4) throw new ProtocolError('control_length');
   let object;
@@ -149,11 +158,14 @@ export async function encodeDataRecord(key, transcriptHash, { fileId, epoch, cou
 }
 
 export async function decodeDataRecord(key, transcriptHash, frame, expected) {
-  const decoded = await decryptFrame(key, transcriptHash, frame);
-  if (expected && (decoded.fileId !== expected.fileId || decoded.epoch !== expected.epoch || decoded.counter !== expected.counter)) {
+  if (!(frame instanceof Uint8Array) || frame.length !== DATA_RECORD_BYTES) throw new ProtocolError('data_frame');
+  const parsed = readHeader(frame);
+  if (parsed.channel !== CHANNEL_DATA || parsed.cipherLen !== DATA_CIPHERTEXT_BYTES) throw new ProtocolError('data_frame');
+  if (!expected || parsed.fileId !== expected.fileId || parsed.epoch !== expected.epoch || parsed.counter !== expected.counter) {
     throw new ProtocolError('data_header');
   }
-  if (decoded.channel !== CHANNEL_DATA || decoded.plaintext.length !== DATA_PLAINTEXT_BYTES) throw new ProtocolError('data_frame');
+  const decoded = await decryptFrame(key, transcriptHash, frame, parsed);
+  if (decoded.plaintext.length !== DATA_PLAINTEXT_BYTES) throw new ProtocolError('data_frame');
   const p = decoded.plaintext;
   const kind = p[0];
   const length = readU16be(p, 1);

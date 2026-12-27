@@ -8,3 +8,5 @@ Browser crypto/framing primitives; no DOM/UI imports. Normative spec: `docs/prot
 - `manifest.js`: canonical `sanitizeFilename`, `validateManifest` (exact keys, rev 1..2^32-1, 0-32 files, unique ids 1..2^32-1, canonical names ≤200 UTF-8 bytes, safe-integer sizes, 32-byte base64url roots), `validateManifestTransition`/`validateManifestUpdate` (strictly increasing rev, immutable surviving metadata, preserved relative order, fresh larger ids appended in order, at least one add/remove), and `validateFileStateEntry` for resume/update state entries.
 - `errors.js`: `ProtocolError(message, code=message)` - code is the stable UI/abort string.
 - Any constant change is a protocol change: update `docs/protocol.md`, JS+Go tests, regenerate vectors. Never add a JS crypto library.
+
+- `limits.js`: single source for transport/signal/inbound queue/control/pause/memory limits and the maximum control frame size. Update docs/protocol.md and tests with any change.

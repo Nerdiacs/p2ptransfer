@@ -8,6 +8,28 @@ export const MAX_FILES = 32;
 export const MAX_FILE_ID = 0xffffffff;
 export const MAX_MANIFEST_REV = 0xffffffff;
 
+function toWellFormed(text) {
+  if (typeof text.toWellFormed === 'function') return text.toWellFormed();
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += text[i] + text[i + 1];
+        i += 1;
+      } else {
+        out += '\ufffd';
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      out += '\ufffd';
+    } else {
+      out += text[i];
+    }
+  }
+  return out;
+}
+
 function utf8Length(text) {
   return utf8(text).length;
 }
@@ -28,7 +50,7 @@ function truncateUtf8(text, maxBytes) {
 // the guest rejects manifests whose names are not already canonical.
 export function sanitizeFilename(input) {
   if (typeof input !== 'string') return 'file';
-  let name = input.normalize('NFC');
+  let name = toWellFormed(input).normalize('NFC');
   const parts = name.split(/[\\/]/);
   name = parts[parts.length - 1] ?? '';
   // Remove control, format (including bidi/zero-width), and line separator code points.
@@ -76,14 +98,20 @@ function parseManifest(value, type) {
     if (!isRecord(f) || !exactKeys(f, ['id', 'name', 'size', 'root'])) fail('manifest_file');
     if (!Number.isInteger(f.id) || f.id < 1 || f.id > MAX_FILE_ID || seen.has(f.id)) fail('manifest_id');
     seen.add(f.id);
-    if (typeof f.name !== 'string' || utf8Length(f.name) > MAX_NAME_BYTES || sanitizeFilename(f.name) !== f.name) fail('manifest_name');
+    if (typeof f.name !== 'string' || toWellFormed(f.name) !== f.name || utf8Length(f.name) > MAX_NAME_BYTES || sanitizeFilename(f.name) !== f.name) fail('manifest_name');
     if (!Number.isSafeInteger(f.size) || f.size < 0) fail('manifest_size');
     const root = typeof f.root === 'string' ? b64uDecode(f.root) : null;
     if (!root || root.length !== 32) fail('manifest_root');
     return { id: f.id, name: f.name, size: f.size, root: f.root };
   });
+  let total = 0;
+  for (const f of files) {
+    total += f.size;
+    if (!Number.isSafeInteger(total)) fail('manifest_size');
+  }
   return { t: type, rev: value.rev, files };
 }
+
 
 // Validates an untrusted manifest and returns a fresh canonical object.
 // Throws an Error with a stable code for the UI.

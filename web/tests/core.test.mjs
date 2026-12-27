@@ -324,3 +324,31 @@ test('Merkle helpers agree across bytes, Blob streaming and single-call fast pat
   const overflow = new MerkleAccumulator(4);
   await assert.rejects(() => overflow.update(new Uint8Array(5)));
 });
+
+test('frame decoders prevalidate size and headers before decryption', async () => {
+  const { host } = await connectedPair();
+  const transportId = randomBytes(16);
+  const key = await deriveControlKey(host.masterKey, host.transcriptHash, transportId, 'h2g');
+  const oversized = new Uint8Array(65575);
+  oversized[0] = 1;
+  oversized[1] = 1;
+  await assert.rejects(() => decodeControl(key, host.transcriptHash, oversized, 0), /control_frame_length/);
+  const short = new Uint8Array(38);
+  short[0] = 1;
+  short[1] = 1;
+  await assert.rejects(() => decodeControl(key, host.transcriptHash, short, 0), /frame_length|control_header/);
+  const dataKey = await deriveFileKey(host.masterKey, host.transcriptHash, 1, 0);
+  await assert.rejects(() => decodeDataRecord(dataKey, host.transcriptHash, new Uint8Array(100), { fileId: 1, epoch: 0, counter: 0 }), /data_frame/);
+  const frame = await encodeDataRecord(dataKey, host.transcriptHash, { fileId: 1, epoch: 0, counter: 0, kind: RECORD_DATA, data: utf8('x') }, fixedPad);
+  await assert.rejects(() => decodeDataRecord(dataKey, host.transcriptHash, frame), /data_header/);
+});
+
+test('manifest rejects malformed Unicode and overflowing total size', () => {
+  const root = rootToB64(randomBytes(32));
+  assert.throws(() => validateManifest({ t: 'manifest', rev: 1, files: [{ id: 1, name: 'a\ud800.txt', size: 1, root }] }));
+  const max = Number.MAX_SAFE_INTEGER;
+  assert.throws(() => validateManifest({ t: 'manifest', rev: 1, files: [
+    { id: 1, name: 'a', size: max, root },
+    { id: 2, name: 'b', size: 1, root },
+  ] }));
+});
