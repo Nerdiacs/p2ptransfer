@@ -112,6 +112,10 @@ export class GuestController {
     return !this.destroyed && !['boot', 'setup', 'joining', 'ended'].includes(this.phase);
   }
 
+  shouldConfirmLeave() {
+    return !this.destroyed && !this.terminal && this.phase !== 'ended' && this.phase !== 'boot';
+  }
+
   dispose() {
     if (this.destroyed) return;
     this.destroyed = true;

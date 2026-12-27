@@ -1026,7 +1026,18 @@ test('landing background is static when idle and avoids backdrop blur', async ({
   expect(filters.every((value) => value === 'none')).toBe(true);
 });
 
-test('window close shows an XP confirmation dialog; Cancel/outside stay and OK returns home', async ({ browser, relay }) => {
+test('window close shows an XP confirmation dialog only on active pages; acknowledgement closes directly', async ({ browser, relay }) => {
+  const acknowledgement = await browser.newContext({ baseURL: relay.baseURL });
+  const ackPage = await acknowledgement.newPage();
+  const ackErrors = trackErrors(ackPage);
+  await ackPage.goto('/send');
+  await expect(ackPage.locator('h1')).toHaveText('Before you send');
+  await ackPage.locator('.titlebar-close').click();
+  await expect(ackPage).toHaveURL(/\/$/);
+  await expect(ackPage.locator('.xp-dialog')).toHaveCount(0);
+  await expectNoConsoleErrors(ackErrors);
+  await acknowledgement.close();
+
   const host = await openHost(browser, relay.baseURL);
   const page = host.page;
   const dialog = page.locator('.xp-dialog');

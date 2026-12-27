@@ -40,6 +40,10 @@ async function boot() {
   const interceptLeave = (ev) => {
     if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     ev.preventDefault();
+    if (controller.shouldConfirmLeave?.() === false) {
+      leave();
+      return;
+    }
     openLeaveDialog({ onConfirm: leave });
   };
   for (const node of document.querySelectorAll('.titlebar-close, .xp-titlebar .brand')) {

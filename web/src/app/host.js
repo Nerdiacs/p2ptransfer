@@ -244,6 +244,10 @@ export class HostController {
     return !this.destroyed && (this.phase === 'preparing' || this.phase === 'waiting');
   }
 
+  shouldConfirmLeave() {
+    return !this.destroyed && !this.terminal && this.phase !== 'disclaimer' && this.phase !== 'ended';
+  }
+
   dispose() {
     if (this.destroyed) return;
     this.destroyed = true;
