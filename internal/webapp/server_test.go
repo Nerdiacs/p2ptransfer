@@ -140,6 +140,22 @@ func TestPreviewRunnerIsFramedWithNarrowCSP(t *testing.T) {
 	if res.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("preview cache-control = %q", res.Header.Get("Cache-Control"))
 	}
+	for _, re := range []*regexp.Regexp{
+		regexp.MustCompile(`href="(/assets/[^"]+\.css)"`),
+		regexp.MustCompile(`src="(/assets/[^"]+\.js)"`),
+	} {
+		match := re.FindStringSubmatch(body)
+		if len(match) != 2 {
+			t.Fatalf("preview asset not found for %s", re)
+		}
+		assetRes, assetBody := get(t, ts.URL+match[1])
+		if assetRes.StatusCode != http.StatusOK || assetBody == "" {
+			t.Errorf("preview asset %s failed: %d", match[1], assetRes.StatusCode)
+		}
+		if got := assetRes.Header.Get("Cross-Origin-Resource-Policy"); got != "cross-origin" {
+			t.Errorf("preview asset %s CORP = %q, want cross-origin", match[1], got)
+		}
+	}
 	// The main app remains non-frameable and keeps its stricter framing policy.
 	mainRes, _ := get(t, ts.URL+"/send")
 	if mainRes.Header.Get("X-Frame-Options") != "DENY" {
@@ -324,6 +340,9 @@ func TestAssetServingAndTraversal(t *testing.T) {
 	}
 	if !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
 		t.Fatalf("asset not immutable: %q", res.Header.Get("Cache-Control"))
+	}
+	if got := res.Header.Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Fatalf("main asset CORP = %q, want same-origin", got)
 	}
 	for _, p := range []string{"/assets/missing.js", "/assets/../manifest.json", "/assets/APP.JS", "/assets/%2e%2e/x.js", "/nope", "/t/", "/t/a/b", "/t/" + strings.Repeat("A", 65)} {
 		res, _ := get(t, ts.URL+p)

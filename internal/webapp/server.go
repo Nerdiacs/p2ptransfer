@@ -77,14 +77,16 @@ func validCSPHost(host string) bool {
 
 // Server is the HTTP application. All static content is immutable and embedded.
 type Server struct {
-	cfg     config.Config
-	hub     *signaling.Hub
-	landing []byte
-	app     []byte
-	preview []byte
-	cssPath string
-	assets  map[string]asset
-	legal   map[string]map[string]string // page -> lang -> text
+	cfg        config.Config
+	hub        *signaling.Hub
+	landing    []byte
+	app        []byte
+	preview    []byte
+	previewJS  string
+	previewCSS string
+	cssPath    string
+	assets     map[string]asset
+	legal      map[string]map[string]string // page -> lang -> text
 }
 
 type asset struct {
@@ -115,6 +117,11 @@ func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 	s.cssPath = manifest["css"]
 	if !validAssetPath(s.cssPath) {
 		return nil, fmt.Errorf("invalid css asset path")
+	}
+	s.previewJS = manifest["preview"]
+	s.previewCSS = manifest["previewCss"]
+	if !validAssetPath(s.previewJS) || !validAssetPath(s.previewCSS) {
+		return nil, fmt.Errorf("invalid preview asset path")
 	}
 	if s.landing, err = fs.ReadFile(p2pft.Web, "index.html"); err != nil {
 		return nil, err
@@ -353,6 +360,12 @@ func (s *Server) route(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", a.contentType)
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		if r.URL.Path == s.previewJS || r.URL.Path == s.previewCSS {
+			// The sandboxed preview runner has an opaque origin, so its own
+			// public hashed script/style would otherwise be rejected by the
+			// default same-origin CORP policy. Nothing user-specific is here.
+			w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
+		}
 		http.ServeContent(w, r, r.URL.Path, time.Time{}, bytes.NewReader(a.data))
 	case r.URL.Path == "/privacy" || r.URL.Path == "/imprint":
 		s.serveLegal(w, r, strings.TrimPrefix(r.URL.Path, "/"))
