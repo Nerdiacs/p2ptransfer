@@ -7,6 +7,16 @@ export const RELAY_RETRY_LIMITS = Object.freeze({
   maxDelayMs: 15_000,
 });
 
+// Direct WebRTC attempts use separate bounded phases so a slow mobile path is
+// not discarded by one fixed offer timeout. Progress is observed locally.
+export const CONNECTION_LIMITS = Object.freeze({
+  signalingTimeoutMs: 15_000,
+  connectTimeoutMs: 30_000,
+  authTimeoutMs: 15_000,
+  progressPollMs: 750,
+  guestOfferGrantTimeoutMs: 5_000,
+});
+
 export const SESSION_RECOVERY_LIMITS = Object.freeze({
   windowMs: 60_000,
   stableMs: 10_000,

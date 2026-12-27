@@ -1,0 +1,89 @@
+// Pure, local-only connection diagnostics. It maps observable transport facts
+// to bounded UI keys and failure categories. It never receives or returns
+// candidate lines, addresses, ports, SDP or peer identifiers.
+import { candidateFamilies } from './connection-path.js';
+
+export const CONNECTION_FAILURE = Object.freeze({
+  SETUP: 'connection-setup',
+  NO_ROUTE: 'no-route-candidates',
+  NO_FAMILY: 'no-common-family',
+  NO_PATH: 'no-direct-path',
+  VERIFICATION: 'verification',
+  LOST: 'connection-lost',
+  UNAVAILABLE: 'unavailable',
+});
+
+const FAILURE_REASONS = new Set(Object.values(CONNECTION_FAILURE));
+const PHASES = new Set(['signaling', 'discovering', 'checking', 'verifying', 'retrying']);
+
+const PHASE_KEYS = Object.freeze({
+  signaling: 'app.connectionPhase.signaling',
+  discovering: 'app.connectionPhase.discovering',
+  checking: 'app.connectionPhase.checking',
+  verifying: 'app.connectionPhase.verifying',
+  retrying: 'app.connectionPhase.retrying',
+});
+
+const FAILURE_KEYS = Object.freeze({
+  [CONNECTION_FAILURE.SETUP]: 'app.connectionFailure.connectionSetup',
+  [CONNECTION_FAILURE.NO_ROUTE]: 'app.connectionFailure.noRouteCandidates',
+  [CONNECTION_FAILURE.NO_FAMILY]: 'app.connectionFailure.noCommonFamily',
+  [CONNECTION_FAILURE.NO_PATH]: 'app.connectionFailure.noDirectPath',
+  [CONNECTION_FAILURE.VERIFICATION]: 'app.connectionFailure.verification',
+  [CONNECTION_FAILURE.LOST]: 'app.connectionFailure.connectionLost',
+  [CONNECTION_FAILURE.UNAVAILABLE]: 'app.connectionFailure.unavailable',
+});
+
+function directCount(summary, side) {
+  const value = summary?.[side];
+  let total = 0;
+  for (const family of ['ipv4', 'ipv6', 'unknown']) {
+    const counts = value?.[family];
+    if (!counts) continue;
+    total += safeCount(counts.host) + safeCount(counts.srflx) + safeCount(counts.prflx);
+  }
+  return total;
+}
+
+/**
+ * Classify a failed unauthenticated attempt using only its final safe summary.
+ * `stage` is one of `setup`, `connect`, `verify` or `lost`.
+ */
+export function classifyConnectionFailure(stage, summary) {
+  if (stage === 'lost') return CONNECTION_FAILURE.LOST;
+  if (stage === 'verify') return CONNECTION_FAILURE.VERIFICATION;
+  if (stage === 'setup') return CONNECTION_FAILURE.SETUP;
+  if (stage !== 'connect' || !summary) return CONNECTION_FAILURE.UNAVAILABLE;
+  if (directCount(summary, 'local') === 0 || directCount(summary, 'remote') === 0) return CONNECTION_FAILURE.NO_ROUTE;
+  const local = candidateFamilies(summary.local).filter((family) => family !== 'unknown');
+  const remote = candidateFamilies(summary.remote).filter((family) => family !== 'unknown');
+  // Unknown families include browser-masked host candidates such as mDNS.
+  // Only report a family mismatch when both sides exposed real IP families.
+  if (local.length > 0 && remote.length > 0 && !remote.some((family) => local.includes(family))) {
+    return CONNECTION_FAILURE.NO_FAMILY;
+  }
+  return CONNECTION_FAILURE.NO_PATH;
+}
+
+export function normalizeConnectionPhase(value) {
+  return PHASES.has(value) ? value : 'signaling';
+}
+
+export function connectionPhaseKey(value) {
+  return PHASE_KEYS[normalizeConnectionPhase(value)];
+}
+
+export function normalizeConnectionFailure(value) {
+  return FAILURE_REASONS.has(value) ? value : CONNECTION_FAILURE.UNAVAILABLE;
+}
+
+export function connectionFailureKey(value) {
+  return FAILURE_KEYS[normalizeConnectionFailure(value)];
+}
+
+
+function safeCount(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(1_000_000, Math.floor(n));
+}

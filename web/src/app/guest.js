@@ -21,6 +21,10 @@ import { PreviewPlayer } from '../preview/player.js';
 import { fileAction, previewAction, updateFileAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
+import {
+  connectionFailureKey, connectionPhaseKey, normalizeConnectionFailure, normalizeConnectionPhase,
+} from '../net/connection-diagnostics.js';
+import { logConnectionEvent } from '../net/connection-log.js';
 import { receiveRoom } from './route.js';
 import { renderAcknowledgement } from './ack.js';
 
@@ -60,6 +64,8 @@ export class GuestController {
     this.sas = null;
     this.setupRun = null;
     this.connectionPath = 'checking';
+    this.connectionProgress = { phase: 'signaling', attempt: 0, initiator: 'h' };
+    this.connectionFailure = null;
     this.clientName = '';
 
     this.relay = null;
@@ -728,6 +734,8 @@ export class GuestController {
     this.transportOnline = false;
     this.peerOnline = true;
     this.connectionPath = 'checking';
+    this.connectionProgress = { phase: 'signaling', attempt: 0, initiator: 'h' };
+    this.connectionFailure = null;
     this.reconnectAttempts = 0;
     this.phase = 'connecting';
     this.startRecovery();
@@ -745,11 +753,17 @@ export class GuestController {
   // ------------------------------------------------------------ session events
 
   onSessionEvent(type, detail = {}) {
+    if (!this.destroyed) {
+      if (type === 'connection-progress') logConnectionEvent({ kind: 'progress', ...detail });
+      else if (type === 'connection-failure') logConnectionEvent({ kind: 'failed', ...detail });
+      else if (type === 'connection-connected') logConnectionEvent({ kind: 'connected', ...detail });
+    }
     if (this.destroyed || this.terminal || this.phase === 'ended'
       || this.phase === 'closed' || this.phase === 'storage') return;
     switch (type) {
       case 'transport':
         this.transportOnline = detail.state === 'online';
+        if (this.transportOnline) this.connectionFailure = null;
         this.recovery?.setDirect(this.transportOnline);
         if (this.destroyed || this.terminal || !this.session || this.phase === 'closed' || this.phase === 'ended') return;
         if (!this.transportOnline && this.hostGone) {
@@ -761,6 +775,20 @@ export class GuestController {
           this.render();
           this.updateBg();
         }
+        return;
+      case 'connection-progress':
+        this.connectionProgress = {
+          phase: normalizeConnectionPhase(detail?.phase),
+          attempt: Number.isInteger(detail?.attempt) ? detail.attempt : 0,
+          initiator: detail?.initiator === 'g' ? 'g' : 'h',
+        };
+        if (this.connectionProgress.phase !== 'retrying') this.connectionFailure = null;
+        this.updateConnectionPathUI();
+        return;
+      case 'connection-failure':
+        this.connectionFailure = normalizeConnectionFailure(detail?.reason);
+        this.connectionProgress = { ...this.connectionProgress, phase: 'retrying' };
+        this.updateConnectionPathUI();
         return;
       case 'connection-path':
         this.connectionPath = normalizeConnectionPath(detail?.state);
@@ -1089,13 +1117,21 @@ export class GuestController {
       return { state: 'unavailable', key: 'app.connectionState.disconnected' };
     }
     if (!this.session) return { state: 'checking', key: 'app.connectionPath.checking' };
-    if (this.phase === 'connecting') return { state: 'checking', key: 'app.connecting' };
+    if (this.phase === 'connecting') {
+      return { state: 'checking', key: connectionPhaseKey(this.connectionProgress?.phase) };
+    }
     if (!this.transportOnline) {
       if (this.hostGone) return { state: 'unavailable', key: 'app.connectionState.disconnected' };
       return { state: 'checking', key: 'app.connectionState.reconnecting' };
     }
     const state = normalizeConnectionPath(this.connectionPath);
     return { state, key: connectionPathKey(state) };
+  }
+
+  guestConnectionDetailKey() {
+    if (this.transportOnline || !this.session || !this.connectionFailure) return null;
+    if (this.phase === 'closed' || this.phase === 'ended' || this.phase === 'storage') return null;
+    return connectionFailureKey(this.connectionFailure);
   }
 
   updateConnectionPathUI() {
@@ -1106,11 +1142,17 @@ export class GuestController {
       const label = node.querySelector('.connection-path-text');
       if (label) label.textContent = t(view.key);
     }
+    const detailKey = this.guestConnectionDetailKey();
+    for (const node of this.root.querySelectorAll('[data-guest-connection-detail]')) {
+      node.textContent = detailKey ? t(detailKey) : '';
+      node.hidden = !detailKey;
+    }
   }
 
   guestHeader() {
     if (!this.clientName || !this.sas) return null;
     const connection = this.guestConnectionView();
+    const detailKey = this.guestConnectionDetailKey();
     const symbols = this.sas.symbols.join(' ');
     const digits = `${this.sas.digits.slice(0, 3)} ${this.sas.digits.slice(3)}`;
     return el('section', { class: 'xp-panel guest-session-panel' },
@@ -1125,6 +1167,11 @@ export class GuestController {
             el('span', { class: 'connection-path-dot', 'aria-hidden': 'true' }),
             el('span', { class: 'connection-path-text', text: t(connection.key) }),
           ),
+          el('span', {
+            class: 'connection-detail', dataset: { guestConnectionDetail: '' },
+            role: 'status', 'aria-live': 'polite',
+            text: detailKey ? t(detailKey) : '', hidden: !detailKey,
+          }),
         ),
         el('div', { class: 'guest-header-item guest-header-code' },
           el('span', { class: 'guest-header-label', text: t('app.sasShort') }),

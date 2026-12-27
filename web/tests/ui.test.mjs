@@ -664,6 +664,52 @@ test('connection path events update only the matching host client and the guest 
   assert.equal(guestUpdates, 1);
 });
 
+test('connection progress and failure copy update without rebuilding the page', (t) => {
+  const info = console.info;
+  const warn = console.warn;
+  console.info = () => {};
+  console.warn = () => {};
+  t.after(() => { console.info = info; console.warn = warn; });
+  const host = Object.create(HostController.prototype);
+  host.destroyed = false;
+  host.phase = 'waiting';
+  const client = {
+    key: 'one', accepted: true, transportOnline: false, connectionPath: 'checking',
+    connectionProgress: { phase: 'signaling', attempt: 1, initiator: 'h' }, connectionFailure: null,
+  };
+  host.clients = new Map([[client.key, client]]);
+  let updates = 0;
+  host.updateClientProgressUI = () => { updates += 1; };
+  host.onClientEvent(client, 'connection-progress', { phase: 'checking', attempt: 2, initiator: 'g' });
+  assert.deepEqual(client.connectionProgress, { phase: 'checking', attempt: 2, initiator: 'g' });
+  assert.equal(host.clientConnectionView(client).key, 'app.connectionPhase.checking');
+  assert.equal(host.clientConnectionDetailKey(client), null);
+  host.onClientEvent(client, 'connection-failure', { reason: 'no-common-family' });
+  assert.equal(host.clientConnectionView(client).key, 'app.connectionPhase.checking');
+  assert.equal(host.clientConnectionDetailKey(client), 'app.connectionFailure.noCommonFamily');
+  client.transportOnline = true;
+  client.connectionPath = 'direct-nat';
+  assert.equal(host.clientConnectionView(client).key, 'app.connectionPath.directNat');
+  assert.equal(host.clientConnectionDetailKey(client), null);
+  assert.equal(updates, 2);
+
+  const guest = Object.create(GuestController.prototype);
+  guest.destroyed = false;
+  guest.phase = 'connecting';
+  guest.session = {};
+  guest.transportOnline = false;
+  guest.hostGone = false;
+  guest.connectionPath = 'checking';
+  guest.connectionProgress = { phase: 'signaling', attempt: 1, initiator: 'h' };
+  guest.connectionFailure = null;
+  guest.updateConnectionPathUI = () => {};
+  guest.onSessionEvent('connection-progress', { phase: 'discovering', attempt: 1, initiator: 'h' });
+  assert.equal(guest.guestConnectionView().key, 'app.connectionPhase.discovering');
+  guest.onSessionEvent('connection-failure', { reason: 'no-direct-path' });
+  assert.equal(guest.guestConnectionView().key, 'app.connectionPhase.retrying');
+  assert.equal(guest.guestConnectionDetailKey(), 'app.connectionFailure.noDirectPath');
+});
+
 test('analysis queue runs one latest job per file and drops obsolete results', () => {
   const sent = [];
   const results = [];

@@ -25,6 +25,10 @@ import { previewAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
 import { AnalysisQueue } from './analysis-queue.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
+import {
+  connectionFailureKey, connectionPhaseKey, normalizeConnectionFailure, normalizeConnectionPhase,
+} from '../net/connection-diagnostics.js';
+import { logConnectionEvent } from '../net/connection-log.js';
 import { MAX_SIGNAL_DATA_BYTES } from '../core/limits.js';
 import { receiveLink } from './route.js';
 import { renderAcknowledgement } from './ack.js';
@@ -1089,7 +1093,8 @@ export class HostController {
     const c = {
       key, id, relayKey: roomKey, name: clientNameFromPublicKey(guestPub), pub: guestPub, connection, sas: connection.sas,
       accepted: false, pending: true, status: 'pending', peerOnline: true, transportOnline: false,
-      connectionPath: 'checking', session: null, recovery: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
+      connectionPath: 'checking', connectionProgress: { phase: 'signaling', attempt: 0, initiator: 'h' },
+      connectionFailure: null, session: null, recovery: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
     };
     this.clients.set(key, c);
     this.clientPage = Number.MAX_SAFE_INTEGER;
@@ -1161,6 +1166,8 @@ export class HostController {
     c.peerOnline = true;
     c.transportOnline = false;
     c.connectionPath = 'checking';
+    c.connectionProgress = { phase: 'signaling', attempt: 0, initiator: 'h' };
+    c.connectionFailure = null;
     const total = items.reduce((sum, f) => sum + f.size, 0);
     c.fileStates = new Map(items.map((f) => [f.id, { status: 'queued', bytes: 0 }]));
     c.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: total };
@@ -1172,10 +1179,16 @@ export class HostController {
   }
 
   onClientEvent(c, type, detail = {}) {
+    if (!this.destroyed) {
+      if (type === 'connection-progress') logConnectionEvent({ kind: 'progress', ...detail });
+      else if (type === 'connection-failure') logConnectionEvent({ kind: 'failed', ...detail });
+      else if (type === 'connection-connected') logConnectionEvent({ kind: 'connected', ...detail });
+    }
     if (this.destroyed || !this.clients.has(c.key)) return;
     switch (type) {
       case 'transport':
         c.transportOnline = detail.state === 'online';
+        if (c.transportOnline) c.connectionFailure = null;
         if (!c.transportOnline && !this.clientOnCurrentRoom(c) && c.session) {
           this.expireClient(c, c.session);
           return;
@@ -1186,6 +1199,21 @@ export class HostController {
           this.render();
           this.updateBg();
         }
+        return;
+      case 'connection-progress':
+        c.connectionProgress = {
+          phase: normalizeConnectionPhase(detail?.phase),
+          attempt: Number.isInteger(detail?.attempt) ? detail.attempt : 0,
+          initiator: detail?.initiator === 'g' ? 'g' : 'h',
+        };
+        if (c.connectionProgress.phase !== 'retrying') c.connectionFailure = null;
+        if (this.phase !== 'ended') this.updateClientProgressUI();
+        return;
+      case 'connection-failure':
+        c.connectionFailure = normalizeConnectionFailure(detail?.reason);
+        if (this.phase !== 'ended') this.updateClientProgressUI();
+        return;
+      case 'connection-connected':
         return;
       case 'connection-path':
         c.connectionPath = normalizeConnectionPath(detail?.state);
@@ -1451,10 +1479,16 @@ export class HostController {
       if (bar) bar.value = this.clientRatio(c);
       const path = this.root.querySelector(`[data-client-path="${c.key}"]`);
       if (path) {
-        const state = normalizeConnectionPath(c.connectionPath);
-        path.className = `connection-path path-${state}`;
+        const view = this.clientConnectionView(c);
+        path.className = `connection-path path-${view.state}`;
         const label = path.querySelector('.connection-path-text');
-        if (label) label.textContent = t(connectionPathKey(state));
+        if (label) label.textContent = t(view.key);
+      }
+      const detail = this.root.querySelector(`[data-client-connection-detail="${c.key}"]`);
+      if (detail) {
+        const detailKey = this.clientConnectionDetailKey(c);
+        detail.textContent = detailKey ? t(detailKey) : '';
+        detail.hidden = !detailKey;
       }
     }
     for (const f of this.sharedFiles) {
@@ -2135,11 +2169,33 @@ export class HostController {
     return row;
   }
 
-  clientPath(c) {
+  clientConnectionView(c) {
+    if (c.accepted && !c.transportOnline) {
+      const phase = c.connectionProgress?.phase || 'signaling';
+      return { state: 'checking', key: connectionPhaseKey(phase) };
+    }
     const state = normalizeConnectionPath(c.connectionPath);
-    return el('div', { class: `connection-path path-${state}`, dataset: { clientPath: c.key } },
-      el('span', { class: 'connection-path-dot', 'aria-hidden': 'true' }),
-      el('span', { class: 'connection-path-text', text: t(connectionPathKey(state)) }),
+    return { state, key: connectionPathKey(state) };
+  }
+
+  clientConnectionDetailKey(c) {
+    if (!c.accepted || c.transportOnline || !c.connectionFailure) return null;
+    return connectionFailureKey(c.connectionFailure);
+  }
+
+  clientPath(c) {
+    const view = this.clientConnectionView(c);
+    const detailKey = this.clientConnectionDetailKey(c);
+    return el('div', { class: 'client-connection' },
+      el('div', { class: `connection-path path-${view.state}`, dataset: { clientPath: c.key } },
+        el('span', { class: 'connection-path-dot', 'aria-hidden': 'true' }),
+        el('span', { class: 'connection-path-text', text: t(view.key) }),
+      ),
+      el('span', {
+        class: 'connection-detail', dataset: { clientConnectionDetail: c.key },
+        role: 'status', 'aria-live': 'polite',
+        text: detailKey ? t(detailKey) : '', hidden: !detailKey,
+      }),
     );
   }
 

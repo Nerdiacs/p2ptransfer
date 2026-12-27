@@ -19,8 +19,9 @@ import {
 import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } from '../core/padding.js';
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
-import { classifySelectedCandidatePair } from '../net/connection-path.js';
-import { sessionRetryDelay } from '../net/retry.js';
+import { selectedConnectionInfo, summarizeCandidateStats } from '../net/connection-path.js';
+import { classifyConnectionFailure, CONNECTION_FAILURE } from '../net/connection-diagnostics.js';
+import { CONNECTION_LIMITS, sessionRetryDelay } from '../net/retry.js';
 import {
   MAX_TRANSPORTS, MAX_SIGNALS, MAX_NEGOTIATION_SIGNALS, MAX_REQUEST_OFFER_SIGNALS,
   MAX_PENDING_CANDIDATES, MAX_INBOUND_FRAMES, MAX_INBOUND_BYTES,
@@ -39,7 +40,6 @@ const ACK_EVERY = 8;
 // Only one 64-record window is in flight; avoid holding a much larger read
 // buffer per concurrent client session.
 const READ_CHUNK = 1024 * 1024;
-const OFFER_TIMEOUT_MS = 15000;
 const DISCONNECT_GRACE_MS = 1500;
 const PATH_PROBE_DELAY_MS = 200;
 const PATH_PROBE_ATTEMPTS = 4;
@@ -80,7 +80,7 @@ export class SecureSession {
     this.seenTransportIds = new Set();
     this.signalWindowStart = 0;
     this.signalCount = 0;
-    this.signalCounts = { offer: 0, answer: 0, request_offer: 0 };
+    this.signalCounts = { offer: 0, answer: 0, request_offer: 0, offer_request: 0 };
     this.hostControlTotal = 0;
     this.everAcceptedManifest = false;
     this.everVerifiedFile = false;
@@ -96,6 +96,10 @@ export class SecureSession {
     this.retryAttempts = 0;
     this.authCount = 0;
     this.connectionPathState = 'checking';
+    this.attemptSeq = 0;
+    this.lastAttemptInitiator = null;
+    this.pendingGuestGrant = null;
+    this.guestGrantTimer = null;
 
     // Host state
     this.manifest = null;
@@ -324,7 +328,7 @@ export class SecureSession {
     if (!this.signalWindowStart || now - this.signalWindowStart >= SIGNAL_WINDOW_MS) {
       this.signalWindowStart = now;
       this.signalCount = 0;
-      this.signalCounts = { offer: 0, answer: 0, request_offer: 0 };
+      this.signalCounts = { offer: 0, answer: 0, request_offer: 0, offer_request: 0 };
     }
     if (this.signalCount >= MAX_SIGNALS) return;
     this.signalCount += 1;
@@ -353,6 +357,19 @@ export class SecureSession {
         this._cancelRetry();
         this._startHostOffer();
       }
+    } else if (msg.t === 'offer_request' && this.role === 'g') {
+      this.signalCounts.offer_request += 1;
+      if (this.signalCounts.offer_request > MAX_REQUEST_OFFER_SIGNALS) return;
+      if (Object.keys(msg).length !== 2 || typeof msg.grant !== 'string' || !OFFER_ID_RE.test(msg.grant)) return;
+      // A relay can forge this grant. It may start only a fresh, unauthenticated
+      // guest offer and must never disturb a healthy direct transport.
+      if (!this.signalOnline || this.ended) return;
+      if (this.t) {
+        if (this.t.authenticated) return;
+        this._teardownTransport(this.t);
+        this.emit('transport', { state: 'offline' });
+      }
+      this._startOffer('g', msg.grant);
     }
   }
 
@@ -361,42 +378,57 @@ export class SecureSession {
       && t.pc && t.pc.connectionState !== 'failed' && t.pc.connectionState !== 'closed');
   }
 
-  // ------------------------------------------------------------- host offers
+  // ---------------------------------------------------------- transport offers
 
   _startHostOffer() {
     if (this.ended || this.role !== 'h' || !this.signalOnline || !this.peerOnline || this.t) return;
+    this._clearGuestGrant();
+    this._startOffer('h');
+  }
+
+  /**
+   * Start a fresh direct attempt. Host attempts create the initial offer.
+   * Guest attempts run only after a host grant and keep the host authoritative.
+   */
+  _startOffer(initiator, grant = null) {
+    if (this.ended || this.role !== initiator || this.t) return;
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
-    if (this.seenTransportIds.size >= MAX_TRANSPORTS) {
-      this._fatal('transport_limit');
-      return;
+    let transportId = null;
+    if (initiator === 'h') {
+      if (this.seenTransportIds.size >= MAX_TRANSPORTS) {
+        this._fatal('transport_limit');
+        return;
+      }
+      let transportKey;
+      do {
+        transportId = randomBytes(16);
+        transportKey = b64uEncode(transportId);
+      } while (this.seenTransportIds.has(transportKey));
+      this.seenTransportIds.add(transportKey);
     }
-    let transportId;
-    let transportKey;
-    do {
-      transportId = randomBytes(16);
-      transportKey = b64uEncode(transportId);
-    } while (this.seenTransportIds.has(transportKey));
-    this.seenTransportIds.add(transportKey);
     let t;
     try {
       const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-      t = this._newTransport('h', randomId(8), transportId, pc);
+      t = this._newTransport(this.role, randomId(8), transportId, pc, initiator);
       this.t = t;
+      this.lastAttemptInitiator = initiator;
       this._setConnectionPath('checking');
+      this._emitConnectionProgress(t, 'signaling');
       const dc = pc.createDataChannel('p2ptransfer', { ordered: true });
       dc.binaryType = 'arraybuffer';
       this._attachDataChannel(t, dc);
       pc.onicecandidate = (ev) => {
         if (!ev.candidate || this.t !== t || t.closed) return;
-        this._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: 'h', c: ev.candidate.toJSON() });
+        this._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: this.role, c: ev.candidate.toJSON() });
       };
       pc.onconnectionstatechange = () => this._onPcState(t);
     } catch {
       if (t) this._teardownTransport(t);
-      this._scheduleRetry();
+      if (this.role === 'h') this._scheduleRetry();
+      else this.emit('transport', { state: 'offline' });
       return;
     }
     (async () => {
@@ -404,27 +436,29 @@ export class SecureSession {
       if (this.t !== t || t.closed) return;
       await t.pc.setLocalDescription(offer);
       if (this.t !== t || t.closed) return;
-      if (!this._signal({ t: 'offer', id: t.offerId, sdp: t.pc.localDescription.sdp })) throw new Error('signal_failed');
+      const signal = { t: 'offer', id: t.offerId, sdp: t.pc.localDescription.sdp };
+      if (grant) signal.grant = grant;
+      if (!this._signal(signal)) throw new Error('signal_failed');
       this._flushLocalCandidates(t);
-      t.offerTimer = setTimeout(() => {
-        t.offerTimer = null;
-        if (this.t === t && !t.authenticated) this._transportLost(t, 'offer_timeout');
-      }, OFFER_TIMEOUT_MS);
+      this._startOfferTimer(t);
     })().catch(() => {
       if (this.t === t) this._transportLost(t, 'offer_failed');
     });
   }
 
-  _newTransport(role, offerId, transportId, pc) {
+  _newTransport(role, offerId, transportId, pc, offerer = role) {
     return {
-      role, offerId, transportId, pc, dc: null,
+      role, offerer, offerId, transportId, pc, dc: null,
       closed: false, open: false, cryptoReady: false, readyPromise: null,
       ctrlSendKey: null, ctrlRecvKey: null, sendCounter: 0, recvCounter: 0,
       txChain: Promise.resolve(true), rxChain: Promise.resolve(),
       ownAuth: false, peerAuth: false, authenticated: false, authQueued: false,
       candidateBuffer: [], localSignaled: false, pendingRemoteCandidates: [],
       answerApplying: false, remoteSet: false,
-      offerTimer: null, disconnectTimer: null, pathTimer: null, authTimer: null,
+      offerTimer: null, connectTimer: null, monitorTimer: null,
+      disconnectTimer: null, pathTimer: null, authTimer: null,
+      attempt: ++this.attemptSeq, iceSummary: null, lastProgressSignature: null,
+      pathResolved: false, pathFamily: 'unknown', connectedReported: false,
       inboundFrames: 0, inboundBytes: 0, hostControlCount: 0,
       hostSentControls: 0, hostSentControlBytes: 0,
       guestControlCount: 0, guestControlBytes: 0,
@@ -434,27 +468,41 @@ export class SecureSession {
   }
 
   _acceptOffer(msg) {
-    if (this.role !== 'g' || this.ended) return;
+    if (this.ended || !isObject(msg)) return;
     if (typeof msg.id !== 'string' || !OFFER_ID_RE.test(msg.id) || typeof msg.sdp !== 'string' || msg.sdp.length < 16 || msg.sdp.length > MAX_SDP_BYTES) return;
+    if (this.role === 'g') {
+      if (Object.keys(msg).length !== 3) return;
+      this._acceptRemoteOffer(msg, 'h');
+      return;
+    }
+    // A host accepts a guest-created offer only once, against the grant it
+    // issued. Unsolicited or replayed offers cannot replace a transport.
+    if (typeof this.pendingGuestGrant !== 'string' || msg.grant !== this.pendingGuestGrant) return;
+    if (Object.keys(msg).length !== 4) return;
+    this._clearGuestGrant();
+    this._acceptRemoteOffer(msg, 'g');
+  }
+
+  _acceptRemoteOffer(msg, offerer) {
+    if (this.role === offerer) return;
     // A malicious relay must not replace an authenticated direct transfer.
     if (this.t && this.t.authenticated && this._transportHealthy(this.t)) return;
     if (this.t) this._dropCurrentForNewOffer();
     let t;
     try {
       const pc = new RTCPeerConnection({ iceServers: this.iceServers });
-      t = this._newTransport('g', msg.id, null, pc);
+      const transportId = this.role === 'h' ? randomBytes(16) : null;
+      t = this._newTransport(this.role, msg.id, transportId, pc, offerer);
       this.t = t;
-      t.authTimer = setTimeout(() => {
-        t.authTimer = null;
-        if (this.t === t && !t.authenticated) this._transportLost(t, 'auth_timeout');
-      }, OFFER_TIMEOUT_MS);
+      this.lastAttemptInitiator = offerer;
       this._setConnectionPath('checking');
+      this._emitConnectionProgress(t, 'signaling');
       pc.ondatachannel = (ev) => {
         if (this.t === t && !t.closed) this._attachDataChannel(t, ev.channel);
       };
       pc.onicecandidate = (ev) => {
         if (!ev.candidate || this.t !== t || t.closed) return;
-        this._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: 'g', c: ev.candidate.toJSON() });
+        this._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: this.role, c: ev.candidate.toJSON() });
       };
       pc.onconnectionstatechange = () => this._onPcState(t);
     } catch {
@@ -464,13 +512,16 @@ export class SecureSession {
     }
     (async () => {
       await t.pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
-      t.remoteSet = true;
+      if (this.t !== t || t.closed) return;
+      t.answerApplying = true;
+      this._markRemoteReady(t);
       await this._flushRemoteCandidates(t);
       const answer = await t.pc.createAnswer();
       if (this.t !== t || t.closed) return;
       await t.pc.setLocalDescription(answer);
       if (this.t !== t || t.closed) return;
       if (!this._signal({ t: 'answer', id: t.offerId, sdp: t.pc.localDescription.sdp })) throw new Error('signal_failed');
+      t.answerApplying = false;
       this._flushLocalCandidates(t);
     })().catch(() => {
       if (this.t === t) this._transportLost(t, 'answer_failed');
@@ -486,16 +537,17 @@ export class SecureSession {
   }
 
   _acceptAnswer(msg) {
-    if (this.role !== 'h' || this.ended) return;
+    if (this.ended || !isObject(msg)) return;
     const t = this.t;
-    if (!t || t.closed || t.authenticated || msg.id !== t.offerId || t.remoteSet || t.answerApplying) return;
+    if (!t || t.closed || t.authenticated || t.offerer !== this.role) return;
+    if (msg.id !== t.offerId || t.remoteSet || t.answerApplying) return;
     if (typeof msg.sdp !== 'string' || msg.sdp.length < 16 || msg.sdp.length > MAX_SDP_BYTES) return;
     t.answerApplying = true;
     (async () => {
       await t.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
       if (this.t !== t || t.closed) return;
-      t.remoteSet = true;
       t.answerApplying = false;
+      this._markRemoteReady(t);
       await this._flushRemoteCandidates(t);
     })().catch(() => {
       if (this.t === t) this._transportLost(t, 'answer_invalid');
@@ -552,6 +604,136 @@ export class SecureSession {
     }
   }
 
+  // --------------------------------------------------------- attempt lifecycle
+
+  _markRemoteReady(t) {
+    if (!t || t.closed || t.remoteSet) return;
+    t.remoteSet = true;
+    this._clearTimer(t, 'offerTimer');
+    if (t.authenticated) return;
+    this._startConnectTimer(t);
+    this._emitConnectionProgress(t, t.iceSummary?.pairs?.total > 0 ? 'checking' : 'discovering');
+    this._startConnectionMonitor(t);
+  }
+
+  _startOfferTimer(t) {
+    this._clearTimer(t, 'offerTimer');
+    t.offerTimer = setTimeout(() => {
+      t.offerTimer = null;
+      if (this.t === t && !t.authenticated && !t.remoteSet) this._transportLost(t, 'offer_timeout');
+    }, CONNECTION_LIMITS.signalingTimeoutMs);
+  }
+
+  _startConnectTimer(t) {
+    if (t.connectTimer || t.authenticated || t.closed) return;
+    t.connectTimer = setTimeout(() => {
+      t.connectTimer = null;
+      if (this.t === t && !t.authenticated && !t.closed) this._transportLost(t, 'connect_timeout');
+    }, CONNECTION_LIMITS.connectTimeoutMs);
+  }
+
+  _startAuthTimer(t) {
+    this._clearTimer(t, 'connectTimer');
+    this._clearTimer(t, 'monitorTimer');
+    if (t.authTimer || t.authenticated || t.closed) return;
+    t.authTimer = setTimeout(() => {
+      t.authTimer = null;
+      if (this.t === t && !t.authenticated && !t.closed) this._transportLost(t, 'auth_timeout');
+    }, CONNECTION_LIMITS.authTimeoutMs);
+  }
+
+  _startConnectionMonitor(t) {
+    if (typeof t?.pc?.getStats !== 'function' || t.monitorTimer || t.authenticated) return;
+    const poll = async () => {
+      t.monitorTimer = null;
+      if (t.closed || this.t !== t || this.ended || t.authenticated) return;
+      let summary = null;
+      try {
+        summary = summarizeCandidateStats(await t.pc.getStats());
+      } catch {
+        summary = null;
+      }
+      if (t.closed || this.t !== t || this.ended || t.authenticated) return;
+      if (summary) {
+        t.iceSummary = summary;
+        let phase = 'discovering';
+        if (t.dc?.readyState === 'open' || t.open) phase = 'verifying';
+        else if (t.remoteSet && summary.pairs.total > 0) phase = 'checking';
+        this._emitConnectionProgress(t, phase);
+      }
+      if (!t.closed && !t.authenticated && !t.open && this.t === t) {
+        t.monitorTimer = setTimeout(poll, CONNECTION_LIMITS.progressPollMs);
+      }
+    };
+    void poll();
+  }
+
+  _emitConnectionProgress(t, phase) {
+    if (!t || t !== this.t || t.closed) return;
+    const summary = t.iceSummary || null;
+    const signature = `${phase}:${summary ? JSON.stringify(summary) : ''}`;
+    if (t.lastProgressSignature === signature) return;
+    t.lastProgressSignature = signature;
+    const detail = { attempt: t.attempt, initiator: t.offerer, phase };
+    if (summary) detail.summary = summary;
+    this.emit('connection-progress', detail);
+  }
+
+  _emitRetryProgress(initiator) {
+    this.emit('connection-progress', {
+      attempt: this.attemptSeq + 1, initiator, phase: 'retrying',
+    });
+  }
+
+  _emitConnectionFailure(t, reason) {
+    if (!t || t.failureReported) return;
+    t.failureReported = true;
+    this.emit('connection-failure', { attempt: t.attempt, reason });
+  }
+
+  _classifyTransportFailure(t, reason) {
+    if (t.authenticated) return CONNECTION_FAILURE.LOST;
+    if (reason === 'offer_timeout' || reason === 'answer_failed'
+      || reason === 'answer_invalid' || reason === 'offer_failed' || reason === 'ice_signal_failed') {
+      return CONNECTION_FAILURE.SETUP;
+    }
+    if (reason === 'auth_timeout' || reason === 'channel_closed' || t.dc?.readyState === 'open' || t.open) {
+      return CONNECTION_FAILURE.VERIFICATION;
+    }
+    if (!t.remoteSet) return CONNECTION_FAILURE.SETUP;
+    return classifyConnectionFailure('connect', t.iceSummary);
+  }
+
+  _startNextAttempt(initiator) {
+    if (this.ended || this.role !== 'h' || this.t || !this.signalOnline || !this.peerOnline) return;
+    if (initiator === 'g') this._requestGuestOffer();
+    else this._startHostOffer();
+  }
+
+  _requestGuestOffer() {
+    if (this.ended || this.role !== 'h' || this.t || this.pendingGuestGrant || !this.signalOnline || !this.peerOnline) return;
+    this.lastAttemptInitiator = 'g';
+    const grant = randomId(8);
+    this.pendingGuestGrant = grant;
+    if (!this._signal({ t: 'offer_request', grant })) {
+      this._clearGuestGrant();
+      this._scheduleRetry();
+      return;
+    }
+    this.guestGrantTimer = setTimeout(() => {
+      this.guestGrantTimer = null;
+      if (!this.ended && this.pendingGuestGrant) {
+        this._clearGuestGrant();
+        this._scheduleRetry();
+      }
+    }, CONNECTION_LIMITS.guestOfferGrantTimeoutMs);
+  }
+
+  _clearGuestGrant() {
+    this._clearTimer(this, 'guestGrantTimer');
+    this.pendingGuestGrant = null;
+  }
+
   // --------------------------------------------------------- data channels/hello
 
   _attachDataChannel(t, dc) {
@@ -563,6 +745,9 @@ export class SecureSession {
         return;
       }
       t.open = true;
+      this._clearTimer(t, 'connectTimer');
+      this._emitConnectionProgress(t, 'verifying');
+      this._startAuthTimer(t);
       if (this.role === 'h') {
         t.readyPromise = this._hostChannelReady(t);
         t.readyPromise.catch(() => {
@@ -635,11 +820,15 @@ export class SecureSession {
     if (t.closed || t !== this.t || t.authenticated || !t.ownAuth || !t.peerAuth) return;
     t.authenticated = true;
     this._clearTimer(t, 'offerTimer');
+    this._clearTimer(t, 'connectTimer');
+    this._clearTimer(t, 'monitorTimer');
     this._clearTimer(t, 'authTimer');
     this._clearTimer(t, 'disconnectTimer');
+    if (this.role === 'h') this._clearGuestGrant();
     this.retryAttempts = 0;
     this.authCount += 1;
-    this.emit('transport', { state: 'online' });
+    this.emit('transport', { state: 'online', attempt: t.attempt });
+    this._reportConnected(t);
     if (this.role === 'h') {
       this.pendingUpdate = null;
       this.resumeSent = false;
@@ -1808,6 +1997,9 @@ export class SecureSession {
 
   _transportLost(t, reason) {
     if (!t || t !== this.t || t.closed) return;
+    const failure = this._classifyTransportFailure(t, reason);
+    if (t.offerer === 'h' || t.offerer === 'g') this.lastAttemptInitiator = t.offerer;
+    this._emitConnectionFailure(t, failure);
     this._teardownTransport(t);
     if (this.ended) return;
     this._setConnectionPath('checking');
@@ -1821,20 +2013,29 @@ export class SecureSession {
     this.emit('connection-path', { state });
   }
 
+  _reportConnected(t) {
+    if (!t || t.closed || !t.authenticated || !t.pathResolved || t.connectedReported) return;
+    t.connectedReported = true;
+    this.emit('connection-connected', { attempt: t.attempt, family: t.pathFamily });
+  }
+
   async _probeConnectionPath(t, attempt) {
     if (this.ended || !t || t !== this.t || t.closed) return;
     this._clearTimer(t, 'pathTimer');
-    let state = null;
+    let info = null;
     try {
       const stats = await t.pc.getStats();
       if (this.ended || t !== this.t || t.closed) return;
-      state = classifySelectedCandidatePair(stats);
+      info = selectedConnectionInfo(stats);
     } catch {
-      state = null;
+      info = null;
     }
     if (this.ended || t !== this.t || t.closed) return;
-    if (state) {
-      this._setConnectionPath(state);
+    if (info) {
+      t.pathResolved = true;
+      t.pathFamily = info.family || 'unknown';
+      this._setConnectionPath(info.state);
+      this._reportConnected(t);
       return;
     }
     if (t.pc.connectionState !== 'connected') return;
@@ -1848,15 +2049,20 @@ export class SecureSession {
       }, PATH_PROBE_DELAY_MS);
       return;
     }
+    t.pathResolved = true;
+    t.pathFamily = 'unknown';
     this._setConnectionPath('unavailable');
+    this._reportConnected(t);
   }
 
   _scheduleRetry() {
     if (this.role !== 'h' || this.ended || !this.signalOnline || !this.peerOnline || this.t || this.retryTimer) return;
+    const initiator = this.lastAttemptInitiator === 'h' ? 'g' : 'h';
+    this._emitRetryProgress(initiator);
     const delay = sessionRetryDelay(++this.retryAttempts);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      if (!this.ended && this.signalOnline && this.peerOnline && !this.t) this._startHostOffer();
+      this._startNextAttempt(initiator);
     }, delay);
   }
 
@@ -1864,6 +2070,8 @@ export class SecureSession {
     if (!t || t.closed) return;
     t.closed = true;
     this._clearTimer(t, 'offerTimer');
+    this._clearTimer(t, 'connectTimer');
+    this._clearTimer(t, 'monitorTimer');
     this._clearTimer(t, 'disconnectTimer');
     this._clearTimer(t, 'pathTimer');
     this._clearTimer(t, 'authTimer');
@@ -1887,6 +2095,7 @@ export class SecureSession {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
     }
+    this._clearGuestGrant();
   }
 
   _clearTimer(t, name) {

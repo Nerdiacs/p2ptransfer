@@ -1,0 +1,98 @@
+// Developer-facing console messages for connection attempts. Messages are
+// assembled only from allowlisted enumerations and bounded counts. Raw ICE
+// candidates, addresses, ports, SDP, identifiers and errors never reach this
+// module, and nothing is sent to the relay.
+import {
+  CONNECTION_FAILURE, normalizeConnectionFailure, normalizeConnectionPhase,
+} from './connection-diagnostics.js';
+
+export const CONNECTION_LOG_PREFIX = '[P2PTransfer connection]';
+const FAILURE_TEXT = Object.freeze({
+  [CONNECTION_FAILURE.SETUP]: 'connection setup did not complete',
+  [CONNECTION_FAILURE.NO_ROUTE]: 'a usable direct route was not discovered',
+  [CONNECTION_FAILURE.NO_FAMILY]: 'the devices have no usable address family in common',
+  [CONNECTION_FAILURE.NO_PATH]: 'route pairs were found but none succeeded',
+  [CONNECTION_FAILURE.VERIFICATION]: 'a route opened but verification did not complete',
+  [CONNECTION_FAILURE.LOST]: 'the authenticated direct connection was interrupted',
+  [CONNECTION_FAILURE.UNAVAILABLE]: 'the direct connection could not be completed',
+});
+const FAMILY_LABELS = Object.freeze({ ipv4: 'IPv4', ipv6: 'IPv6', unknown: 'unknown' });
+const BUCKET_LABELS = ['host', 'srflx', 'prflx', 'relay', 'other'];
+const PAIR_FAMILIES = ['ipv4', 'ipv6', 'mixed', 'unknown'];
+
+function count(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(1_000_000, Math.floor(n));
+}
+
+function attemptNumber(value) {
+  return Math.max(0, Math.min(1_000_000, Number.isInteger(value) ? value : 0));
+}
+
+function initiatorLabel(value) {
+  return value === 'g' ? 'guest' : 'host';
+}
+
+function sideSummary(label, side) {
+  const parts = [];
+  for (const family of ['ipv4', 'ipv6', 'unknown']) {
+    const counts = side?.[family];
+    if (!counts) continue;
+    const values = BUCKET_LABELS
+      .map((bucket) => [bucket, count(counts[bucket])])
+      .filter(([, n]) => n > 0)
+      .map(([bucket, n]) => `${bucket}=${n}`);
+    if (values.length > 0) parts.push(`${FAMILY_LABELS[family]} ${values.join(', ')}`);
+  }
+  return `${label}: ${parts.length > 0 ? parts.join('; ') : 'none'}`;
+}
+
+function pairSummary(pairs) {
+  if (!pairs) return 'pairs: none';
+  const families = PAIR_FAMILIES
+    .map((family) => [family, count(pairs[family])])
+    .filter(([, n]) => n > 0)
+    .map(([family, n]) => `${FAMILY_LABELS[family] || family}=${n}`);
+  return `pairs=${count(pairs.total)}${families.length > 0 ? ` (${families.join(', ')})` : ''}`
+    + ` succeeded=${count(pairs.succeeded)} checking=${count(pairs.checking)} failed=${count(pairs.failed)}`;
+}
+
+export function formatConnectionLog(event) {
+  if (!event || typeof event !== 'object') return null;
+  const attempt = attemptNumber(event.attempt);
+  if (event.kind === 'progress') {
+    const phase = normalizeConnectionPhase(event.phase);
+    if (phase === 'signaling') return `${CONNECTION_LOG_PREFIX} attempt ${attempt} started by ${initiatorLabel(event.initiator)}`;
+    if (phase === 'discovering') {
+      return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: looking for a direct route - `
+        + `${sideSummary('local', event.summary?.local)}; ${sideSummary('remote', event.summary?.remote)}`;
+    }
+    if (phase === 'checking') {
+      return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: testing direct routes - ${pairSummary(event.summary?.pairs)}`;
+    }
+    if (phase === 'verifying') return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: route opened; verifying connection`;
+    if (phase === 'retrying') return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: trying another direct route with ${initiatorLabel(event.initiator)} as initiator`;
+    return null;
+  }
+  if (event.kind === 'connected') {
+    const family = FAMILY_LABELS[event.family] || 'an unknown address family';
+    return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: connected directly via ${family}`;
+  }
+  if (event.kind === 'failed') {
+    const reason = normalizeConnectionFailure(event.reason);
+    return `${CONNECTION_LOG_PREFIX} attempt ${attempt} failed (${reason}): ${FAILURE_TEXT[reason]}`;
+  }
+  return null;
+}
+
+export function logConnectionEvent(event, sink = console) {
+  const text = formatConnectionLog(event);
+  if (!text || !sink) return;
+  try {
+    if (event.kind === 'failed') sink.warn(text);
+    else sink.info(text);
+  } catch {
+    // Local diagnostics must never affect connection state.
+  }
+}

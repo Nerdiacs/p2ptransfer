@@ -66,7 +66,8 @@ E2EE runs in code delivered by the web origin. An attacker who persistently modi
 
 - Relay enforces Origin allowlist, 70 KiB read limit, strict UTF-8 JSON with no unknown/duplicate/case-variant fields, per-IP token buckets, global/connection/room caps, bounded queues (slow clients closed), pings, pending/unbound TTLs, accepted-session-only signals <=64 KiB with byte budgets, pre-enqueue encoded-frame checks and non-fatal stale-host-command errors (`docs/protocol.md`). Counts are O(1); limiter sweeps are throttled outside hub mutex.
 - Guest tickets are HMAC-SHA256 signed, guest-bound, expiry-bounded and require an accepted slot in a live host room; relay never queues signals. Rooms expire only on host close/disconnect/shutdown. No identifiers/payloads logged; `X-Forwarded-For` honored only with `P2PTRANSFER_TRUST_PROXY=true`; Go HTTP error logger disabled.
-- STUN is UDP Binding-only with strict message/attribute bounds, XOR-MAPPED-ADDRESS plus bounded 420 error, per-source/global token buckets with bounded maps/throttled cleanup, no storage/logging and silent drop of malformed/rate-limited datagrams; it needs direct UDP reachability (cannot sit behind the HTTP/TLS proxy). Controls: SEC-10, SEC-11, SEC-14, SEC-19.
+- STUN is UDP Binding-only with strict message/attribute bounds, XOR-MAPPED-ADDRESS plus bounded 420 error, per-source/global token buckets with bounded maps/throttled cleanup, no storage/logging and silent drop of malformed/rate-limited datagrams; it needs direct UDP reachability (cannot sit behind the HTTP/TLS proxy).
+- Direct connection retries alternate the WebRTC offerer only through a single-use host grant. Unsolicited, replayed or forged guest offers are ignored, healthy authenticated transports are never replaced and only one attempt runs at a time. Controls: SEC-10, SEC-11, SEC-12, SEC-14, SEC-19.
 
 ### T8. Metadata leakage from sent files
 
@@ -76,7 +77,8 @@ E2EE runs in code delivered by the web origin. An attacker who persistently modi
 ### T9. Web platform issues
 
 - CSP `default-src 'none'`, self-only resources, `require-trusted-types-for 'script'`, only narrow `p2ptransfer-worker` policy; DOM uses `textContent`/`createElement`, no HTML injection sinks. No cookies/analytics/external fonts/CDNs/third-party requests; persistent storage is language only.
-- Preview runner has separate blob-only image/media CSP, no network, framed `sandbox="allow-scripts"` without same-origin; only `/preview` overrides framing to this origin and its two hashed assets alone use CORP `cross-origin`. Headers: no-referrer, nosniff, COOP/CORP, restrictive Permissions-Policy, no-store HTML/API, immutable hashed assets, HSTS only on TLS. Plain-HTTP LAN origins lack secure-context Web Crypto/storage and are unsupported for real use. Controls: SEC-08, SEC-09, SEC-13.
+- Preview runner has separate blob-only image/media CSP, no network, framed `sandbox="allow-scripts"` without same-origin; only `/preview` overrides framing to this origin and its two hashed assets alone use CORP `cross-origin`. Headers: no-referrer, nosniff, COOP/CORP, restrictive Permissions-Policy, no-store HTML/API, immutable hashed assets, HSTS only on TLS. Plain-HTTP LAN origins lack secure-context Web Crypto/storage and are unsupported for real use.
+- Connection diagnostics in the browser console use fixed allowlisted templates and bounded counts by candidate type/address family. They never include addresses, ports, candidate lines, SDP, identifiers, secrets or file facts and never leave the page. Anyone with access to the browser console can see the route families and failure category; this is local metadata, not a confidentiality boundary. Controls: SEC-08, SEC-09, SEC-13, SEC-14.
 
 ### T10. Aggregate usage counters
 
