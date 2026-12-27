@@ -10,12 +10,12 @@ import (
 	"os"
 	"strings"
 
-	"p2pft/internal/approute"
+	"p2ptransfer/internal/approute"
 )
 
 const (
-	versionPath = "/__p2pft_dev/version"
-	scriptPath  = "/__p2pft_dev/reload.js"
+	versionPath = "/__p2ptransfer_dev/version"
+	scriptPath  = "/__p2ptransfer_dev/reload.js"
 )
 
 const reloadScript = `(() => {
@@ -26,7 +26,7 @@ const reloadScript = `(() => {
     if (inFlight) return;
     inFlight = true;
     try {
-      const response = await fetch("/__p2pft_dev/version", { cache: "no-store" });
+      const response = await fetch("/__p2ptransfer_dev/version", { cache: "no-store" });
       if (!response.ok) return;
       const next = await response.text();
       if (known === null) {
@@ -48,7 +48,7 @@ const reloadScript = `(() => {
 // Wrap adds a same-origin reload script and its version endpoint to page
 // responses. The route and script exist only in binaries built with -tags dev.
 func Wrap(next http.Handler) http.Handler {
-	version := strings.TrimSpace(os.Getenv("P2PFT_DEV_BUILD"))
+	version := strings.TrimSpace(os.Getenv("P2PTRANSFER_DEV_BUILD"))
 	if version == "" {
 		version = "dev"
 	}

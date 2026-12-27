@@ -10,7 +10,7 @@ export const SAS_SYMBOLS = [
   '🚂', '🚁', '🚀', '🚤', '🚢', '🚦', '⚓', '⚽', '🏀', '🏈', '🎾', '🏐', '🎱', '🎸', '🎺', '🎲',
 ];
 
-const DOMAIN = 'p2pft/v1/';
+const DOMAIN = 'p2ptransfer/v2/';
 
 function subtle() {
   return globalThis.crypto.subtle;

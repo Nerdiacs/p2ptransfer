@@ -14,8 +14,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"p2pft/internal/config"
-	"p2pft/internal/stats"
+	"p2ptransfer/internal/config"
+	"p2ptransfer/internal/stats"
 )
 
 func testConfig() config.Config {
@@ -121,7 +121,7 @@ func testPub(fill byte) string {
 
 func createRoom(t *testing.T, c *websocket.Conn) string {
 	t.Helper()
-	writeJSON(t, c, map[string]any{"type": "create", "v": 2})
+	writeJSON(t, c, map[string]any{"type": "create", "v": 3})
 	m := expectType(t, c, "created")
 	room, _ := m["room"].(string)
 	if !validID(room) {
@@ -133,7 +133,7 @@ func createRoom(t *testing.T, c *websocket.Conn) string {
 func joinRoom(t *testing.T, base, room, pub string) (*websocket.Conn, map[string]any) {
 	t.Helper()
 	c := dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "join", "v": 2, "room": room, "pub": pub})
+	writeJSON(t, c, map[string]any{"type": "join", "v": 3, "room": room, "pub": pub})
 	return c, expectType(t, c, "waiting")
 }
 
@@ -266,7 +266,7 @@ func TestMaxClientsAndSlotRemoval(t *testing.T) {
 		ids = append(ids, id)
 	}
 	full := dial(t, base)
-	writeJSON(t, full, map[string]any{"type": "join", "v": 2, "room": room, "pub": testPub(99)})
+	writeJSON(t, full, map[string]any{"type": "join", "v": 3, "room": room, "pub": testPub(99)})
 	expectClosed(t, full, "room_full")
 
 	// Removing a slot keeps the room link usable for a new client.
@@ -430,7 +430,7 @@ func TestVersionValidationAndMalformedMessages(t *testing.T) {
 	expectClosed(t, c, "bad_message")
 
 	c = dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "create", "v": 1})
+	writeJSON(t, c, map[string]any{"type": "create", "v": 2})
 	expectClosed(t, c, "bad_message")
 
 	c = dial(t, base)
@@ -438,20 +438,20 @@ func TestVersionValidationAndMalformedMessages(t *testing.T) {
 	expectClosed(t, c, "bad_message")
 
 	c = dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "create", "v": 2, "extra": true})
+	writeJSON(t, c, map[string]any{"type": "create", "v": 3, "extra": true})
 	expectClosed(t, c, "bad_message")
 
 	c = dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "join", "v": 2, "room": "short", "pub": testPub(1)})
+	writeJSON(t, c, map[string]any{"type": "join", "v": 3, "room": "short", "pub": testPub(1)})
 	expectClosed(t, c, "unavailable")
 
 	c = dial(t, base)
-	writeJSON(t, c, map[string]any{"type": "join", "v": 2, "room": strings.Repeat("A", 22), "pub": testPub(1)})
+	writeJSON(t, c, map[string]any{"type": "join", "v": 3, "room": strings.Repeat("A", 22), "pub": testPub(1)})
 	expectClosed(t, c, "unavailable")
 
 	c = dial(t, base)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	err := c.Write(ctx, websocket.MessageBinary, []byte(`{"type":"create","v":2}`))
+	err := c.Write(ctx, websocket.MessageBinary, []byte(`{"type":"create","v":3}`))
 	cancel()
 	if err != nil {
 		t.Fatal(err)
@@ -592,7 +592,7 @@ func TestStatsRejectsPendingUnknownAndGuestReports(t *testing.T) {
 	for _, extra := range []map[string]any{
 		{"client": "AAAAAAAAAAAAAAAAAAAAAA"},
 		{"data": "extra"},
-		{"v": 2},
+		{"v": 3},
 	} {
 		host3 := dial(t, base)
 		room3 := createRoom(t, host3)

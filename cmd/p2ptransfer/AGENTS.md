@@ -1,4 +1,4 @@
-# cmd/p2pft
+# cmd/p2ptransfer
 Process entrypoint only (`main.go`).
 - Loads `config.LoadFromEnv`, opens the aggregate stats store (`stats.Open(cfg.StatsFile)`, warning and continuing with stats disabled if unavailable/malformed), starts `signaling.NewHub(cfg, store)`, builds `webapp.New`, serves HTTP or TLS with sane timeouts, handles SIGINT/SIGTERM, closes hub.
 - Wraps the app handler with `devserver.Wrap`: unchanged in release builds, automatic browser reload in `-tags dev` builds only (see `internal/devserver`).

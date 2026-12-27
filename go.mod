@@ -1,4 +1,4 @@
-module p2pft
+module p2ptransfer
 
 go 1.27
 

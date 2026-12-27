@@ -1,4 +1,4 @@
-module p2pft/tools/minify
+module p2ptransfer/tools/minify
 
 go 1.27
 

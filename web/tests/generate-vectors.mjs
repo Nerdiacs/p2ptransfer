@@ -10,8 +10,8 @@ import { bytesToHex, b64uEncode } from '../src/core/encoding.js';
 
 const subtle = globalThis.crypto.subtle;
 const h = (s) => crypto.createHash('sha256').update(s).digest();
-const dHost = h('p2pft-vector-host-key-v1');
-const dGuest = h('p2pft-vector-guest-key-v1');
+const dHost = h('p2ptransfer-vector-host-key-v2');
+const dGuest = h('p2ptransfer-vector-guest-key-v2');
 export function fixedIdentity(d) {
   const ecdh = crypto.createECDH('prime256v1');
   ecdh.setPrivateKey(d);
@@ -44,7 +44,7 @@ async function main() {
   const dataFrame = await encodeDataRecord(fileKey, hs.transcriptHash, { fileId: 7, epoch: 2, counter: 5, kind: RECORD_DATA, data }, zeroPad);
 
   const out = {
-    comment: 'Deterministic vectors for p2pft protocol v1. Fixed private keys are test-only.',
+    comment: 'Deterministic vectors for p2ptransfer crypto suite v2. Fixed private keys are test-only.',
     vectorSource: 'web/tests/generate-vectors.mjs',
     hostPubRaw: b64uEncode(host.publicKeyRaw),
     guestPubRaw: b64uEncode(guest.publicKeyRaw),
@@ -59,12 +59,12 @@ async function main() {
     control: {
       counter: 3, object: controlObj, frameLength: controlFrame.length,
       frameSha256: bytesToHex(await sha256(controlFrame)),
-      keyInfo: `p2pft/v1/ctrl/h2g/${b64uEncode(transportId)}`,
+      keyInfo: `p2ptransfer/v2/ctrl/h2g/${b64uEncode(transportId)}`,
     },
     data: {
       fileId: 7, epoch: 2, counter: 5, kind: RECORD_DATA, plaintextB64: b64uEncode(data),
       frameLength: dataFrame.length, frameSha256: bytesToHex(await sha256(dataFrame)),
-      keyInfo: 'p2pft/v1/data/7/2',
+      keyInfo: 'p2ptransfer/v2/data/7/2',
     },
   };
   fs.writeFileSync(fileURLToPath(new URL('./vectors/protocol-vectors.json', import.meta.url)), JSON.stringify(out, null, 2) + '\n');

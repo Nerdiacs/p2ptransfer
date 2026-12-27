@@ -1,5 +1,5 @@
 {
-  "name": "p2pft-e2e",
+  "name": "p2ptransfer-e2e",
   "private": true,
   "type": "module",
   "scripts": {

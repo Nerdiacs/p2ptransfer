@@ -123,7 +123,7 @@ func TestProtocolVectorsWithGoStdlib(t *testing.T) {
 
 	room := []byte(v.RoomID)
 	transcriptInput := make([]byte, 0, 128)
-	transcriptInput = append(transcriptInput, []byte("p2pft/v1/transcript")...)
+	transcriptInput = append(transcriptInput, []byte("p2ptransfer/v2/transcript")...)
 	transcriptInput = append(transcriptInput, 0)
 	transcriptInput = binary.BigEndian.AppendUint16(transcriptInput, uint16(len(room)))
 	transcriptInput = append(transcriptInput, room...)
@@ -137,7 +137,7 @@ func TestProtocolVectorsWithGoStdlib(t *testing.T) {
 	}
 
 	// SAS formatting: first 5 bytes shifted right by 4 bits give 36 bits = 6 × 6-bit symbols.
-	sasMaterial := hkdf32(t, shared, transcriptHash[:], "p2pft/v1/sas", 16)
+	sasMaterial := hkdf32(t, shared, transcriptHash[:], "p2ptransfer/v2/sas", 16)
 	var emojiBits uint64
 	for i := 0; i < 5; i++ {
 		emojiBits = (emojiBits << 8) | uint64(sasMaterial[i])
@@ -158,7 +158,7 @@ func TestProtocolVectorsWithGoStdlib(t *testing.T) {
 
 	transportID := mustB64(t, v.TransportID)
 	authMessage := func(role string) []byte {
-		msg := append([]byte("p2pft/v1/auth"), 0)
+		msg := append([]byte("p2ptransfer/v2/auth"), 0)
 		msg = append(msg, role...)
 		msg = append(msg, 0)
 		msg = append(msg, transcriptHash[:]...)
@@ -173,8 +173,8 @@ func TestProtocolVectorsWithGoStdlib(t *testing.T) {
 			t.Fatalf("%s token mismatch:\n got %s\nwant %s", role, got, wantHex)
 		}
 	}
-	checkToken("p2pft/v1/confirm-host", "h", v.HostAuthToken)
-	checkToken("p2pft/v1/confirm-guest", "g", v.GuestAuthToken)
+	checkToken("p2ptransfer/v2/confirm-host", "h", v.HostAuthToken)
+	checkToken("p2ptransfer/v2/confirm-guest", "g", v.GuestAuthToken)
 
 	// Control record: reconstruct the exact wire bytes the browser produced.
 	ctrlKey := hkdf32(t, shared, transcriptHash[:], v.Control.KeyInfo, 32)

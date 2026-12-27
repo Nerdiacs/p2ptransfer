@@ -1,6 +1,6 @@
-# P2PTransfer protocol v3
+# P2PTransfer protocol v4
 
-This is the normative description of what the browsers and relay implement. Relay topology v2 introduces one persistent host room with up to 20 independently authenticated clients. The per-client session cryptography (transcript, HKDF labels, SAS, auth, frames, manifest keys, resume) remains the v1 suite; the fixed test vectors in `web/tests/vectors/protocol-vectors.json` are unchanged and verified by both JavaScript and an independent Go standard-library test (`internal/protocoltest`). Any incompatible per-client cryptographic change requires a new suite version and regenerated vectors. Session control protocol v3 adds versioned manifest snapshots, stable file IDs and authenticated manifest updates over the existing control channel; the relay WebSocket messages stay version 2.
+This is the normative description of what the browsers and relay implement. Relay topology v2 introduces one persistent host room with up to 20 independently authenticated clients. Per-client session cryptography uses suite v2; version 2 renames the cryptographic domain-separation namespace to `p2ptransfer` and changes the transport greeting accordingly. Its fixed vectors in `web/tests/vectors/protocol-vectors.json` are verified by both JavaScript and an independent Go standard-library test (`internal/protocoltest`). Session control protocol v3 adds versioned manifest snapshots, stable file IDs and authenticated manifest updates over the existing control channel. Relay WebSocket messages use version 3 for `create`/`join` so clients built for the previous cryptographic suite are rejected before pairing.
 
 ## 1. Roles, link and room lifetime
 
@@ -31,7 +31,7 @@ Room lifetime and capacity:
 
 ## 2. Cryptography
 
-No algorithm negotiation: protocol version `1`, ECDH P-256, HKDF-SHA-256, AES-256-GCM, HMAC-SHA-256, SHA-256.
+No algorithm negotiation: cryptographic suite version `2`, ECDH P-256, HKDF-SHA-256, AES-256-GCM, HMAC-SHA-256, SHA-256.
 
 ### 2.1 Transcript and shared secret
 
@@ -39,7 +39,7 @@ Let `L16(x)` be the 2-byte big-endian length of `x` followed by `x`; `roomId` is
 
 ```
 Z              = ECDH(myPrivateKey, peerPublicKey)                  // 32-byte x-coordinate
-T              = SHA-256("p2pft/v1/transcript" || 0x00 ||
+T              = SHA-256("p2ptransfer/v2/transcript" || 0x00 ||
                          L16(roomId) || L16(hostPub) || L16(guestPub))
 ```
 
@@ -48,7 +48,7 @@ Both parties validate that peer public keys are uncompressed P-256 points (Web C
 All symmetric keys use HKDF-SHA-256 with `IKM = Z`, `salt = T`, and distinct UTF-8 `info` strings. Web Crypto performs extract+expand for each derivation:
 
 ```
-info = "p2pft/v1/" || label
+info = "p2ptransfer/v2/" || label
 ```
 
 | label | length | purpose |
@@ -64,7 +64,7 @@ Control keys are fresh for every WebRTC transport because `transportId` is a ran
 
 ### 2.2 Verification code (SAS)
 
-`m = HKDF(..., "p2pft/v1/sas", 16 bytes)`.
+`m = HKDF(..., "p2ptransfer/v2/sas", 16 bytes)`.
 
 - Treat `m[0..4]` as a 40-bit big-endian integer, shift right by 4 bits to get 36 bits, and split into six 6-bit values from most to least significant. Each selects one symbol from the fixed 64-entry list below.
 - Treat `m[8..15]` as a 64-bit big-endian integer; `digits = value mod 1,000,000`, zero-padded to six digits.
@@ -85,14 +85,14 @@ Both users MUST compare the full sequence out of band (the chat/call used to sha
 
 A WebRTC `RTCPeerConnection` carries one ordered, reliable `RTCDataChannel` (`binaryType = "arraybuffer"`). DTLS is not trusted for application identity.
 
-On channel open, the host sends one text message: `p2pft1:hello:<b64url(transportId)>` where `transportId` is 16 random bytes generated with the transport. The guest rejects duplicates, malformed values, binary frames before HELLO, or HELLO on a guest-to-host path.
+On channel open, the host sends one text message: `p2ptransfer2:hello:<b64url(transportId)>` where `transportId` is 16 random bytes generated with the transport. The guest rejects duplicates, malformed values, binary frames before HELLO, or HELLO on a guest-to-host path.
 
 Both sides derive control keys and send this as control counter 0:
 
 ```
 {"t":"auth","token":"<base64url>"}    // 32-byte HMAC-SHA256 output
 token = HMAC-SHA256(K_confirm_role,
-          "p2pft/v1/auth" || 0x00 || role || 0x00 || T || transportId)
+          "p2ptransfer/v2/auth" || 0x00 || role || 0x00 || T || transportId)
 ```
 
 The receiver verifies with the peer role's key before marking the transport authenticated. Only one auth message is allowed; further auth frames are a protocol error. A fresh random `transportId` and fresh derived keys make replayed old-transport frames fail and prevent lost controls from desynchronising a new transport.
@@ -168,9 +168,9 @@ After authentication on the first transport, the host sends its manifest (all fi
 
 ### 3.3 Merkle root
 
-- Leaf size 1 MiB. For leaf index `i` (u64 BE), byte length `n` (u64 BE): `SHA-256("p2pft/v1/merkle-leaf" || 0x00 || i || n || leafBytes)`.
-- Internal node: `SHA-256("p2pft/v1/merkle-node" || 0x00 || left || right)`. With an odd node count at a level, the final node is promoted unchanged to the next level.
-- Empty file: `SHA-256("p2pft/v1/merkle-empty" || 0x00)`.
+- Leaf size 1 MiB. For leaf index `i` (u64 BE), byte length `n` (u64 BE): `SHA-256("p2ptransfer/v2/merkle-leaf" || 0x00 || i || n || leafBytes)`.
+- Internal node: `SHA-256("p2ptransfer/v2/merkle-node" || 0x00 || left || right)`. With an odd node count at a level, the final node is promoted unchanged to the next level.
+- Empty file: `SHA-256("p2ptransfer/v2/merkle-empty" || 0x00)`.
 
 The receiver accumulates leaves while decrypting, so verification does not re-read staged bytes.
 
@@ -185,7 +185,7 @@ The receiver accumulates leaves while decrypting, so verification does not re-re
 
 ## 4. Relay WebSocket protocol
 
-Endpoint `/ws`; JSON text messages only; no compression; inbound message limit 70 KiB; read limit enforced; server pings every 25 s; bounded send queue (64 messages, slow clients closed). Origin must be in `P2PFT_PUBLIC_ORIGINS` or equal the request Host. Requests before binding have 20 s to bind; cleanup runs every 200 ms.
+Endpoint `/ws`; JSON text messages only; no compression; inbound message limit 70 KiB; read limit enforced; server pings every 25 s; bounded send queue (64 messages, slow clients closed). Origin must be in `P2PTRANSFER_PUBLIC_ORIGINS` or equal the request Host. Requests before binding have 20 s to bind; cleanup runs every 200 ms.
 
 All client identifiers (`client`) are 22-character canonical base64url encodings of 16 random bytes generated by the relay. Hosts address one slot by this opaque identifier; guests never choose or learn another client's identifier, public key, address or session ticket.
 
@@ -193,8 +193,8 @@ Client→server (strict JSON, no unknown fields):
 
 | type | fields | notes |
 |---|---|---|
-| `create` | `v:2` | Unbound host only. Rate-limited. Creates a room whose lifetime is the host socket. Replies `created`. |
-| `join` | `v:2`, `room`, `pub` | Unbound guest only. `pub` must be canonical base64url of 65 bytes starting `0x04` (structural check only). Room must exist and have fewer than 20 slots. Creates a pending slot, replies `waiting`, and sends `request` to the host. Full room: final `closed {reason:"room_full"}`. |
+| `create` | `v:3` | Unbound host only. Rate-limited. Creates a room whose lifetime is the host socket. Replies `created`. |
+| `join` | `v:3`, `room`, `pub` | Unbound guest only. `pub` must be canonical base64url of 65 bytes starting `0x04` (structural check only). Room must exist and have fewer than 20 slots. Creates a pending slot, replies `waiting`, and sends `request` to the host. Full room: final `closed {reason:"room_full"}`. |
 | `resume` | `ticket` | Unbound guest only. Verifies the guest ticket and requires an existing accepted slot in a live host room. Never creates room/session state. Replaces any previous guest socket for that slot. |
 | `decision` | `client`, `accept:boolean` | Bound host only. Pending slot only. Accept converts the slot into an accepted session for that guest; deny removes the pending slot and closes the guest with `rejected`. |
 | `remove` | `client` | Bound host only. Removes a pending or accepted slot, deletes its session, and closes any attached guest with `closed {reason:"removed"}`. |
@@ -224,9 +224,9 @@ Lifecycle details:
 - Host disconnect (socket close/error) removes the room and every slot/session and closes all pending and accepted guests with `host_left`; pending guest disconnect removes that pending slot and sends the host `request_closed {reason:"guest_left"}`.
 - Accepted guest disconnect keeps its slot (offline), deletes no session, sends the host `peer_offline {client}`, and allows `resume` with the guest ticket. Resume rebinds the slot, closes any previous guest socket for that slot as replaced, and sends the host `peer_online {client}`.
 - The host socket must stay connected to keep the link and signalling available. Existing authenticated DataChannels continue delivering data independently of relay availability, but new joins and transport renegotiation require the room/host signalling path.
-- Active sessions do not time out. `P2PFT_SESSION_TTL` limits only the lifetime of an issued guest resume ticket (rounded up to whole Unix seconds at issuance).
-- The host may send one `complete {client}` per accepted slot after its `SecureSession` completes, only when `/api/config` has `stats:true`; later manifest updates that reopen the session do not authorize another report. The relay marks that session counted and increments the aggregate counter once outside the hub mutex. Stats are enabled by default with `P2PFT_STATS_FILE` defaulting to `<temp>/p2pft-stats`; an explicit empty path or unavailable storage disables stats. When disabled, clients send no completion reports, no counter file is written, and `/api/stats` returns `{"enabled":false}`. The live-session counter is computed from existing hub state (host room attached, accepted session, guest socket attached), excludes pending/offline slots, and is never persisted. `/api/stats` returns decimal strings `{enabled,completedTransfers,activeSessions}` when enabled; no file or identifier data is exposed.
-- `P2PFT_TRUST_PROXY=true` is required to honor `X-Forwarded-For` for rate limiting; otherwise the socket peer address is used.
+- Active sessions do not time out. `P2PTRANSFER_SESSION_TTL` limits only the lifetime of an issued guest resume ticket (rounded up to whole Unix seconds at issuance).
+- The host may send one `complete {client}` per accepted slot after its `SecureSession` completes, only when `/api/config` has `stats:true`; later manifest updates that reopen the session do not authorize another report. The relay marks that session counted and increments the aggregate counter once outside the hub mutex. Stats are enabled by default with `P2PTRANSFER_STATS_FILE` defaulting to `<temp>/p2ptransfer-stats`; an explicit empty path or unavailable storage disables stats. When disabled, clients send no completion reports, no counter file is written, and `/api/stats` returns `{"enabled":false}`. The live-session counter is computed from existing hub state (host room attached, accepted session, guest socket attached), excludes pending/offline slots, and is never persisted. `/api/stats` returns decimal strings `{enabled,completedTransfers,activeSessions}` when enabled; no file or identifier data is exposed.
+- `P2PTRANSFER_TRUST_PROXY=true` is required to honor `X-Forwarded-For` for rate limiting; otherwise the socket peer address is used.
 - Rate limits: host room creation 30/min burst 10; guest joins 60/min burst 30 (per IP). Limits: `MaxRooms`, `MaxConnections`, and the fixed 20 slots per room.
 
 Relay logs contain warnings/errors about process state only; connection identifiers, client ids, public keys, tickets, SDP/ICE, IP addresses, file facts and counts are never logged by the application.
@@ -238,4 +238,4 @@ Relay logs contain warnings/errors about process state only; connection identifi
 - Control JSON ≤65,532 bytes; data frame fixed 16,384 bytes; record window 64; ACK interval 8.
 - Metadata inspection limit: 256 MiB per file; files above or unsupported formats are sent only after explicit confirmation (or explicit Keep-all).
 - All time/count integers are validated as finite safe integers in the listed ranges; invalid values fail the session.
-- Relay message version is 2 for `create`/`join`; the host-only `complete` message is additive within v2 and older clients simply never send it. Session control protocol v3 adds versioned manifests and automatic manifest updates; per-client cryptographic labels stay at `p2pft/v1` and the fixed vectors are unchanged because the cipher suite and HKDF domains did not change. Incompatible changes to either layer require a version bump; cryptographic vector changes must be regenerated and cross-checked by Go and JS.
+- Relay message version is 3 for `create`/`join`; version 3 rejects clients built for the earlier cryptography while preserving the v2 relay topology and message fields. The host-only `complete` message remains additive within this version. Session control protocol v3 adds versioned manifests and automatic manifest updates. Per-client cryptographic labels use `p2ptransfer/v2`; version 2 renames the namespace and changes derived keys, authentication tokens and Merkle roots, so its regenerated vectors are checked by both Go and JS. Incompatible changes to any layer require a version bump; cryptographic vector changes must be regenerated and cross-checked by Go and JS.

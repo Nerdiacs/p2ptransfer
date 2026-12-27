@@ -21,8 +21,8 @@ import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
 import { classifySelectedCandidatePair } from '../net/connection-path.js';
 
-const HELLO_PREFIX = 'p2pft1:hello:';
-const HELLO_RE = /^p2pft1:hello:([A-Za-z0-9_-]{22})$/;
+const HELLO_PREFIX = 'p2ptransfer2:hello:';
+const HELLO_RE = /^p2ptransfer2:hello:([A-Za-z0-9_-]{22})$/;
 const OFFER_ID_RE = /^[A-Za-z0-9_-]{8,32}$/;
 const WINDOW_RECORDS = 64;
 const ACK_EVERY = 8;
@@ -373,7 +373,7 @@ export class SecureSession {
       t = this._newTransport('h', randomId(8), randomBytes(16), pc);
       this.t = t;
       this._setConnectionPath('checking');
-      const dc = pc.createDataChannel('p2pft', { ordered: true });
+      const dc = pc.createDataChannel('p2ptransfer', { ordered: true });
       dc.binaryType = 'arraybuffer';
       this._attachDataChannel(t, dc);
       pc.onicecandidate = (ev) => {

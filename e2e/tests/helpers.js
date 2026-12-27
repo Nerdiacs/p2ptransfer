@@ -12,32 +12,32 @@ export function trackErrors(page) {
 
 export function transportKillInitScript() {
   const Native = window.RTCPeerConnection;
-  window.__p2pftPcs = [];
+  window.__p2ptransferPcs = [];
   function Wrapped(...args) {
     const pc = new Native(...args);
-    window.__p2pftPcs.push(pc);
+    window.__p2ptransferPcs.push(pc);
     return pc;
   }
   Wrapped.prototype = Native.prototype;
   window.RTCPeerConnection = Wrapped;
-  window.__p2pftKillLatestPc = () => {
-    const pc = window.__p2pftPcs[window.__p2pftPcs.length - 1];
+  window.__p2ptransferKillLatestPc = () => {
+    const pc = window.__p2ptransferPcs[window.__p2ptransferPcs.length - 1];
     if (pc) pc.close();
   };
 }
 
 export function wsCaptureInitScript() {
-  window.__p2pftWsFrames = [];
+  window.__p2ptransferWsFrames = [];
   const Native = window.WebSocket;
   function Capturing(url, protocols) {
     const ws = protocols === undefined ? new Native(url) : new Native(url, protocols);
     const originalSend = ws.send.bind(ws);
     ws.send = (data) => {
-      try { window.__p2pftWsFrames.push(typeof data === 'string' ? data : String(data)); } catch { /* ignore */ }
+      try { window.__p2ptransferWsFrames.push(typeof data === 'string' ? data : String(data)); } catch { /* ignore */ }
       return originalSend(data);
     };
     ws.addEventListener('message', (ev) => {
-      try { window.__p2pftWsFrames.push(typeof ev.data === 'string' ? ev.data : String(ev.data)); } catch { /* ignore */ }
+      try { window.__p2ptransferWsFrames.push(typeof ev.data === 'string' ? ev.data : String(ev.data)); } catch { /* ignore */ }
     });
     return ws;
   }

@@ -4,10 +4,10 @@
 
 ARG RUNTIME_IMAGE=gcr.io/distroless/static-debian12:nonroot
 FROM ${RUNTIME_IMAGE} AS runtime
-COPY dist/release/p2pft /usr/local/bin/p2pft
+COPY dist/release/p2ptransfer /usr/local/bin/p2ptransfer
 USER nonroot:nonroot
 EXPOSE 8080
-ENTRYPOINT ["/usr/local/bin/p2pft"]
+ENTRYPOINT ["/usr/local/bin/p2ptransfer"]
 
 # Development image for `make run`. The source is mounted read-only at runtime;
 # the supervisor builds the dev frontend and server inside the container.
@@ -19,7 +19,7 @@ RUN go mod download
 COPY tools/minify/go.mod tools/minify/go.sum ./tools/minify/
 RUN cd tools/minify && go mod download
 COPY tools/dev ./tools/dev
-RUN cd tools/dev && go build -trimpath -buildvcs=false -o /usr/local/bin/p2pft-dev .
+RUN cd tools/dev && go build -trimpath -buildvcs=false -o /usr/local/bin/p2ptransfer-dev .
 ENV GOPROXY=off HOME=/tmp GOCACHE=/tmp/go-cache
 WORKDIR /src
-ENTRYPOINT ["/usr/local/bin/p2pft-dev"]
+ENTRYPOINT ["/usr/local/bin/p2ptransfer-dev"]

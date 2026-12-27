@@ -18,13 +18,13 @@ import (
 	"strings"
 	"time"
 
-	"p2pft"
-	"p2pft/internal/approute"
-	"p2pft/internal/config"
-	"p2pft/internal/signaling"
+	"p2ptransfer"
+	"p2ptransfer/internal/approute"
+	"p2ptransfer/internal/config"
+	"p2ptransfer/internal/signaling"
 )
 
-const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; worker-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2pft-worker"
+const csp = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self'; worker-src 'self'; font-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2ptransfer-worker"
 
 // The isolated preview runner is framed only by this same origin. Its sandbox
 // attribute gives it an opaque origin, so 'self' is not sufficient for its own
@@ -51,7 +51,7 @@ func previewCSP(host string, publicOrigins []string) string {
 	list := strings.Join(sources, " ")
 	return "default-src 'none'; script-src " + list + "; style-src " + list +
 		"; img-src blob:; media-src blob:; connect-src 'none'; frame-src 'none'; font-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors " + list +
-		"; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2pft-worker"
+		"; object-src 'none'; require-trusted-types-for 'script'; trusted-types p2ptransfer-worker"
 }
 
 func validCSPOrigin(origin string) bool {
@@ -107,7 +107,7 @@ type legalPageData struct {
 func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 	s := &Server{cfg: cfg, hub: hub, assets: make(map[string]asset), legal: make(map[string]map[string]string)}
 
-	manifestRaw, err := fs.ReadFile(p2pft.Web, "manifest.json")
+	manifestRaw, err := fs.ReadFile(p2ptransfer.Web, "manifest.json")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded manifest: %w", err)
 	}
@@ -124,17 +124,17 @@ func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 	if !validAssetPath(s.previewJS) || !validAssetPath(s.previewCSS) {
 		return nil, fmt.Errorf("invalid preview asset path")
 	}
-	if s.landing, err = fs.ReadFile(p2pft.Web, "index.html"); err != nil {
+	if s.landing, err = fs.ReadFile(p2ptransfer.Web, "index.html"); err != nil {
 		return nil, err
 	}
-	if s.app, err = fs.ReadFile(p2pft.Web, "app.html"); err != nil {
+	if s.app, err = fs.ReadFile(p2ptransfer.Web, "app.html"); err != nil {
 		return nil, err
 	}
-	if s.preview, err = fs.ReadFile(p2pft.Web, "preview.html"); err != nil {
+	if s.preview, err = fs.ReadFile(p2ptransfer.Web, "preview.html"); err != nil {
 		return nil, err
 	}
 
-	entries, err := fs.ReadDir(p2pft.Web, "assets")
+	entries, err := fs.ReadDir(p2ptransfer.Web, "assets")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded assets: %w", err)
 	}
@@ -147,7 +147,7 @@ func New(cfg config.Config, hub *signaling.Hub) (*Server, error) {
 		if !validAssetPath(path) {
 			return nil, fmt.Errorf("invalid embedded asset name %q", name)
 		}
-		data, err := fs.ReadFile(p2pft.Web, "assets/"+name)
+		data, err := fs.ReadFile(p2ptransfer.Web, "assets/"+name)
 		if err != nil {
 			return nil, err
 		}
@@ -240,7 +240,7 @@ type apiLegalFlags struct {
 func (s *Server) apiConfigBytes() ([]byte, error) {
 	ice := append([]config.ICEServer(nil), s.cfg.ICEServers...)
 	if len(s.cfg.TurnURLs) > 0 && s.cfg.TurnSecret != "" {
-		username := fmt.Sprintf("%d:p2pft", time.Now().Add(s.cfg.TurnTTL).Unix())
+		username := fmt.Sprintf("%d:p2ptransfer", time.Now().Add(s.cfg.TurnTTL).Unix())
 		mac := hmac.New(sha1.New, []byte(s.cfg.TurnSecret))
 		_, _ = mac.Write([]byte(username))
 		credential := base64.StdEncoding.EncodeToString(mac.Sum(nil))

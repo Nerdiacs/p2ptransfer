@@ -4,9 +4,9 @@ import { concatBytes, utf8, writeU64be } from './encoding.js';
 import { sha256 } from './crypto.js';
 
 const LEAF_BYTES = 1024 * 1024;
-const LEAF_DOMAIN = concatBytes(utf8('p2pft/v1/merkle-leaf'), new Uint8Array([0]));
-const NODE_DOMAIN = concatBytes(utf8('p2pft/v1/merkle-node'), new Uint8Array([0]));
-const EMPTY_DOMAIN = concatBytes(utf8('p2pft/v1/merkle-empty'), new Uint8Array([0]));
+const LEAF_DOMAIN = concatBytes(utf8('p2ptransfer/v2/merkle-leaf'), new Uint8Array([0]));
+const NODE_DOMAIN = concatBytes(utf8('p2ptransfer/v2/merkle-node'), new Uint8Array([0]));
+const EMPTY_DOMAIN = concatBytes(utf8('p2ptransfer/v2/merkle-empty'), new Uint8Array([0]));
 
 export function rootToB64(root) {
   let binary = '';

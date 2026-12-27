@@ -299,7 +299,7 @@ test('completed files offer stable preview and Save actions with isolated media 
 
   const staged = await guest.page.evaluate(async () => {
     const root = await navigator.storage.getDirectory();
-    const stage = await root.getDirectoryHandle('p2pft-staging');
+    const stage = await root.getDirectoryHandle('p2ptransfer-staging');
     const sessions = [];
     for await (const session of stage.keys()) {
       const files = [];

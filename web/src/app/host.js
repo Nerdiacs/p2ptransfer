@@ -27,7 +27,7 @@ function createAnalysisWorker() {
   const url = __WORKER_URL__;
   const tt = globalThis.trustedTypes;
   if (tt && typeof tt.createPolicy === 'function') {
-    const policy = tt.createPolicy('p2pft-worker', {
+    const policy = tt.createPolicy('p2ptransfer-worker', {
       createScriptURL(value) {
         if (value === url) return value;
         throw new TypeError('blocked worker URL');
@@ -730,7 +730,7 @@ export class HostController {
     const relay = new RelaySocket({
       onOpen: () => {
         if (gen !== this.connGen || attempt !== this.roomAttempt) return;
-        relay.send({ type: 'create', v: 2 });
+        relay.send({ type: 'create', v: 3 });
       },
       onMessage: (msg) => {
         if (gen !== this.connGen || attempt !== this.roomAttempt) return;

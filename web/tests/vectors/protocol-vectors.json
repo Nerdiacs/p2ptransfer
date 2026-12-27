@@ -1,14 +1,14 @@
 {
-  "comment": "Deterministic vectors for p2pft protocol v1. Fixed private keys are test-only.",
+  "comment": "Deterministic vectors for p2ptransfer crypto suite v2. Fixed private keys are test-only.",
   "vectorSource": "web/tests/generate-vectors.mjs",
-  "hostPubRaw": "BAoB21KHOjMqWJcLscEQJrLpc-O71DJ4nNjw28Sf99yuOW8Hwl6aDLQDvb9XwejsbfONtF0sQx5Ex8ueammX1Uk",
-  "guestPubRaw": "BFxICFHbH0igvNUaT1XZrr-xLwBjDxAQJyve_nXwAMH-LPV9zpQ1jsJnRZpz5CxJYOA_mLI_DXyXMOg5-KpvDdw",
+  "hostPubRaw": "BFyJ9qQR_NrJdKb1_FvNL4YK466vXz_67klMX6M2EStizsKI1XXu9sBX-zloNMaWHHMSqONNCenS6TZ6gBoXRKE",
+  "guestPubRaw": "BIdK14vUgNWToexvCAdw8K62ZgojMnlRoKNLJMrjSatHyHUVyEvQ0tpDNW77ZPY4ehSQss7FR72illOY9dgVa60",
   "hostPrivateJWK": {
     "kty": "EC",
     "crv": "P-256",
-    "x": "CgHbUoc6MypYlwuxwRAmsulz47vUMnic2PDbxJ_33K4",
-    "y": "OW8Hwl6aDLQDvb9XwejsbfONtF0sQx5Ex8ueammX1Uk",
-    "d": "o0FSF0j90tjHpouP2SClp-UOuiyZ7En4PKwmexTa-PM",
+    "x": "XIn2pBH82sl0pvX8W80vhgrjrq9fP_ruSUxfozYRK2I",
+    "y": "zsKI1XXu9sBX-zloNMaWHHMSqONNCenS6TZ6gBoXRKE",
+    "d": "RDH0zykkQf4yywy3Q8RxYiwRqUNOem8ChTUKh6gsy0o",
     "ext": false,
     "key_ops": [
       "deriveBits"
@@ -17,9 +17,9 @@
   "guestPrivateJWK": {
     "kty": "EC",
     "crv": "P-256",
-    "x": "XEgIUdsfSKC81RpPVdmuv7EvAGMPEBAnK97-dfAAwf4",
-    "y": "LPV9zpQ1jsJnRZpz5CxJYOA_mLI_DXyXMOg5-KpvDdw",
-    "d": "WpH6o1Ak9VjRjJxog-eg9VelLxLIwERjeCKuMZjcJCA",
+    "x": "h0rXi9SA1ZOh7G8IB3DwrrZmCiMyeVGgo0skyuNJq0c",
+    "y": "yHUVyEvQ0tpDNW77ZPY4ehSQss7FR72illOY9dgVa60",
+    "d": "LtcQ_duVMB1FXwC6GKDJwuyWoieBSKAOaV2QNhPwris",
     "ext": false,
     "key_ops": [
       "deriveBits"
@@ -27,20 +27,20 @@
   },
   "roomId": "AQIDBAUGBwgJCgsMDQ4PEA",
   "transportId": "oKGio6SlpqeoqaqrrK2urw",
-  "transcriptHash": "6fc1b6a205a8c70663334f5a5832058277602107116df780283ab43210585506",
+  "transcriptHash": "473151e857516afd1a729f88bc768e4703c1055d46146408b91df7748f0ef32d",
   "sas": {
     "symbols": [
-      "🚌",
+      "🐯",
       "🚀",
-      "🦆",
-      "🍉",
-      "🐦",
-      "⚓"
+      "🍍",
+      "🐮",
+      "🥬",
+      "🐸"
     ],
-    "digits": "834158"
+    "digits": "320896"
   },
-  "hostAuthToken": "14a852f8ad1ba9313306dd4354b30b88b89a98986827893e6b2cb1a7c0c339b4",
-  "guestAuthToken": "bf793e2831bb1ce4b2fb339b807bda03b604ab474e8bdd712e2b1939e93fd267",
+  "hostAuthToken": "96c68160dbee06f25116e258c1b1d140c41992587639842255e059bd0d817195",
+  "guestAuthToken": "d9bb733db0fb3e185f83e53a12bd240e36b844625297a99308ae03bf2b122e24",
   "control": {
     "counter": 3,
     "object": {
@@ -49,8 +49,8 @@
       "text": "hello"
     },
     "frameLength": 294,
-    "frameSha256": "94141518da97d552d24202fe38755cc3ecf03cbd028974ddcbc2a5c4cc6db054",
-    "keyInfo": "p2pft/v1/ctrl/h2g/oKGio6SlpqeoqaqrrK2urw"
+    "frameSha256": "f664a3a7fa94fb068765699722e7fd4dd2ee9a628138202b6a0ffa1167d5e85f",
+    "keyInfo": "p2ptransfer/v2/ctrl/h2g/oKGio6SlpqeoqaqrrK2urw"
   },
   "data": {
     "fileId": 7,
@@ -59,7 +59,7 @@
     "kind": 1,
     "plaintextB64": "aGVsbG8gZW5jcnlwdGVkIHdvcmxk",
     "frameLength": 16384,
-    "frameSha256": "9d98cbc359c348eeef06936b91847895fb75af698e3eaba5d2bd3829a9c58dc8",
-    "keyInfo": "p2pft/v1/data/7/2"
+    "frameSha256": "16135b5d80eb487938da3afddc4905d1d0100bc73d4f5df34687433f4b7381bb",
+    "keyInfo": "p2ptransfer/v2/data/7/2"
   }
 }

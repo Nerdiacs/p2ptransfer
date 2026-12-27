@@ -1,7 +1,7 @@
 import { defineConfig } from '@playwright/test';
 import { defaultWorkers, positiveIntFromEnv } from './settings.js';
 
-const workers = positiveIntFromEnv('P2PFT_E2E_WORKERS', process.env.P2PFT_E2E_WORKERS, defaultWorkers);
+const workers = positiveIntFromEnv('P2PTRANSFER_E2E_WORKERS', process.env.P2PTRANSFER_E2E_WORKERS, defaultWorkers);
 
 export default defineConfig({
   testDir: './tests',

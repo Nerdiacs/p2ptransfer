@@ -10,7 +10,7 @@ import (
 )
 
 func TestWrapInjectsReloadScriptIntoPages(t *testing.T) {
-	t.Setenv("P2PFT_DEV_BUILD", "build-42")
+	t.Setenv("P2PTRANSFER_DEV_BUILD", "build-42")
 	base := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -25,7 +25,7 @@ func TestWrapInjectsReloadScriptIntoPages(t *testing.T) {
 			t.Fatalf("%s: status %d", path, rec.Code)
 		}
 		body := rec.Body.String()
-		tag := `<script src="/__p2pft_dev/reload.js" data-build="build-42"></script>`
+		tag := `<script src="/__p2ptransfer_dev/reload.js" data-build="build-42"></script>`
 		if !strings.Contains(body, tag) {
 			t.Errorf("%s: reload script missing: %s", path, body)
 		}
@@ -61,14 +61,14 @@ func TestWrapLeavesOtherResponsesAndStatusesAlone(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/send", nil))
-	if strings.Contains(rec.Body.String(), "/__p2pft_dev/reload.js") {
+	if strings.Contains(rec.Body.String(), "/__p2ptransfer_dev/reload.js") {
 		t.Fatal("injected reload script into a non-GET response")
 	}
 
 	for _, path := range []string{"/missing", "/t/room", "/receive/"} {
 		rec = httptest.NewRecorder()
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "/__p2pft_dev/reload.js") {
+		if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "/__p2ptransfer_dev/reload.js") {
 			t.Fatalf("%s response changed: status %d body %s", path, rec.Code, rec.Body.String())
 		}
 	}
@@ -85,7 +85,7 @@ func TestWrapLeavesOtherResponsesAndStatusesAlone(t *testing.T) {
 }
 
 func TestDevEndpoints(t *testing.T) {
-	t.Setenv("P2PFT_DEV_BUILD", "build-99")
+	t.Setenv("P2PTRANSFER_DEV_BUILD", "build-99")
 	handler := Wrap(http.NotFoundHandler())
 
 	rec := httptest.NewRecorder()

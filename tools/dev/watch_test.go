@@ -22,7 +22,7 @@ func TestClassify(t *testing.T) {
 		{"tools/minify/main.go", kindWeb},
 		{"tools/minify/main_test.go", kindNone},
 		{"tools/minify/go.mod", kindWeb},
-		{"cmd/p2pft/main.go", kindGo},
+		{"cmd/p2ptransfer/main.go", kindGo},
 		{"internal/webapp/server.go", kindGo},
 		{"assets_dev.go", kindGo},
 		{"assets_dev_test.go", kindNone},
@@ -53,7 +53,7 @@ func TestScanAndChanged(t *testing.T) {
 		}
 	}
 	write("web/src/app.js", "one")
-	write("cmd/p2pft/main.go", "one")
+	write("cmd/p2ptransfer/main.go", "one")
 	write("web/tests/ui.test.mjs", "ignored")
 	write("docs/protocol.md", "ignored")
 	write("dist/dev/web/app.html", "generated")
@@ -96,7 +96,7 @@ func TestScanAndChanged(t *testing.T) {
 		t.Fatalf("web change = %v, called web = %v; want true, true", changedNow, web)
 	}
 
-	write("cmd/p2pft/main.go", "two")
+	write("cmd/p2ptransfer/main.go", "two")
 	fourth, err := scan(root)
 	if err != nil {
 		t.Fatal(err)
@@ -106,7 +106,7 @@ func TestScanAndChanged(t *testing.T) {
 		t.Fatalf("Go change = %v, called web = %v; want true, false", changedNow, web)
 	}
 
-	if err := os.Remove(filepath.Join(root, "cmd", "p2pft", "main.go")); err != nil {
+	if err := os.Remove(filepath.Join(root, "cmd", "p2ptransfer", "main.go")); err != nil {
 		t.Fatal(err)
 	}
 	fifth, err := scan(root)
@@ -120,16 +120,16 @@ func TestScanAndChanged(t *testing.T) {
 }
 
 func TestServerEnvReplacesBuildID(t *testing.T) {
-	t.Setenv("P2PFT_DEV_BUILD", "stale")
+	t.Setenv("P2PTRANSFER_DEV_BUILD", "stale")
 	t.Setenv("UNRELATED", "kept")
 	env := serverEnv("fresh")
 	builds := 0
 	unrelated := false
 	for _, item := range env {
-		if item == "P2PFT_DEV_BUILD=fresh" {
+		if item == "P2PTRANSFER_DEV_BUILD=fresh" {
 			builds++
 		}
-		if item == "P2PFT_DEV_BUILD=stale" {
+		if item == "P2PTRANSFER_DEV_BUILD=stale" {
 			t.Fatal("stale build id retained")
 		}
 		if item == "UNRELATED=kept" {

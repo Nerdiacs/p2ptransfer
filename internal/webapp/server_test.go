@@ -17,9 +17,9 @@ import (
 	"testing"
 	"time"
 
-	"p2pft/internal/config"
-	"p2pft/internal/signaling"
-	"p2pft/internal/stats"
+	"p2ptransfer/internal/config"
+	"p2ptransfer/internal/signaling"
+	"p2ptransfer/internal/stats"
 )
 
 func newTestServer(t *testing.T, legalDir string) *httptest.Server {
@@ -76,7 +76,7 @@ func TestSecurityHeadersAndRoutes(t *testing.T) {
 			t.Fatalf("%s: empty body", path)
 		}
 		csp := res.Header.Get("Content-Security-Policy")
-		for _, want := range []string{"default-src 'none'", "script-src 'self'", "manifest-src 'self'", "connect-src 'self'", "worker-src 'self'", "frame-src 'self'", "frame-ancestors 'none'", "trusted-types p2pft-worker", "require-trusted-types-for 'script'"} {
+		for _, want := range []string{"default-src 'none'", "script-src 'self'", "manifest-src 'self'", "connect-src 'self'", "worker-src 'self'", "frame-src 'self'", "frame-ancestors 'none'", "trusted-types p2ptransfer-worker", "require-trusted-types-for 'script'"} {
 			if !strings.Contains(csp, want) {
 				t.Errorf("%s: CSP missing %q: %s", path, want, csp)
 			}
@@ -417,7 +417,7 @@ func TestConfigEndpoint(t *testing.T) {
 		t.Fatal("legal pages should be hidden when no files exist")
 	}
 	if cfg.Stats {
-		t.Fatal("stats should be disabled without P2PFT_STATS_FILE")
+		t.Fatal("stats should be disabled without P2PTRANSFER_STATS_FILE")
 	}
 }
 
@@ -613,7 +613,7 @@ func TestTurnRESTCredentialsAreShortLived(t *testing.T) {
 		t.Fatalf("missing generated TURN credentials: %+v", turn)
 	}
 	var expiry int64
-	if _, err := fmt.Sscanf(turn.Username, "%d:p2pft", &expiry); err != nil {
+	if _, err := fmt.Sscanf(turn.Username, "%d:p2ptransfer", &expiry); err != nil {
 		t.Fatalf("unexpected TURN username %q: %v", turn.Username, err)
 	}
 	now := time.Now().Add(20 * time.Minute).Unix()

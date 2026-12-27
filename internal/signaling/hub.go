@@ -18,8 +18,8 @@ import (
 
 	"github.com/coder/websocket"
 
-	"p2pft/internal/config"
-	"p2pft/internal/stats"
+	"p2ptransfer/internal/config"
+	"p2ptransfer/internal/stats"
 )
 
 const (
@@ -27,7 +27,7 @@ const (
 	maxSignalBytes  = 64 * 1024
 	unboundLifetime = 20 * time.Second
 	cleanupInterval = 200 * time.Millisecond
-	protocolVersion = 2
+	protocolVersion = 3
 )
 
 type room struct {

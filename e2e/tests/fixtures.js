@@ -14,7 +14,7 @@ const serverScript = path.join(e2eDir, 'run-server.sh');
 // Test-only secret; never use this value outside automated tests.
 const testSecret = 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
 const maxLogBytes = 32 * 1024;
-const basePort = positiveIntFromEnv('P2PFT_E2E_PORT', process.env.P2PFT_E2E_PORT, defaultBasePort);
+const basePort = positiveIntFromEnv('P2PTRANSFER_E2E_PORT', process.env.P2PTRANSFER_E2E_PORT, defaultBasePort);
 
 async function waitForExit(child, timeoutMs) {
   let timer;
@@ -53,11 +53,11 @@ function startRelay(port, baseURL, statsFile) {
     cwd: e2eDir,
     env: {
       ...process.env,
-      P2PFT_LISTEN: `127.0.0.1:${port}`,
-      P2PFT_PUBLIC_ORIGINS: baseURL,
-      P2PFT_SESSION_SECRET: testSecret,
-      P2PFT_LEGAL_DIR: path.join(e2eDir, 'legal'),
-      P2PFT_STATS_FILE: statsFile,
+      P2PTRANSFER_LISTEN: `127.0.0.1:${port}`,
+      P2PTRANSFER_PUBLIC_ORIGINS: baseURL,
+      P2PTRANSFER_SESSION_SECRET: testSecret,
+      P2PTRANSFER_LEGAL_DIR: path.join(e2eDir, 'legal'),
+      P2PTRANSFER_STATS_FILE: statsFile,
     },
     detached: true,
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -106,10 +106,10 @@ export const test = base.extend({
   relay: [async ({}, use, workerInfo) => {
     const port = basePort + workerInfo.workerIndex;
     if (port > 65535) {
-      throw new Error(`P2PFT_E2E_PORT ${basePort} leaves no TCP port for worker ${workerInfo.workerIndex}`);
+      throw new Error(`P2PTRANSFER_E2E_PORT ${basePort} leaves no TCP port for worker ${workerInfo.workerIndex}`);
     }
     const baseURL = `http://127.0.0.1:${port}`;
-    const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2pft-e2e-'));
+    const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'p2ptransfer-e2e-'));
     const statsFile = path.join(statsDir, 'stats');
     const relay = startRelay(port, baseURL, statsFile);
     try {

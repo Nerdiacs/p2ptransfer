@@ -124,7 +124,7 @@ func (s *Store) Increment() error {
 
 func (s *Store) persist(n uint64) error {
 	dir := filepath.Dir(s.path)
-	tmp, err := os.CreateTemp(dir, ".p2pft-stats-*")
+	tmp, err := os.CreateTemp(dir, ".p2ptransfer-stats-*")
 	if err != nil {
 		return err
 	}

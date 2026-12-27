@@ -1,3 +1,3 @@
-module p2pft/tools/icons
+module p2ptransfer/tools/icons
 
 go 1.27

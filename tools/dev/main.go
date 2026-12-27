@@ -40,8 +40,8 @@ type serverProcess struct {
 
 func main() {
 	root := flag.String("root", ".", "source root to watch")
-	serverBin := flag.String("server-bin", filepath.Join(os.TempDir(), "p2pft-dev"), "temporary dev server binary")
-	minifyBin := flag.String("minify-bin", filepath.Join(os.TempDir(), "p2pft-dev-minify"), "temporary minifier binary")
+	serverBin := flag.String("server-bin", filepath.Join(os.TempDir(), "p2ptransfer-dev"), "temporary dev server binary")
+	minifyBin := flag.String("minify-bin", filepath.Join(os.TempDir(), "p2ptransfer-dev-minify"), "temporary minifier binary")
 	poll := flag.Duration("poll", 200*time.Millisecond, "source polling interval")
 	quiet := flag.Duration("quiet", 250*time.Millisecond, "wait after the last change before rebuilding")
 	flag.Parse()
@@ -157,7 +157,7 @@ func (r *runner) buildWeb() error {
 }
 
 func (r *runner) buildServer() error {
-	if err := r.runCommand(r.cfg.root, "go", "build", "-trimpath", "-buildvcs=false", "-tags", "dev", "-o", r.cfg.serverBin, "./cmd/p2pft"); err != nil {
+	if err := r.runCommand(r.cfg.root, "go", "build", "-trimpath", "-buildvcs=false", "-tags", "dev", "-o", r.cfg.serverBin, "./cmd/p2ptransfer"); err != nil {
 		return fmt.Errorf("go build: %w", err)
 	}
 	return nil
@@ -212,9 +212,9 @@ func (r *runner) stopServer() {
 func serverEnv(buildID string) []string {
 	env := make([]string, 0, len(os.Environ())+1)
 	for _, item := range os.Environ() {
-		if !strings.HasPrefix(item, "P2PFT_DEV_BUILD=") {
+		if !strings.HasPrefix(item, "P2PTRANSFER_DEV_BUILD=") {
 			env = append(env, item)
 		}
 	}
-	return append(env, "P2PFT_DEV_BUILD="+buildID)
+	return append(env, "P2PTRANSFER_DEV_BUILD="+buildID)
 }

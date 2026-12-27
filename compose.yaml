@@ -1,10 +1,10 @@
 services:
-  p2pft:
-    # Run `make release` first so dist/release/p2pft exists in the build context.
+  p2ptransfer:
+    # Run `make release` first so dist/release/p2ptransfer exists in the build context.
     build:
       context: .
       target: runtime
-    image: p2pft:local
+    image: p2ptransfer:local
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -15,20 +15,20 @@ services:
       - no-new-privileges:true
     environment:
       # Must match the browser-facing origin(s), comma-separated, for WebSocket Origin checks.
-      P2PFT_PUBLIC_ORIGINS: ${P2PFT_PUBLIC_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
+      P2PTRANSFER_PUBLIC_ORIGINS: ${P2PTRANSFER_PUBLIC_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
       # base64url(32 random bytes). If empty, an ephemeral secret is generated on each start.
-      P2PFT_SESSION_SECRET: ${P2PFT_SESSION_SECRET:-}
+      P2PTRANSFER_SESSION_SECRET: ${P2PTRANSFER_SESSION_SECRET:-}
       # JSON array of RTCIceServer objects, e.g. [{"urls":["stun:stun.example.org:3478"]}]
-      P2PFT_ICE_SERVERS: ${P2PFT_ICE_SERVERS:-}
+      P2PTRANSFER_ICE_SERVERS: ${P2PTRANSFER_ICE_SERVERS:-}
       # Optional coturn REST credentials: set URLs and shared secret together.
-      P2PFT_TURN_URLS: ${P2PFT_TURN_URLS:-}
-      P2PFT_TURN_SECRET: ${P2PFT_TURN_SECRET:-}
-      P2PFT_TURN_TTL: ${P2PFT_TURN_TTL:-1h}
-      P2PFT_PENDING_TTL: ${P2PFT_PENDING_TTL:-2m}
+      P2PTRANSFER_TURN_URLS: ${P2PTRANSFER_TURN_URLS:-}
+      P2PTRANSFER_TURN_SECRET: ${P2PTRANSFER_TURN_SECRET:-}
+      P2PTRANSFER_TURN_TTL: ${P2PTRANSFER_TURN_TTL:-1h}
+      P2PTRANSFER_PENDING_TTL: ${P2PTRANSFER_PENDING_TTL:-2m}
       # Guest resume-ticket lifetime; active sessions and invite links do not expire while the host stays open.
-      P2PFT_SESSION_TTL: ${P2PFT_SESSION_TTL:-12h}
+      P2PTRANSFER_SESSION_TTL: ${P2PTRANSFER_SESSION_TTL:-12h}
     # To add legal pages, mount a directory containing privacy.en.txt/privacy.de.txt/imprint.*.txt:
     # volumes:
     #   - ./legal:/legal:ro
-    # environment: P2PFT_LEGAL_DIR: /legal
+    # environment: P2PTRANSFER_LEGAL_DIR: /legal
     # For production, terminate TLS with a reverse proxy and use https:// origins, or mount TLS cert/key.

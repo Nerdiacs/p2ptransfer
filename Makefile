@@ -1,9 +1,9 @@
 # P2PTransfer - all build and test tooling runs in Docker. Local Make + Docker are enough.
 SHELL := /bin/sh
 
-IMAGE ?= p2pft:local
-E2E_IMAGE ?= p2pft-e2e:local
-DEV_IMAGE ?= p2pft-dev:local
+IMAGE ?= p2ptransfer:local
+E2E_IMAGE ?= p2ptransfer-e2e:local
+DEV_IMAGE ?= p2ptransfer-dev:local
 RUNTIME_IMAGE ?= gcr.io/distroless/static-debian12:nonroot
 VERSION ?= dev
 DOCKER ?= docker
@@ -23,10 +23,10 @@ DEV_DIR := $(DIST_DIR)/dev
 RELEASE_DIR := $(DIST_DIR)/release
 DEV_WEB := $(DEV_DIR)/web
 RELEASE_WEB := $(RELEASE_DIR)/web
-DEV_BIN := $(DEV_DIR)/p2pft
-RELEASE_BIN := $(RELEASE_DIR)/p2pft
+DEV_BIN := $(DEV_DIR)/p2ptransfer
+RELEASE_BIN := $(RELEASE_DIR)/p2ptransfer
 
-FEATURE_DIRS := assets cmd/p2pft internal/config internal/signaling internal/stats internal/webapp internal/devserver \
+FEATURE_DIRS := assets cmd/p2ptransfer internal/config internal/signaling internal/stats internal/webapp internal/devserver \
 	internal/protocoltest web web/src/core web/src/protocol web/src/strip web/src/app web/src/i18n \
 	web/src/bg web/src/net web/src/workers web/src/pwa web/src/preview web/src/staging web/tests web/static tools/minify tools/dev tools/icons e2e docs
 
@@ -59,10 +59,10 @@ assets-dev: check-docker ## Build dev web assets into dist/dev/web
 assets: assets-release assets-dev ## Build release and dev web assets into dist/
 
 release: check-docker assets-release ## Build release web assets and static binary into dist/release
-	$(GO_DOCKER) go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(RELEASE_BIN) ./cmd/p2pft
+	$(GO_DOCKER) go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(RELEASE_BIN) ./cmd/p2ptransfer
 
 dev: check-docker assets-dev ## Build dev web assets and static binary into dist/dev
-	$(GO_DOCKER) go build -trimpath -tags dev -o $(DEV_BIN) ./cmd/p2pft
+	$(GO_DOCKER) go build -trimpath -tags dev -o $(DEV_BIN) ./cmd/p2ptransfer
 
 build: check-docker release ## Build dist/release and the production Docker image (distroless, non-root)
 	$(DOCKER) build --target runtime --build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) -t $(IMAGE) .
@@ -73,7 +73,7 @@ run: check-docker ## Run dev mode with automatic Go/website rebuilds on http://l
 	$(DOCKER) run --rm --init --read-only --cap-drop ALL --security-opt no-new-privileges \
 		--user "$$(id -u):$$(id -g)" --tmpfs /tmp:rw,exec,nosuid,size=1g,mode=1777 \
 		-v "$(CURDIR):/src:ro" -v "$(CURDIR)/$(DIST_DIR):/src/dist:rw" \
-		-p 8080:8080 -e P2PFT_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 \
+		-p 8080:8080 -e P2PTRANSFER_PUBLIC_ORIGINS=http://localhost:8080,http://127.0.0.1:8080 \
 		$(DEV_IMAGE)
 
 check-docs: ## Verify SECURITY.md and every feature folder's AGENTS.md exist and are non-empty
@@ -118,7 +118,7 @@ test-node:
 
 e2e: check-docker release ## Build and run browser end-to-end tests (Playwright image) in Docker
 	$(DOCKER) build -f e2e/Dockerfile -t $(E2E_IMAGE) .
-	$(DOCKER) run --rm --init --ipc=host -e P2PFT_E2E_WORKERS=$(E2E_WORKERS) $(E2E_IMAGE)
+	$(DOCKER) run --rm --init --ipc=host -e P2PTRANSFER_E2E_WORKERS=$(E2E_WORKERS) $(E2E_IMAGE)
 
 check: test e2e ## Run documentation guard, unit tests and browser end-to-end tests
 

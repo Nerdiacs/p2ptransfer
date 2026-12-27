@@ -10,7 +10,7 @@ export class StorageError extends Error {
   }
 }
 
-const STAGE_ROOT = 'p2pft-staging';
+const STAGE_ROOT = 'p2ptransfer-staging';
 
 function randomId() {
   const bytes = new Uint8Array(16);
@@ -21,7 +21,7 @@ function randomId() {
 }
 
 function lockName(sessionId) {
-  return `p2pft-staging-${sessionId}`;
+  return `p2ptransfer-staging-${sessionId}`;
 }
 
 function locksAvailable() {

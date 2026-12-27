@@ -316,7 +316,7 @@ export class GuestController {
         if (gen !== this.connGen) return;
         this.wsOnline = true;
         if (purpose === 'join' && this.identity) {
-          relay.send({ type: 'join', v: 2, room: this.roomId, pub: b64uEncode(this.identity.publicKeyRaw) });
+          relay.send({ type: 'join', v: 3, room: this.roomId, pub: b64uEncode(this.identity.publicKeyRaw) });
         } else if (purpose === 'resume' && this.sessionTicket) {
           relay.send({ type: 'resume', ticket: this.sessionTicket });
         }

@@ -1,6 +1,6 @@
 //go:build dev
 
-package p2pft
+package p2ptransfer
 
 import "embed"
 

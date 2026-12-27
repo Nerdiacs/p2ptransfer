@@ -2,7 +2,7 @@ import en from './en.js';
 import de from './de.js';
 
 const dictionaries = { en, de };
-const STORAGE_KEY = 'p2pft.lang';
+const STORAGE_KEY = 'p2ptransfer.lang';
 let current = 'en';
 let initialized = false;
 const listeners = new Set();

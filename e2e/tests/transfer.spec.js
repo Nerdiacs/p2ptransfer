@@ -167,10 +167,10 @@ test('PWA metadata is linked and install hint is landing-only on iOS and Android
     expect(iconResponse.headers()['content-type']).toBe('image/png');
   }
   const prevented = await androidPage.evaluate(() => {
-    window.__p2pftInstallPrompts = 0;
+    window.__p2ptransferInstallPrompts = 0;
     const event = new Event('beforeinstallprompt', { cancelable: true });
     Object.defineProperty(event, 'prompt', {
-      value: () => { window.__p2pftInstallPrompts += 1; },
+      value: () => { window.__p2ptransferInstallPrompts += 1; },
     });
     Object.defineProperty(event, 'userChoice', {
       value: Promise.resolve({ outcome: 'accepted' }),
@@ -183,7 +183,7 @@ test('PWA metadata is linked and install hint is landing-only on iOS and Android
   await expect(action).toHaveText('Install app');
   await action.click();
   await expect(androidHint).toBeHidden();
-  expect(await androidPage.evaluate(() => window.__p2pftInstallPrompts)).toBe(1);
+  expect(await androidPage.evaluate(() => window.__p2ptransferInstallPrompts)).toBe(1);
   await expectNoConsoleErrors(androidErrors);
   await androidContext.close();
 });
@@ -443,8 +443,8 @@ test('encrypted transfer strips metadata, preserves bytes, and leaks no secrets 
 
   // Relay/WebSocket transcripts must contain only signaling. The URL fragment key,
   // file bytes, filename, metadata and verification code never cross the WebSocket.
-  const hostFrames = await host.page.evaluate(() => window.__p2pftWsFrames || []);
-  const guestFrames = await guest.page.evaluate(() => window.__p2pftWsFrames || []);
+  const hostFrames = await host.page.evaluate(() => window.__p2ptransferWsFrames || []);
+  const guestFrames = await guest.page.evaluate(() => window.__p2ptransferWsFrames || []);
   const all = [...hostFrames, ...guestFrames].join('\n');
   expect(all.length).toBeGreaterThan(100);
   const hostPub = new URL(link).hash.replace(/^#k=/, '');
@@ -652,14 +652,14 @@ test('pause, resume, and interrupted transport recover from committed bytes', as
   }, 0.25, { timeout: 30000 });
 
   // Simulate a hard transport failure from the host's side while bytes are in flight.
-  await host.page.evaluate(() => window.__p2pftKillLatestPc());
-  const hostPcCount = await host.page.evaluate(() => window.__p2pftPcs.length);
+  await host.page.evaluate(() => window.__p2ptransferKillLatestPc());
+  const hostPcCount = await host.page.evaluate(() => window.__p2ptransferPcs.length);
   expect(hostPcCount).toBeGreaterThan(0);
 
   await expect(guest.page.getByRole('heading', { name: 'All files received' })).toBeVisible({ timeout: 90000 });
   await expect(host.page.locator('#window-title')).toHaveText('Transfer complete', { timeout: 90000 });
   // A second RTCPeerConnection proves the transport was renegotiated rather than the old one surviving.
-  await expect.poll(() => host.page.evaluate(() => window.__p2pftPcs.length)).toBeGreaterThan(hostPcCount);
+  await expect.poll(() => host.page.evaluate(() => window.__p2ptransferPcs.length)).toBeGreaterThan(hostPcCount);
 
   const dl = await saveGuestFile(guest.page, 'payload.bin');
   expect(dl.data.length).toBe(bytes.length);
@@ -1088,8 +1088,8 @@ test('host adds and removes files while clients stay connected and downloaded fi
   await expect(smallGuest.locator('.btn-save')).toHaveText('Saved');
   await expect(host.page.locator('li.transfer-row', { hasText: 'first.png' })).toHaveCount(1);
   await expect(guest.page.locator('li.transfer-row', { hasText: 'first.png' })).toHaveCount(1);
-  const hostFrames = await host.page.evaluate(() => window.__p2pftWsFrames || []);
-  const guestFrames = await guest.page.evaluate(() => window.__p2pftWsFrames || []);
+  const hostFrames = await host.page.evaluate(() => window.__p2ptransferWsFrames || []);
+  const guestFrames = await guest.page.evaluate(() => window.__p2ptransferWsFrames || []);
   const relayTranscript = [...hostFrames, ...guestFrames].join('\n');
   expect(relayTranscript.length).toBeGreaterThan(100);
   for (const name of ['first.png', 'large.bin', 'small.bin']) expect(relayTranscript).not.toContain(name);
@@ -1129,7 +1129,7 @@ test('host file progress averages client progress and resumes synchronized edits
   expect(Math.abs(combined - average)).toBeLessThan(0.03);
 
   // Kill one direct transport, change the list while it reconnects, and verify reconciliation.
-  await guest1.page.evaluate(() => window.__p2pftKillLatestPc());
+  await guest1.page.evaluate(() => window.__p2ptransferKillLatestPc());
   const extraBytes = randomBytes(1024);
   const extraPath = writeFixture(dir, 'late.bin', extraBytes);
   await host.page.locator('input[type=file]').setInputFiles(extraPath);

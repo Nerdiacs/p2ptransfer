@@ -48,96 +48,96 @@ type ICEServer struct {
 	Credential string `json:"credential,omitempty"`
 }
 
-// LoadFromEnv reads P2PFT_* variables and applies safe defaults.
+// LoadFromEnv reads P2PTRANSFER_* variables and applies safe defaults.
 func LoadFromEnv() (Config, error) {
 	c := Config{
-		Listen:         env("P2PFT_LISTEN", ":8080"),
+		Listen:         env("P2PTRANSFER_LISTEN", ":8080"),
 		PendingTTL:     2 * time.Minute,
 		SessionTTL:     12 * time.Hour,
 		TurnTTL:        1 * time.Hour,
-		LegalDir:       strings.TrimSpace(os.Getenv("P2PFT_LEGAL_DIR")),
-		StatsFile:      filepath.Join(os.TempDir(), "p2pft-stats"),
-		TLSCert:        strings.TrimSpace(os.Getenv("P2PFT_TLS_CERT")),
-		TLSKey:         strings.TrimSpace(os.Getenv("P2PFT_TLS_KEY")),
+		LegalDir:       strings.TrimSpace(os.Getenv("P2PTRANSFER_LEGAL_DIR")),
+		StatsFile:      filepath.Join(os.TempDir(), "p2ptransfer-stats"),
+		TLSCert:        strings.TrimSpace(os.Getenv("P2PTRANSFER_TLS_CERT")),
+		TLSKey:         strings.TrimSpace(os.Getenv("P2PTRANSFER_TLS_KEY")),
 		MaxRooms:       5000,
 		MaxConnections: 10000,
 	}
 	var err error
-	if raw, ok := os.LookupEnv("P2PFT_STATS_FILE"); ok {
+	if raw, ok := os.LookupEnv("P2PTRANSFER_STATS_FILE"); ok {
 		c.StatsFile = strings.TrimSpace(raw)
 	}
-	if c.PendingTTL, err = envDuration("P2PFT_PENDING_TTL", c.PendingTTL); err != nil {
+	if c.PendingTTL, err = envDuration("P2PTRANSFER_PENDING_TTL", c.PendingTTL); err != nil {
 		return c, err
 	}
-	if c.SessionTTL, err = envDuration("P2PFT_SESSION_TTL", c.SessionTTL); err != nil {
+	if c.SessionTTL, err = envDuration("P2PTRANSFER_SESSION_TTL", c.SessionTTL); err != nil {
 		return c, err
 	}
-	if v := strings.TrimSpace(os.Getenv("P2PFT_TRUST_PROXY")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("P2PTRANSFER_TRUST_PROXY")); v != "" {
 		c.TrustProxy, err = strconv.ParseBool(v)
 		if err != nil {
-			return c, fmt.Errorf("P2PFT_TRUST_PROXY: %w", err)
+			return c, fmt.Errorf("P2PTRANSFER_TRUST_PROXY: %w", err)
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("P2PFT_MAX_ROOMS")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("P2PTRANSFER_MAX_ROOMS")); v != "" {
 		if c.MaxRooms, err = strconv.Atoi(v); err != nil || c.MaxRooms < 1 {
-			return c, errors.New("P2PFT_MAX_ROOMS must be a positive integer")
+			return c, errors.New("P2PTRANSFER_MAX_ROOMS must be a positive integer")
 		}
 	}
-	if v := strings.TrimSpace(os.Getenv("P2PFT_MAX_CONNECTIONS")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("P2PTRANSFER_MAX_CONNECTIONS")); v != "" {
 		if c.MaxConnections, err = strconv.Atoi(v); err != nil || c.MaxConnections < 1 {
-			return c, errors.New("P2PFT_MAX_CONNECTIONS must be a positive integer")
+			return c, errors.New("P2PTRANSFER_MAX_CONNECTIONS must be a positive integer")
 		}
 	}
 	if (c.TLSCert == "") != (c.TLSKey == "") {
-		return c, errors.New("P2PFT_TLS_CERT and P2PFT_TLS_KEY must be set together")
+		return c, errors.New("P2PTRANSFER_TLS_CERT and P2PTRANSFER_TLS_KEY must be set together")
 	}
-	if c.TurnTTL, err = envDuration("P2PFT_TURN_TTL", c.TurnTTL); err != nil {
+	if c.TurnTTL, err = envDuration("P2PTRANSFER_TURN_TTL", c.TurnTTL); err != nil {
 		return c, err
 	}
-	for _, raw := range strings.Split(os.Getenv("P2PFT_TURN_URLS"), ",") {
+	for _, raw := range strings.Split(os.Getenv("P2PTRANSFER_TURN_URLS"), ",") {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
 		}
 		if !strings.HasPrefix(raw, "turn:") && !strings.HasPrefix(raw, "turns:") {
-			return c, fmt.Errorf("P2PFT_TURN_URLS entry %q has an unsupported scheme (want turn or turns)", raw)
+			return c, fmt.Errorf("P2PTRANSFER_TURN_URLS entry %q has an unsupported scheme (want turn or turns)", raw)
 		}
 		if len(raw) > 512 {
-			return c, errors.New("P2PFT_TURN_URLS entry is too long")
+			return c, errors.New("P2PTRANSFER_TURN_URLS entry is too long")
 		}
 		c.TurnURLs = append(c.TurnURLs, raw)
 	}
-	c.TurnSecret = os.Getenv("P2PFT_TURN_SECRET")
+	c.TurnSecret = os.Getenv("P2PTRANSFER_TURN_SECRET")
 	if (len(c.TurnURLs) == 0) != (c.TurnSecret == "") {
-		return c, errors.New("P2PFT_TURN_URLS and P2PFT_TURN_SECRET must be set together")
+		return c, errors.New("P2PTRANSFER_TURN_URLS and P2PTRANSFER_TURN_SECRET must be set together")
 	}
 	if c.TurnSecret != "" && (len(c.TurnSecret) < 16 || len(c.TurnSecret) > 512) {
-		return c, errors.New("P2PFT_TURN_SECRET must be 16-512 characters")
+		return c, errors.New("P2PTRANSFER_TURN_SECRET must be 16-512 characters")
 	}
 	if c.TurnTTL > 24*time.Hour {
-		return c, errors.New("P2PFT_TURN_TTL must not exceed 24h")
+		return c, errors.New("P2PTRANSFER_TURN_TTL must not exceed 24h")
 	}
 
-	for _, raw := range strings.Split(os.Getenv("P2PFT_PUBLIC_ORIGINS"), ",") {
+	for _, raw := range strings.Split(os.Getenv("P2PTRANSFER_PUBLIC_ORIGINS"), ",") {
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
 			continue
 		}
 		u, err := url.Parse(raw)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
-			return c, fmt.Errorf("P2PFT_PUBLIC_ORIGINS entry %q must be an http(s) origin without path", raw)
+			return c, fmt.Errorf("P2PTRANSFER_PUBLIC_ORIGINS entry %q must be an http(s) origin without path", raw)
 		}
 		c.PublicOrigins = append(c.PublicOrigins, strings.ToLower(u.Scheme+"://"+u.Host))
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("P2PFT_ICE_SERVERS")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("P2PTRANSFER_ICE_SERVERS")); raw != "" {
 		dec := json.NewDecoder(strings.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&c.ICEServers); err != nil {
-			return c, fmt.Errorf("P2PFT_ICE_SERVERS must be a JSON array of RTCIceServer objects: %w", err)
+			return c, fmt.Errorf("P2PTRANSFER_ICE_SERVERS must be a JSON array of RTCIceServer objects: %w", err)
 		}
 		if err := dec.Decode(&struct{}{}); err != io.EOF {
-			return c, errors.New("P2PFT_ICE_SERVERS must contain exactly one JSON array")
+			return c, errors.New("P2PTRANSFER_ICE_SERVERS must contain exactly one JSON array")
 		}
 		if err := ValidateICEServers(c.ICEServers); err != nil {
 			return c, err
@@ -147,10 +147,10 @@ func LoadFromEnv() (Config, error) {
 		c.ICEServers = []ICEServer{}
 	}
 
-	if raw := strings.TrimSpace(os.Getenv("P2PFT_SESSION_SECRET")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("P2PTRANSFER_SESSION_SECRET")); raw != "" {
 		secret, err := base64.RawURLEncoding.DecodeString(raw)
 		if err != nil || len(secret) != 32 {
-			return c, errors.New("P2PFT_SESSION_SECRET must be 32 bytes encoded as base64url without padding")
+			return c, errors.New("P2PTRANSFER_SESSION_SECRET must be 32 bytes encoded as base64url without padding")
 		}
 		c.SessionSecret = secret
 		c.SecretFromEnv = true
@@ -169,26 +169,26 @@ func ValidateICEServers(list []ICEServer) error {
 		switch urls := s.URLs.(type) {
 		case string:
 			if err := validateICEURL(urls); err != nil {
-				return fmt.Errorf("P2PFT_ICE_SERVERS[%d]: %w", i, err)
+				return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d]: %w", i, err)
 			}
 		case []any:
 			if len(urls) == 0 || len(urls) > 8 {
-				return fmt.Errorf("P2PFT_ICE_SERVERS[%d].urls must contain 1-8 entries", i)
+				return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d].urls must contain 1-8 entries", i)
 			}
 			for _, u := range urls {
 				str, ok := u.(string)
 				if !ok {
-					return fmt.Errorf("P2PFT_ICE_SERVERS[%d].urls entries must be strings", i)
+					return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d].urls entries must be strings", i)
 				}
 				if err := validateICEURL(str); err != nil {
-					return fmt.Errorf("P2PFT_ICE_SERVERS[%d]: %w", i, err)
+					return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d]: %w", i, err)
 				}
 			}
 		default:
-			return fmt.Errorf("P2PFT_ICE_SERVERS[%d].urls must be a string or array of strings", i)
+			return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d].urls must be a string or array of strings", i)
 		}
 		if len(s.Username) > 512 || len(s.Credential) > 512 {
-			return fmt.Errorf("P2PFT_ICE_SERVERS[%d] credentials are too long", i)
+			return fmt.Errorf("P2PTRANSFER_ICE_SERVERS[%d] credentials are too long", i)
 		}
 	}
 	return nil

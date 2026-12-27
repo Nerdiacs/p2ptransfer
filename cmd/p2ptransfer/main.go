@@ -11,11 +11,11 @@ import (
 	"syscall"
 	"time"
 
-	"p2pft/internal/config"
-	"p2pft/internal/devserver"
-	"p2pft/internal/signaling"
-	"p2pft/internal/stats"
-	"p2pft/internal/webapp"
+	"p2ptransfer/internal/config"
+	"p2ptransfer/internal/devserver"
+	"p2ptransfer/internal/signaling"
+	"p2ptransfer/internal/stats"
+	"p2ptransfer/internal/webapp"
 )
 
 // version is set at build time via -ldflags; it is informational only.
@@ -24,7 +24,7 @@ var version = "dev"
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
-	logger.Info("starting p2pft", "version", version)
+	logger.Info("starting p2ptransfer", "version", version)
 
 	cfg, err := config.LoadFromEnv()
 	if err != nil {
@@ -32,7 +32,7 @@ func main() {
 		os.Exit(2)
 	}
 	if !cfg.SecretFromEnv {
-		logger.Warn("P2PFT_SESSION_SECRET is not set; using an ephemeral secret (reconnect tickets expire on restart)")
+		logger.Warn("P2PTRANSFER_SESSION_SECRET is not set; using an ephemeral secret (reconnect tickets expire on restart)")
 	}
 	store, err := stats.Open(cfg.StatsFile)
 	if err != nil {
