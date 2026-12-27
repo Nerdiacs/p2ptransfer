@@ -108,8 +108,9 @@ export default {
   'app.note.tooLarge': 'Diese Datei ist zu groß für die lokale Prüfung.',
 
   'app.setupTitle': 'Privater Schlüssel wird erstellt',
+  'app.setupSuccessTitle': 'Privater Schlüssel bereit',
   'app.setupBody': 'Dein Browser erzeugt vor allem anderen einen frischen, einmaligen privaten Schlüssel. Er verlässt dieses Gerät nie.',
-  'app.setupProgressLabel': 'Privater Schlüssel wird noch erstellt',
+  'app.setupProgressLabel': 'Fortschritt der Schlüsselerstellung',
   'app.guestRequirementTitle': 'Der Verbindungsaufbau braucht den Server',
   'app.guestRequirementBody': 'Der P2PTransfer-Server hilft diesem Browser nur, den Host zu finden und eine direkte Verbindung durch Firewalls aufzubauen. Dateiinhalte, Dateinamen und Schlüssel laufen nicht über ihn. Blockiert deine Firewall die direkte Verbindung, kann die Übertragung nicht starten.',
   'app.connectionPath.checking': 'Verbindung wird geprüft…',

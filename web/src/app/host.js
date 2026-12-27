@@ -18,7 +18,7 @@ import { MAX_FILES, MAX_MANIFEST_REV, sanitizeFilename, validateManifest } from 
 import { SecureSession } from '../protocol/session.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction } from '../preview/entry-actions.js';
-import { KeySetupRun, renderKeySetupPanel, syncKeySetupTimer } from './key-setup.js';
+import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 import { receiveLink } from './route.js';
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
@@ -675,7 +675,7 @@ export class HostController {
     this.room = null;
     this.phase = 'setup';
     this.notice = null;
-    const run = new KeySetupRun({ onTick: (elapsed) => this.onKeySetupTick(elapsed) });
+    const run = new KeySetupRun({ onTick: (state) => this.onKeySetupState(state) });
     this.setupRun = run;
     const task = run.run(() => generateIdentity());
     this.render();
@@ -696,9 +696,9 @@ export class HostController {
     });
   }
 
-  onKeySetupTick(elapsedMs) {
+  onKeySetupState(state) {
     if (this.destroyed || this.phase !== 'setup') return;
-    syncKeySetupTimer(this.root, elapsedMs);
+    syncKeySetupPanel(this.root, state);
   }
 
   createRoom() {
@@ -1411,7 +1411,7 @@ export class HostController {
   }
 
   renderSetup() {
-    this.screen(el('div', { class: 'setup-stage' }, renderKeySetupPanel(this.setupRun?.elapsedMs ?? 0)));
+    this.screen(el('div', { class: 'setup-stage' }, renderKeySetupPanel(this.setupRun?.state)));
   }
 
   renderPreparing() {

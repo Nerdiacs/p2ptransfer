@@ -17,7 +17,7 @@ import { createMemoryFileSink } from '../staging/memory.js';
 import { MAX_MEMORY_SINK_BYTES } from '../core/limits.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction, saveAction } from '../preview/entry-actions.js';
-import { KeySetupRun, renderKeySetupPanel, syncKeySetupTimer } from './key-setup.js';
+import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 import { receiveRoom } from './route.js';
 
@@ -263,7 +263,7 @@ export class GuestController {
     }
     this.roomId = roomId;
     this.phase = 'setup';
-    const run = new KeySetupRun({ onTick: (elapsed) => this.onKeySetupTick(elapsed) });
+    const run = new KeySetupRun({ onTick: (state) => this.onKeySetupState(state) });
     this.setupRun = run;
     this.render();
     this.updateBg();
@@ -300,9 +300,9 @@ export class GuestController {
     if (run) run.cancel();
   }
 
-  onKeySetupTick(elapsedMs) {
+  onKeySetupState(state) {
     if (this.destroyed || this.phase !== 'setup') return;
-    syncKeySetupTimer(this.root, elapsedMs);
+    syncKeySetupPanel(this.root, state);
   }
 
   invalid(reasonKey) {
@@ -922,7 +922,7 @@ export class GuestController {
   }
 
   renderSetup() {
-    this.screen(this.renderWorkspace(el('div', { class: 'setup-stage' }, renderKeySetupPanel(this.setupRun?.elapsedMs ?? 0))));
+    this.screen(this.renderWorkspace(el('div', { class: 'setup-stage' }, renderKeySetupPanel(this.setupRun?.state))));
   }
 
   renderJoining() {

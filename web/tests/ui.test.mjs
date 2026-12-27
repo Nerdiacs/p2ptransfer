@@ -13,7 +13,7 @@ import {
   classifySelectedCandidatePair, connectionPathKey, normalizeConnectionPath,
 } from '../src/net/connection-path.js';
 import {
-  KEY_SETUP_MIN_MS, KeySetupRun, formatKeySetupElapsed, keySetupLongRunning,
+  KEY_SETUP_MIN_MS, KEY_SETUP_SUCCESS_MS, KeySetupRun, formatKeySetupPercent,
 } from '../src/app/key-setup.js';
 import { HostController } from '../src/app/host.js';
 import { GuestController } from '../src/app/guest.js';
@@ -261,78 +261,126 @@ test('loadStats accepts only enabled strict decimal payloads', async () => {
 });
 
 
-test('key setup formats elapsed time and switches to long-running only after two seconds', () => {
+test('key setup percentage formatting clamps and uses integer percent', () => {
   assert.equal(KEY_SETUP_MIN_MS, 2000);
-  assert.equal(formatKeySetupElapsed(0, 'en'), '0.0 s');
-  assert.equal(formatKeySetupElapsed(2000, 'en'), '2.0 s');
-  assert.equal(formatKeySetupElapsed(2000, 'de'), '2,0 s');
-  assert.equal(formatKeySetupElapsed(12345, 'en'), '12.3 s');
-  assert.equal(formatKeySetupElapsed(-10, 'en'), '0.0 s');
-  assert.equal(keySetupLongRunning(1999), false);
-  assert.equal(keySetupLongRunning(2000), false);
-  assert.equal(keySetupLongRunning(2001), true);
+  assert.equal(KEY_SETUP_SUCCESS_MS, 3000);
+  assert.equal(formatKeySetupPercent(0), '0%');
+  assert.equal(formatKeySetupPercent(0.42), '42%');
+  assert.equal(formatKeySetupPercent(0.999), '100%');
+  assert.equal(formatKeySetupPercent(1), '100%');
+  assert.equal(formatKeySetupPercent(-1), '0%');
+  assert.equal(formatKeySetupPercent(Number.NaN), '0%');
 });
 
-test('key setup run waits for the minimum duration before resolving', async () => {
+function fakeKeySetupTimers() {
+  let id = 1;
+  const timers = new Map();
+  return {
+    setIntervalFn: () => id++,
+    clearIntervalFn: () => {},
+    setTimeoutFn: (fn, ms) => {
+      const handle = id++;
+      timers.set(handle, { fn, ms });
+      return handle;
+    },
+    clearTimeoutFn: (handle) => { timers.delete(handle); },
+    pending: () => Array.from(timers.values()),
+    fire: () => {
+      const [handle, timer] = timers.entries().next().value || [];
+      if (handle === undefined) return false;
+      timers.delete(handle);
+      timer.fn();
+      return true;
+    },
+  };
+}
+
+const flushMicrotasks = async () => {
+  await Promise.resolve();
+  await Promise.resolve();
+};
+
+test('key setup shows percentage progress then holds the success animation for three seconds', async () => {
   let now = 0;
-  let timeout = null;
-  let interval = null;
+  const timers = fakeKeySetupTimers();
   const ticks = [];
   const run = new KeySetupRun({
     now: () => now,
-    onTick: (ms) => ticks.push(ms),
-    setIntervalFn: (fn) => { interval = fn; return 1; },
-    clearIntervalFn: () => { interval = null; },
-    setTimeoutFn: (fn, ms) => { timeout = { fn, ms }; return 2; },
-    clearTimeoutFn: () => { timeout = null; },
+    onTick: (state) => ticks.push(state),
+    ...timers,
   });
   let settled = false;
   const pending = run.run(async () => 'key');
   pending.then(() => { settled = true; });
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.ok(timeout, 'fast key generation is held until the minimum duration');
-  assert.equal(timeout.ms, 2000);
+  await flushMicrotasks();
+  assert.equal(run.state.phase, 'generating');
+  assert.equal(run.state.progress, 0);
+  assert.equal(timers.pending()[0].ms, KEY_SETUP_MIN_MS);
   now = 1000;
-  interval();
-  assert.equal(ticks.at(-1), 1000);
+  assert.ok(Math.abs(run.state.progress - 0.5) < 1e-9);
+  assert.equal(formatKeySetupPercent(run.state.progress), '50%');
   assert.equal(settled, false);
-  assert.equal(keySetupLongRunning(run.elapsedMs), false);
+  assert.equal(ticks.at(-1).phase, 'generating');
   now = 2000;
-  timeout.fn();
+  assert.equal(run.state.progress, 1);
+  assert.equal(timers.fire(), true);
+  await flushMicrotasks();
+  assert.equal(run.state.phase, 'success');
+  assert.equal(run.state.progress, 1);
+  assert.equal(ticks.at(-1).phase, 'success');
+  assert.equal(settled, false);
+  const successTimer = timers.pending()[0];
+  assert.equal(successTimer.ms, KEY_SETUP_SUCCESS_MS);
+  now = 5000;
+  assert.equal(timers.fire(), true);
+  await flushMicrotasks();
   assert.equal(await pending, 'key');
   assert.equal(settled, true);
-  assert.equal(interval, null);
-  assert.equal(run.elapsedMs, 2000);
 });
 
-test('key setup run keeps real elapsed time for a slow task and can be cancelled', async () => {
+test('key setup caps pending progress below 100 percent and waits before success', async () => {
   let now = 0;
+  const timers = fakeKeySetupTimers();
   let finish = null;
-  const slow = new KeySetupRun({ now: () => now, setIntervalFn: () => 1, clearIntervalFn: () => {} });
-  const pendingSlow = slow.run(() => new Promise((resolve) => { finish = resolve; }));
-  await Promise.resolve();
+  const run = new KeySetupRun({ now: () => now, ...timers });
+  const pending = run.run(() => new Promise((resolve) => { finish = resolve; }));
+  await flushMicrotasks();
   now = 3200;
+  assert.equal(run.state.phase, 'generating');
+  assert.ok(run.state.progress >= 0.99 && run.state.progress < 1);
   finish('slow-key');
-  assert.equal(await pendingSlow, 'slow-key');
-  assert.equal(slow.elapsedMs, 3200);
-  assert.equal(keySetupLongRunning(slow.elapsedMs), true);
+  await flushMicrotasks();
+  assert.equal(run.state.phase, 'success');
+  assert.equal(run.state.progress, 1);
+  assert.equal(timers.pending()[0].ms, KEY_SETUP_SUCCESS_MS);
+  now = 6200;
+  timers.fire();
+  await flushMicrotasks();
+  assert.equal(await pending, 'slow-key');
+});
 
-  let timeout = null;
-  const cancelled = new KeySetupRun({
-    now: () => now,
-    setIntervalFn: () => 1,
-    clearIntervalFn: () => {},
-    setTimeoutFn: (fn, ms) => { timeout = { fn, ms }; return 2; },
-    clearTimeoutFn: () => { timeout = null; },
-  });
-  const pendingCancel = cancelled.run(async () => 'key');
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.ok(timeout);
-  cancelled.cancel();
-  assert.equal(await pendingCancel, null);
-  assert.equal(timeout, null);
+test('key setup can be cancelled while generating or during success animation', async () => {
+  let now = 0;
+  const firstTimers = fakeKeySetupTimers();
+  const first = new KeySetupRun({ now: () => now, ...firstTimers });
+  const pendingFirst = first.run(async () => 'key');
+  await flushMicrotasks();
+  assert.ok(firstTimers.pending().length > 0);
+  first.cancel();
+  assert.equal(await pendingFirst, null);
+  assert.equal(firstTimers.pending().length, 0);
+
+  const secondTimers = fakeKeySetupTimers();
+  const second = new KeySetupRun({ now: () => now, ...secondTimers });
+  const pendingSecond = second.run(async () => 'key');
+  await flushMicrotasks();
+  now = 2000;
+  secondTimers.fire();
+  await flushMicrotasks();
+  assert.equal(second.state.phase, 'success');
+  second.cancel();
+  assert.equal(await pendingSecond, null);
+  assert.equal(secondTimers.pending().length, 0);
 });
 
 test('candidate pair classification reports direct and NAT traversal paths without addresses', () => {

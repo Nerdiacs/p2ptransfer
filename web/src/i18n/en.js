@@ -108,8 +108,9 @@ export default {
   'app.note.tooLarge': 'This file is too large to inspect locally.',
 
   'app.setupTitle': 'Creating your private key',
+  'app.setupSuccessTitle': 'Private key ready',
   'app.setupBody': 'Your browser generates a fresh, single-use private key before anything else. It never leaves this device.',
-  'app.setupProgressLabel': 'Still creating the private key',
+  'app.setupProgressLabel': 'Private key generation progress',
   'app.guestRequirementTitle': 'Connection setup needs the server',
   'app.guestRequirementBody': 'The P2PTransfer server only helps this browser find the host and open a direct connection through firewalls. File contents, filenames and keys never pass through it. If your firewall blocks the direct connection, the transfer cannot start.',
   'app.connectionPath.checking': 'Checking connection…',
