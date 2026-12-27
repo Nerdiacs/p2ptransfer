@@ -1,5 +1,7 @@
 // Minimal WebSocket transport for the relay protocol. Reconnection policy is
 // owned by the host/guest controllers because only they know which mode is active.
+import { MAX_RELAY_MESSAGE_BYTES } from '../core/limits.js';
+
 export const RELAY_PROTOCOL_VERSION = 3;
 function relayUrl() {
   const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -35,6 +37,7 @@ export class RelaySocket {
     };
     ws.onmessage = (event) => {
       if (this.ws !== ws || typeof event.data !== 'string') return;
+      if (event.data.length === 0 || event.data.length > MAX_RELAY_MESSAGE_BYTES) return;
       let msg;
       try { msg = JSON.parse(event.data); } catch { return; }
       if (!msg || typeof msg !== 'object' || typeof msg.type !== 'string') return;
@@ -52,8 +55,11 @@ export class RelaySocket {
 
   send(object) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    let data;
+    try { data = JSON.stringify(object); } catch { return false; }
+    if (typeof data !== 'string' || data.length === 0 || data.length > MAX_RELAY_MESSAGE_BYTES) return false;
     try {
-      this.ws.send(JSON.stringify(object));
+      this.ws.send(data);
       return true;
     } catch {
       return false;

@@ -7,6 +7,10 @@ const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
 export const MAX_FILES = 32;
 export const MAX_FILE_ID = 0xffffffff;
 export const MAX_MANIFEST_REV = 0xffffffff;
+// Hard session data ceilings. Both sides enforce these before accepting a
+// manifest; padding adds bounded per-file decoys on top of the declared size.
+export const MAX_FILE_BYTES = 256 * 1024 * 1024 * 1024; // 256 GiB
+export const MAX_MANIFEST_BYTES = 512 * 1024 * 1024 * 1024; // 512 GiB
 
 function toWellFormed(text) {
   if (typeof text.toWellFormed === 'function') return text.toWellFormed();
@@ -111,7 +115,7 @@ function parseManifest(value, type) {
     if (!Number.isInteger(f.id) || f.id < 1 || f.id > MAX_FILE_ID || seen.has(f.id)) fail('manifest_id');
     seen.add(f.id);
     if (typeof f.name !== 'string' || toWellFormed(f.name) !== f.name || utf8Length(f.name) > MAX_NAME_BYTES || sanitizeFilename(f.name) !== f.name) fail('manifest_name');
-    if (!Number.isSafeInteger(f.size) || f.size < 0) fail('manifest_size');
+    if (!Number.isSafeInteger(f.size) || f.size < 0 || f.size > MAX_FILE_BYTES) fail('manifest_size');
     const root = typeof f.root === 'string' ? b64uDecode(f.root) : null;
     if (!root || root.length !== 32) fail('manifest_root');
     return { id: f.id, name: f.name, size: f.size, root: f.root };
@@ -119,7 +123,7 @@ function parseManifest(value, type) {
   let total = 0;
   for (const f of files) {
     total += f.size;
-    if (!Number.isSafeInteger(total)) fail('manifest_size');
+    if (!Number.isSafeInteger(total) || total > MAX_MANIFEST_BYTES) fail('manifest_size');
   }
   return { t: type, rev: value.rev, files };
 }

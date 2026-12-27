@@ -13,11 +13,48 @@ import {
   classifySelectedCandidatePair, connectionPathKey, normalizeConnectionPath,
 } from '../src/net/connection-path.js';
 import { KEY_SETUP_MIN_MS, KeySetupRun, formatKeySetupPercent } from '../src/app/key-setup.js';
-import { HostController } from '../src/app/host.js';
+import { HostController, canStartSessionFromRelay } from '../src/app/host.js';
 import { GuestController } from '../src/app/guest.js';
 import { AnalysisQueue } from '../src/app/analysis-queue.js';
 import { generateIdentity } from '../src/core/crypto.js';
 import { b64uEncode, randomId } from '../src/core/encoding.js';
+import { MAX_FILE_BYTES, MAX_MANIFEST_BYTES } from '../src/core/manifest.js';
+
+test('relay accepted only starts a session after the local host click', () => {
+  const pending = { pending: true, session: null, status: 'pending' };
+  assert.equal(canStartSessionFromRelay(pending), false);
+  assert.equal(canStartSessionFromRelay({ ...pending, status: 'accepting', session: {} }), false);
+  assert.equal(canStartSessionFromRelay({ pending: false, session: null, status: 'accepting' }), false);
+  assert.equal(canStartSessionFromRelay({ pending: true, session: null, status: 'accepting' }), true);
+
+  const started = [];
+  const fakeHost = {
+    destroyed: false,
+    clientForRelay: () => pending,
+    startClientSession: (client) => { started.push(client); },
+  };
+  HostController.prototype.handleRelayMessage.call(fakeHost, { type: 'accepted', client: 'id' }, 1);
+  assert.equal(started.length, 0, 'forged accepted must not start a pending session');
+  pending.status = 'accepting';
+  HostController.prototype.handleRelayMessage.call(fakeHost, { type: 'accepted', client: 'id' }, 1);
+  assert.equal(started.length, 1);
+});
+
+test('host sharing checks enforce per-file and manifest byte ceilings', () => {
+  const shared = (id, size) => ({ shareAccepted: true, status: 'ready', result: { size, blob: new Blob([]) } });
+  const fakeHost = (files) => ({ files, manifestRev: 1 });
+  const candidate = (size) => ({ status: 'ready', result: { size } });
+  assert.equal(HostController.prototype.canShareMore.call(
+    fakeHost([shared(1, MAX_MANIFEST_BYTES - 10)]), candidate(11),
+  ), false);
+  assert.equal(HostController.prototype.canShareMore.call(
+    fakeHost([shared(1, MAX_MANIFEST_BYTES - 10)]), candidate(10),
+  ), true);
+  assert.equal(HostController.prototype.canShareMore.call(fakeHost([]), candidate(MAX_FILE_BYTES + 1)), false);
+  assert.equal(HostController.prototype.canShareMore.call(
+    { files: [], manifestRev: 0xffffffff }, candidate(1),
+  ), false);
+});
 
 test('file types collapse to coarse classes without exposing names', () => {
   assert.equal(fileKind('photo.PNG'), 'image');

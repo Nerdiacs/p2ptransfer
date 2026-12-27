@@ -21,8 +21,13 @@ import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
 import { classifySelectedCandidatePair } from '../net/connection-path.js';
 import {
-  MAX_TRANSPORTS, MAX_SIGNALS, MAX_PENDING_CANDIDATES, MAX_INBOUND_FRAMES,
-  MAX_INBOUND_BYTES, MAX_HOST_CONTROL_FRAMES, MAX_PAUSE_CYCLES, SIGNAL_WINDOW_MS,
+  MAX_TRANSPORTS, MAX_SIGNALS, MAX_NEGOTIATION_SIGNALS, MAX_REQUEST_OFFER_SIGNALS,
+  MAX_PENDING_CANDIDATES, MAX_INBOUND_FRAMES, MAX_INBOUND_BYTES,
+  MAX_HOST_CONTROL_FRAMES, MAX_HOST_SESSION_CONTROL_FRAMES,
+  MAX_GUEST_CONTROL_OVERHEAD_FRAMES, MAX_GUEST_CONTROL_OVERHEAD_BYTES,
+  MAX_GUEST_CONTROL_BYTES_PER_CREDIT, MAX_IGNORED_SYNC_CONTROLS,
+  MAX_PAUSE_CYCLES, MAX_SDP_BYTES,
+  MAX_SIGNAL_DATA_BYTES, SIGNAL_WINDOW_MS,
 } from '../core/limits.js';
 
 const HELLO_PREFIX = 'p2ptransfer2:hello:';
@@ -30,7 +35,9 @@ const HELLO_RE = /^p2ptransfer2:hello:([A-Za-z0-9_-]{22})$/;
 const OFFER_ID_RE = /^[A-Za-z0-9_-]{8,32}$/;
 const WINDOW_RECORDS = 64;
 const ACK_EVERY = 8;
-const READ_CHUNK = 8 * 1024 * 1024;
+// Only one 64-record window is in flight; avoid holding a much larger read
+// buffer per concurrent client session.
+const READ_CHUNK = 1024 * 1024;
 const OFFER_TIMEOUT_MS = 15000;
 const DISCONNECT_GRACE_MS = 1500;
 const RETRY_MIN_MS = 500;
@@ -74,6 +81,8 @@ export class SecureSession {
     this.seenTransportIds = new Set();
     this.signalWindowStart = 0;
     this.signalCount = 0;
+    this.signalCounts = { offer: 0, answer: 0, request_offer: 0 };
+    this.hostControlTotal = 0;
     this.everAcceptedManifest = false;
     this.everVerifiedFile = false;
     this.hostFileLedger = new Map();
@@ -257,7 +266,9 @@ export class SecureSession {
 
   _signal(obj) {
     try {
-      return Boolean(this.sendSignalFn(JSON.stringify(obj)));
+      const data = JSON.stringify(obj);
+      if (typeof data !== 'string' || data.length === 0 || data.length > MAX_SIGNAL_DATA_BYTES) return false;
+      return Boolean(this.sendSignalFn(data));
     } catch {
       return false;
     }
@@ -306,17 +317,28 @@ export class SecureSession {
     if (!this.signalWindowStart || now - this.signalWindowStart >= SIGNAL_WINDOW_MS) {
       this.signalWindowStart = now;
       this.signalCount = 0;
+      this.signalCounts = { offer: 0, answer: 0, request_offer: 0 };
     }
     if (this.signalCount >= MAX_SIGNALS) return;
     this.signalCount += 1;
-    if (msg.t === 'offer') this._acceptOffer(msg);
-    else if (msg.t === 'answer') this._acceptAnswer(msg);
-    else if (msg.t === 'ice') this._acceptRemoteCandidate(msg);
+    if (msg.t === 'offer') {
+      this.signalCounts.offer += 1;
+      if (this.signalCounts.offer > MAX_NEGOTIATION_SIGNALS) return;
+      this._acceptOffer(msg);
+    } else if (msg.t === 'answer') {
+      this.signalCounts.answer += 1;
+      if (this.signalCounts.answer > MAX_NEGOTIATION_SIGNALS) return;
+      this._acceptAnswer(msg);
+    } else if (msg.t === 'ice') this._acceptRemoteCandidate(msg);
     else if (msg.t === 'request_offer' && this.role === 'h' && Object.keys(msg).length === 1) {
+      this.signalCounts.request_offer += 1;
+      if (this.signalCounts.request_offer > MAX_REQUEST_OFFER_SIGNALS) return;
       // Signaling is untrusted. A relay can forge request_offer, so never tear
-      // down a healthy authenticated direct transport for it.
-      if (this.t && this.t.authenticated && this._transportHealthy(this.t)) return;
+      // down a healthy authenticated direct transport or an in-progress
+      // unauthenticated attempt for it; retries only start from an idle state.
       if (this.t) {
+        if (!this.t.authenticated) return;
+        if (this._transportHealthy(this.t)) return;
         this._teardownTransport(this.t);
         this.emit('transport', { state: 'offline' });
       }
@@ -397,13 +419,16 @@ export class SecureSession {
       answerApplying: false, remoteSet: false,
       offerTimer: null, disconnectTimer: null, pathTimer: null, authTimer: null,
       inboundFrames: 0, inboundBytes: 0, hostControlCount: 0,
+      hostSentControls: 0, hostSentControlBytes: 0,
+      guestControlCount: 0, guestControlBytes: 0,
+      ignoredSyncControls: 0, sentRecords: 0, fileAttempts: 0,
       runner: null,
     };
   }
 
   _acceptOffer(msg) {
     if (this.role !== 'g' || this.ended) return;
-    if (typeof msg.id !== 'string' || !OFFER_ID_RE.test(msg.id) || typeof msg.sdp !== 'string' || msg.sdp.length < 16 || msg.sdp.length > 64 * 1024) return;
+    if (typeof msg.id !== 'string' || !OFFER_ID_RE.test(msg.id) || typeof msg.sdp !== 'string' || msg.sdp.length < 16 || msg.sdp.length > MAX_SDP_BYTES) return;
     // A malicious relay must not replace an authenticated direct transfer.
     if (this.t && this.t.authenticated && this._transportHealthy(this.t)) return;
     if (this.t) this._dropCurrentForNewOffer();
@@ -457,7 +482,7 @@ export class SecureSession {
     if (this.role !== 'h' || this.ended) return;
     const t = this.t;
     if (!t || t.closed || t.authenticated || msg.id !== t.offerId || t.remoteSet || t.answerApplying) return;
-    if (typeof msg.sdp !== 'string' || msg.sdp.length < 16 || msg.sdp.length > 64 * 1024) return;
+    if (typeof msg.sdp !== 'string' || msg.sdp.length < 16 || msg.sdp.length > MAX_SDP_BYTES) return;
     t.answerApplying = true;
     (async () => {
       await t.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
@@ -651,6 +676,8 @@ export class SecureSession {
       if (t.closed || this.t !== t || !t.dc || t.dc.readyState !== 'open') throw new Error('channel_closed');
       t.sendCounter += 1;
       t.dc.send(frame);
+      t.hostSentControls = (t.hostSentControls || 0) + 1;
+      t.hostSentControlBytes = (t.hostSentControlBytes || 0) + frame.byteLength;
       return true;
     });
     t.txChain = run.catch(() => {
@@ -661,6 +688,21 @@ export class SecureSession {
   }
 
   // ------------------------------------------------------------- receive path
+
+  _allowGuestControl(t, frameLength) {
+    // Each ACK batch and each file attempt (final ACK plus file_done) earns one
+    // frame and 1 KiB of byte allowance; host-sent controls earn a response.
+    const credits = Math.floor((t.sentRecords || 0) / ACK_EVERY) + 2 * (t.fileAttempts || 0);
+    const allowedFrames = MAX_GUEST_CONTROL_OVERHEAD_FRAMES + (t.hostSentControls || 0) + credits;
+    const allowedBytes = MAX_GUEST_CONTROL_OVERHEAD_BYTES + (t.hostSentControlBytes || 0)
+      + credits * MAX_GUEST_CONTROL_BYTES_PER_CREDIT;
+    const count = (t.guestControlCount || 0) + 1;
+    const bytes = (t.guestControlBytes || 0) + frameLength;
+    if (count > allowedFrames || bytes > allowedBytes) return false;
+    t.guestControlCount = count;
+    t.guestControlBytes = bytes;
+    return true;
+  }
 
   async _onChannelMessage(t, data) {
     if (t.closed || this.t !== t || this.ended) return;
@@ -681,6 +723,7 @@ export class SecureSession {
       }
       return;
     }
+    if (this.role === 'h' && !this._allowGuestControl(t, frame.length)) fail('control_limit');
     const object = await decodeControl(t.ctrlRecvKey, this.transcriptHash, frame, t.recvCounter);
     t.recvCounter += 1;
     if (!t.peerAuth) {
@@ -691,7 +734,10 @@ export class SecureSession {
     if (this.ended) return;
     if (this.role === 'g') {
       t.hostControlCount += 1;
-      if (t.hostControlCount > MAX_HOST_CONTROL_FRAMES) fail('control_limit');
+      this.hostControlTotal += 1;
+      if (t.hostControlCount > MAX_HOST_CONTROL_FRAMES || this.hostControlTotal > MAX_HOST_SESSION_CONTROL_FRAMES) {
+        fail('control_limit');
+      }
     }
     await this._dispatchControl(t, object);
   }
@@ -985,8 +1031,13 @@ export class SecureSession {
     const runner = t.runner;
     if (!runner || !runner.file) {
       // ACKs sent for records processed just before an update crossed the
-      // channel are harmless while the host is waiting for manifest_update_ok.
-      if (!runner && this._isSyncing()) return;
+      // channel are harmless while the host is waiting for manifest_update_ok,
+      // but the allowance is bounded so a guest cannot flood stale controls.
+      if (!runner && this._isSyncing()) {
+        t.ignoredSyncControls = (t.ignoredSyncControls || 0) + 1;
+        if (t.ignoredSyncControls > MAX_IGNORED_SYNC_CONTROLS) fail('control_limit');
+        return;
+      }
       fail('unexpected_ack');
     }
     if (object.fileId !== runner.file.id || object.epoch !== runner.epoch) fail('ack_epoch');
@@ -1012,7 +1063,11 @@ export class SecureSession {
     validateFileDone(object);
     const runner = t.runner;
     if (!runner || !runner.file) {
-      if (!runner && this._isSyncing()) return;
+      if (!runner && this._isSyncing()) {
+        t.ignoredSyncControls = (t.ignoredSyncControls || 0) + 1;
+        if (t.ignoredSyncControls > MAX_IGNORED_SYNC_CONTROLS) fail('control_limit');
+        return;
+      }
       fail('unexpected_file_done');
     }
     if (object.fileId !== runner.file.id || object.epoch !== runner.epoch || runner.fileDoneResolved) fail('file_done_state');
@@ -1099,6 +1154,7 @@ export class SecureSession {
       totalRecords: total, endSent: false, ackCount: 0, fileDoneResolved: false, resolveFileDone: null,
     });
     runner.fileDonePromise = new Promise((resolve) => { runner.resolveFileDone = resolve; });
+    t.fileAttempts = (t.fileAttempts || 0) + 1;
 
     let filePos = start;
     let buffer = null;
@@ -1170,6 +1226,7 @@ export class SecureSession {
       }
       runner.recordLengths.push(data.length);
       runner.sent += 1;
+      t.sentRecords = (t.sentRecords || 0) + 1;
       if (kind === RECORD_END) runner.endSent = true;
       index += 1;
     }

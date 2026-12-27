@@ -4,6 +4,10 @@ import { generateIdentity, deriveConnection, deriveFileKey } from '../src/core/c
 import { randomBytes, randomId, b64uEncode } from '../src/core/encoding.js';
 import { encodeDataRecord, RECORD_DATA, RECORD_NOISE } from '../src/core/frames.js';
 import { computeMerkleRoot, rootToB64 } from '../src/core/merkle.js';
+import {
+  MAX_IGNORED_SYNC_CONTROLS, MAX_NEGOTIATION_SIGNALS, MAX_REQUEST_OFFER_SIGNALS,
+  MAX_GUEST_CONTROL_OVERHEAD_FRAMES,
+} from '../src/core/limits.js';
 import { SecureSession } from '../src/protocol/session.js';
 
 async function pair(role, files = []) {
@@ -24,7 +28,9 @@ function fakeTransport(role = 'h') {
     authenticated: true, authQueued: true, candidateBuffer: [], localSignaled: true,
     pendingRemoteCandidates: [], answerApplying: false, remoteSet: true,
     offerTimer: null, disconnectTimer: null, pathTimer: null, authTimer: null,
-    inboundFrames: 0, inboundBytes: 0, hostControlCount: 0, runner: null,
+    inboundFrames: 0, inboundBytes: 0, hostControlCount: 0,
+    hostSentControls: 0, hostSentControlBytes: 0, guestControlCount: 0, guestControlBytes: 0,
+    ignoredSyncControls: 0, sentRecords: 0, fileAttempts: 0, runner: null,
   };
 }
 
@@ -206,6 +212,58 @@ test('untrusted signaling cannot replace a healthy authenticated transport', asy
   host.t = ht;
   host.handleSignal({ t: 'request_offer' });
   assert.equal(host.t, ht);
+});
+
+test('host bounds ignored sync controls and guest control traffic', async () => {
+  const s = await hostSession();
+  const t = fakeTransport('h');
+  s.t = t;
+  s.manifestAccepted = true;
+  s.manifest = { t: 'manifest', rev: 1, files: [] };
+  s.manifestRev = 1;
+  s.guestRev = 1;
+  s.pendingUpdate = { rev: 2 };
+  for (let i = 0; i < MAX_IGNORED_SYNC_CONTROLS; i += 1) {
+    assert.doesNotThrow(() => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 1, bytes: 0 }));
+  }
+  assert.throws(
+    () => s._handleAck(t, { t: 'ack', fileId: 1, epoch: 0, next: 1, bytes: 0 }),
+    /control_limit/,
+  );
+
+  // Total host-side guest control allowance scales with controls sent, records
+  // sent and file attempts, so idle flooding is cut off at the overhead bound.
+  const budget = fakeTransport('h');
+  for (let i = 0; i < MAX_GUEST_CONTROL_OVERHEAD_FRAMES; i += 1) {
+    assert.equal(s._allowGuestControl(budget, 300), true, `frame ${i}`);
+  }
+  assert.equal(s._allowGuestControl(budget, 300), false);
+  budget.sentRecords = 8 * 10;
+  budget.fileAttempts = 1;
+  for (let i = 0; i < 12; i += 1) assert.equal(s._allowGuestControl(budget, 300), true, `earned frame ${i}`);
+  assert.equal(s._allowGuestControl(budget, 300), false);
+});
+
+test('untrusted signaling is rate-limited per type and cannot churn unauth transports', async () => {
+  const { hostConn, guestConn } = await pair('h');
+  const host = new SecureSession({ role: 'h', connection: hostConn, iceServers: [], sendSignal: () => true, onEvent: () => {} });
+  const t = fakeTransport('h');
+  t.authenticated = false;
+  host.t = t;
+  host.signalOnline = true;
+  host.peerOnline = true;
+  for (let i = 0; i < MAX_REQUEST_OFFER_SIGNALS + 4; i += 1) {
+    host.handleSignal({ t: 'request_offer' });
+    assert.equal(host.t, t, 'in-progress transport must not be torn down');
+  }
+
+  const guest = new SecureSession({ role: 'g', connection: guestConn, iceServers: [], sendSignal: () => true, onEvent: () => {} });
+  let acceptedOffers = 0;
+  guest._acceptOffer = () => { acceptedOffers += 1; };
+  for (let i = 0; i < MAX_NEGOTIATION_SIGNALS + 10; i += 1) {
+    guest.handleSignal({ t: 'offer', id: 'offer1234', sdp: 'x'.repeat(32) });
+  }
+  assert.equal(acceptedOffers, MAX_NEGOTIATION_SIGNALS);
 });
 
 test('guest flushes staged bytes before acknowledging each record batch', async () => {

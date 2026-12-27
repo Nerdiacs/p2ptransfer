@@ -13,6 +13,7 @@ import {
 import { computeMerkleRoot, computeMerkleRootFromBytes, MerkleAccumulator, rootToB64 } from '../src/core/merkle.js';
 import {
   sanitizeFilename, validateManifest, validateManifestUpdate, validateManifestTransition,
+  MAX_FILE_BYTES, MAX_MANIFEST_BYTES,
 } from '../src/core/manifest.js';
 import { decoyCount, maxDecoysForBytes, PadPool } from '../src/core/padding.js';
 import { randomBytes, randomId } from '../src/core/encoding.js';
@@ -360,4 +361,21 @@ test('manifest rejects malformed Unicode and overflowing total size', () => {
     { id: 1, name: 'a', size: max, root },
     { id: 2, name: 'b', size: 1, root },
   ] }));
+  assert.equal(validateManifest({ t: 'manifest', rev: 1, files: [
+    { id: 1, name: 'a', size: MAX_FILE_BYTES, root },
+  ] }).files[0].size, MAX_FILE_BYTES);
+  assert.throws(() => validateManifest({ t: 'manifest', rev: 1, files: [
+    { id: 1, name: 'a', size: MAX_FILE_BYTES + 1, root },
+  ] }), /manifest_size/);
+  // Two files at half the total ceiling fit; one more byte over does not.
+  const half = Math.floor(MAX_MANIFEST_BYTES / 2);
+  assert.equal(validateManifest({ t: 'manifest', rev: 1, files: [
+    { id: 1, name: 'a', size: half, root },
+    { id: 2, name: 'b', size: MAX_MANIFEST_BYTES - half, root },
+  ] }).files.length, 2);
+  assert.throws(() => validateManifest({ t: 'manifest', rev: 1, files: [
+    { id: 1, name: 'a', size: MAX_FILE_BYTES, root },
+    { id: 2, name: 'b', size: MAX_FILE_BYTES, root },
+    { id: 3, name: 'c', size: 1, root },
+  ] }), /manifest_size/);
 });

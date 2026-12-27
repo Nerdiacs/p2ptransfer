@@ -4,3 +4,5 @@
 - `connect()` guards against duplicate sockets; `onmessage` parses JSON and forwards only objects with string `type`; `send(obj)` returns false unless OPEN; `close()` is intentional and suppresses `onClose`.
 - All relay data is untrusted; never log frames. No auth tokens except ticket sent in `resume`; never put tickets/keys in URLs.
 - Connection path state is UI-only, derived from `RTCPeerConnection.getStats()` by `SecureSession`; it is never sent, logged or persisted. Update this guide if transport/path behavior changes; protocol messages are documented in `docs/protocol.md`.
+
+- `RelaySocket` rejects outbound JSON messages and inbound text frames over `MAX_RELAY_MESSAGE_BYTES` before parsing/sending; controllers/session also cap signal `data` at `MAX_SIGNAL_DATA_BYTES`.

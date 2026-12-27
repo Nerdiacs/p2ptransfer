@@ -14,7 +14,7 @@ import { b64uDecode, b64uEncode } from '../core/encoding.js';
 import { SecureSession } from '../protocol/session.js';
 import { openStagingStore, StorageError } from '../staging/store.js';
 import { createMemoryFileSink } from '../staging/memory.js';
-import { MAX_MEMORY_SINK_BYTES } from '../core/limits.js';
+import { MAX_MEMORY_SINK_BYTES, MAX_SIGNAL_DATA_BYTES } from '../core/limits.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction, saveAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
@@ -250,7 +250,11 @@ export class GuestController {
         this.invalid('app.invalidLink.room');
         return;
       }
-      hostPub = keyText ? b64uDecode(keyText) : null;
+      if (typeof keyText !== 'string' || keyText.length === 0 || keyText.length > 100) {
+        this.invalid('app.invalidLink.key');
+        return;
+      }
+      hostPub = b64uDecode(keyText);
       if (!hostPub || hostPub.length !== 65 || hostPub[0] !== 0x04) {
         this.invalid('app.invalidLink.key');
         return;
@@ -357,8 +361,11 @@ export class GuestController {
           if (this.phase === 'waiting') this.handleAccepted(msg);
           return;
         case 'closed': {
-          const key = CLOSED_BODY[msg.reason] || 'app.unavailable';
-          const tooMany = msg.reason === 'rate_limited' || msg.reason === 'busy' || msg.reason === 'room_full';
+          const reason = typeof msg.reason === 'string' && Object.hasOwn(CLOSED_BODY, msg.reason)
+            ? msg.reason
+            : 'unavailable';
+          const key = CLOSED_BODY[reason];
+          const tooMany = reason === 'rate_limited' || reason === 'busy' || reason === 'room_full';
           this.finishTerminal({ titleKey: tooMany ? 'app.couldNotJoinTitle' : 'app.endedTitle', bodyKey: key, vars: { max: this.config.maxClients }, isError: tooMany });
           return;
         }
@@ -368,7 +375,7 @@ export class GuestController {
     }
     switch (msg.type) {
       case 'signal':
-        if (typeof msg.data !== 'string') return;
+        if (typeof msg.data !== 'string' || msg.data.length === 0 || msg.data.length > MAX_SIGNAL_DATA_BYTES) return;
         try {
           this.session.handleSignal(JSON.parse(msg.data));
         } catch { /* untrusted signaling: ignore malformed frames */ }
@@ -516,6 +523,7 @@ export class GuestController {
 
   sendSignal(data) {
     if (!this.relay || !this.wsOnline) return false;
+    if (typeof data !== 'string' || data.length === 0 || data.length > MAX_SIGNAL_DATA_BYTES) return false;
     return this.relay.send({ type: 'signal', data });
   }
 

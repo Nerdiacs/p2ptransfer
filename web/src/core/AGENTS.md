@@ -10,3 +10,5 @@ Browser crypto/framing primitives; no DOM/UI imports. Normative spec: `docs/prot
 - Any constant change is a protocol change: update `docs/protocol.md`, JS+Go tests, regenerate vectors. Never add a JS crypto library.
 
 - `limits.js`: single source for transport/signal/inbound queue/control/pause/memory limits and the maximum control frame size. Update docs/protocol.md and tests with any change.
+
+- Limits additions: `MAX_FILE_BYTES` (256 GiB) and `MAX_MANIFEST_BYTES` (512 GiB) are enforced by `validateManifest` for every snapshot/update. `limits.js` also defines signaling negotiation rate limits, SDP/signal/relay frame caps, per-session host-control and host-side guest-control budgets, and ignored-sync-control allowance. Keep protocol docs/tests synchronized.

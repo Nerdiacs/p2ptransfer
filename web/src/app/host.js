@@ -14,16 +14,26 @@ import { RelaySocket, RELAY_PROTOCOL_VERSION } from '../net/signaling.js';
 import { RELAY_RETRY_LIMITS, relayRetryDelay } from '../net/retry.js';
 import { generateIdentity, deriveConnection } from '../core/crypto.js';
 import { b64uDecode, b64uEncode } from '../core/encoding.js';
-import { MAX_FILES, MAX_MANIFEST_REV, sanitizeFilename, validateManifest } from '../core/manifest.js';
+import {
+  MAX_FILES, MAX_FILE_BYTES, MAX_MANIFEST_BYTES, MAX_MANIFEST_REV,
+  sanitizeFilename, validateManifest,
+} from '../core/manifest.js';
 import { SecureSession } from '../protocol/session.js';
 import { PreviewPlayer } from '../preview/player.js';
 import { previewAction } from '../preview/entry-actions.js';
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
 import { AnalysisQueue } from './analysis-queue.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
+import { MAX_SIGNAL_DATA_BYTES } from '../core/limits.js';
 import { receiveLink } from './route.js';
 const ID_RE = /^[A-Za-z0-9_-]{22}$/;
 const EDITABLE = new Set(['idle', 'waiting']);
+
+// A relay "accepted" message is only a notification; the local host click is
+// the authority that changes the pending client to accepting.
+export function canStartSessionFromRelay(client) {
+  return Boolean(client && client.pending && !client.session && client.status === 'accepting');
+}
 
 function createAnalysisWorker() {
   const url = __WORKER_URL__;
@@ -138,17 +148,21 @@ export class HostController {
     window.addEventListener('drop', this.onWindowDrop);
     window.addEventListener('online', this.onWindowOnline);
 
+    this._startAnalysisWorker();
+    this.render();
+    this.updateBg();
+  }
+
+  // ------------------------------------------------------------------ helpers
+
+  _startAnalysisWorker() {
     this.worker = createAnalysisWorker();
     this.analysisQueue = new AnalysisQueue({
       worker: this.worker,
       onResult: (result) => this.onWorkerResult(result),
       onError: () => this.onWorkerCrash(),
     });
-    this.render();
-    this.updateBg();
   }
-
-  // ------------------------------------------------------------------ helpers
 
   pendingFiles() {
     return this.files.filter((f) => f.status !== 'ready' || !f.shareAccepted);
@@ -171,11 +185,21 @@ export class HostController {
   }
 
   canShareMore(entry = null) {
+    if (this.manifestRev >= MAX_MANIFEST_REV) return false;
     let count = 0;
+    let total = 0;
     for (const f of this.files) {
-      if (f !== entry && f.shareAccepted && f.status === 'ready' && f.result && f.result.blob instanceof Blob) count += 1;
+      if (f !== entry && f.shareAccepted && f.status === 'ready' && f.result && f.result.blob instanceof Blob) {
+        count += 1;
+        total += f.result.size;
+      }
     }
-    return count < MAX_FILES;
+    if (entry) {
+      const size = entry.result?.size ?? (entry.file instanceof Blob ? entry.file.size : 0);
+      if (!Number.isSafeInteger(size) || size < 0 || size > MAX_FILE_BYTES) return false;
+      total += size;
+    }
+    return count < MAX_FILES && total <= MAX_MANIFEST_BYTES;
   }
 
   markShared(entry) {
@@ -278,8 +302,8 @@ export class HostController {
       this.dropOverlay = null;
     }
     this.closeMetadataWindow(false);
-    this.analysisQueue.dispose();
-    try { this.worker.terminate(); } catch { /* ignore */ }
+    this.analysisQueue?.dispose();
+    try { this.worker?.terminate(); } catch { /* ignore */ }
   }
 
   previewItems() {
@@ -431,7 +455,10 @@ export class HostController {
     }));
     const meta = items.map(({ id, name, size, root }) => ({ id, name, size, root }));
     if (this.sharedManifest && JSON.stringify(this.sharedManifest.files) === JSON.stringify(meta)) return;
-    if (this.manifestRev >= MAX_MANIFEST_REV) return;
+    if (this.manifestRev >= MAX_MANIFEST_REV) {
+      this.notice = { key: 'app.fileLimitNotice' };
+      return;
+    }
     this.manifestRev += 1;
     let manifest;
     try {
@@ -581,6 +608,16 @@ export class HostController {
     entry.error = null;
     entry.ack = false;
     entry.result = null;
+    if (!this.analysisQueue) {
+      try {
+        this._startAnalysisWorker();
+      } catch {
+        entry.status = 'error';
+        entry.error = 'analysis_failed';
+        entry.acceptOnReady = false;
+        return;
+      }
+    }
     this.analysisQueue.schedule({
       requestId: entry.requestId, id: entry.key, name: entry.file.name, file: entry.file,
       strip: Boolean(entry.stripMetadata), sourceHash: entry.sourceHash,
@@ -630,15 +667,24 @@ export class HostController {
   }
 
   onWorkerCrash() {
-    this.analysisQueue.clear();
+    const oldQueue = this.analysisQueue;
+    const oldWorker = this.worker;
+    this.analysisQueue = null;
+    this.worker = null;
+    try { oldQueue?.dispose(); } catch { /* ignore */ }
+    try { oldWorker?.terminate(); } catch { /* ignore */ }
     let changed = false;
     for (const entry of this.files) {
       if (entry.status === 'analyzing') {
         entry.status = 'error';
         entry.error = 'analysis_failed';
         entry.result = null;
+        entry.acceptOnReady = false;
         changed = true;
       }
+    }
+    if (!this.destroyed) {
+      try { this._startAnalysisWorker(); } catch { /* next add retries creation */ }
     }
     if (changed) this.onFilesChanged();
   }
@@ -867,7 +913,9 @@ export class HostController {
       case 'accepted': {
         if (typeof msg.client !== 'string') return;
         const c = this.clientForRelay(msg.client);
-        if (c && c.pending && !c.session) this.startClientSession(c);
+        // Only a decision made locally by the host may start a session. A
+        // malicious or confused relay must not auto-accept a pending guest.
+        if (canStartSessionFromRelay(c)) this.startClientSession(c);
         return;
       }
       case 'request_closed': {
@@ -886,7 +934,8 @@ export class HostController {
         return;
       }
       case 'signal': {
-        if (typeof msg.client !== 'string' || typeof msg.data !== 'string') return;
+        if (typeof msg.client !== 'string' || typeof msg.data !== 'string'
+          || msg.data.length === 0 || msg.data.length > MAX_SIGNAL_DATA_BYTES) return;
         const c = this.clientForRelay(msg.client);
         if (!c?.session) return;
         let parsed;
@@ -939,7 +988,7 @@ export class HostController {
     if (!this.room || this.room.key !== roomKey || this.clientForRelay(id)) return;
     if (this.pendingTokens.has(id)) return;
     const rejectPending = () => this.sendClientDecision(roomKey, id, false);
-    if (typeof pubText !== 'string') {
+    if (typeof pubText !== 'string' || pubText.length === 0 || pubText.length > 100) {
       rejectPending();
       return;
     }
@@ -1031,6 +1080,7 @@ export class HostController {
 
   sendClientSignal(c, data) {
     if (!this.clientOnCurrentRoom(c)) return false;
+    if (typeof data !== 'string' || data.length === 0 || data.length > MAX_SIGNAL_DATA_BYTES) return false;
     return Boolean(this.relay?.send({ type: 'signal', client: c.id, data }));
   }
 
