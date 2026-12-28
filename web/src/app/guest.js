@@ -22,7 +22,7 @@ import { fileAction, previewAction, updateFileAction } from '../preview/entry-ac
 import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 import {
-  connectionFailureKey, connectionPhaseKey, normalizeConnectionFailure, normalizeConnectionPhase,
+  CONNECTION_FAILURE, connectionFailureKey, connectionPhaseKey, normalizeConnectionFailure, normalizeConnectionPhase,
 } from '../net/connection-diagnostics.js';
 import { logConnectionEvent } from '../net/connection-log.js';
 import {
@@ -176,14 +176,15 @@ export class GuestController {
   }
 
   initialConnectionDialogView() {
-    const failed = this.phase === 'ended' && Boolean(this.terminal);
+    const incompatible = this.connectionFailure === CONNECTION_FAILURE.INCOMPATIBLE;
+    const failed = (this.phase === 'ended' && Boolean(this.terminal)) || incompatible;
     return {
       mode: failed ? 'failed' : 'connecting',
       phase: this.connectionProgress?.phase || 'signaling',
       statusKey: this.transportOnline ? 'app.connectionPhase.waiting' : null,
       failureKey: this.connectionFailure ? connectionFailureKey(this.connectionFailure) : null,
-      terminalKey: failed ? this.terminal.bodyKey : null,
-      vars: failed ? this.terminal.vars : undefined,
+      terminalKey: failed && this.terminal ? this.terminal.bodyKey : null,
+      vars: failed && this.terminal ? this.terminal.vars : undefined,
     };
   }
 
@@ -848,7 +849,10 @@ export class GuestController {
         return;
       case 'connection-failure':
         this.connectionFailure = normalizeConnectionFailure(detail?.reason);
-        this.connectionProgress = { ...this.connectionProgress, phase: 'retrying' };
+        this.connectionProgress = {
+          ...this.connectionProgress,
+          phase: this.connectionFailure === CONNECTION_FAILURE.INCOMPATIBLE ? 'failed' : 'retrying',
+        };
         this.updateConnectionPathUI();
         this.syncInitialConnectionDialog();
         return;

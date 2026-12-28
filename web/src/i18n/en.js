@@ -158,6 +158,8 @@ export default {
   'app.connectionFailure.noCommonFamily': 'The networks have no usable address family in common.',
   'app.connectionFailure.noDirectPath': 'No direct route was found between these networks. Try another Wi-Fi or mobile network.',
   'app.connectionFailure.candidateApplication': 'Received connection information could not be applied.',
+  'app.connectionFailure.incompatiblePeer': 'The other device is using a different P2PTransfer version. Reload both pages and try again.',
+  'app.connectionPhase.failed': 'Connection could not be established',
   'app.connectionFailure.verification': 'The connection could not be verified.',
   'app.connectionFailure.connectionLost': 'The direct connection was interrupted.',
   'app.connectionFailure.unavailable': 'The direct connection could not be completed.',

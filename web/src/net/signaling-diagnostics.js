@@ -3,7 +3,7 @@
 // candidates, SDP, client identifiers and raw relay errors never enter here.
 const TYPE_BUCKETS = Object.freeze({
   offer: 'offer', answer: 'answer', ice: 'ice',
-  request_offer: 'requestOffer', offer_request: 'offerRequest',
+  request_offer: 'requestOffer', offer_request: 'offerRequest', cap: 'cap',
 });
 const DROP_REASONS = Object.freeze({
   MALFORMED_OUTER: 'malformedOuter',
@@ -23,7 +23,7 @@ const RELAY_ERROR_INPUTS = Object.freeze({
 });
 
 function emptyTypes() {
-  return { offer: 0, answer: 0, ice: 0, requestOffer: 0, offerRequest: 0, other: 0 };
+  return { offer: 0, answer: 0, ice: 0, requestOffer: 0, offerRequest: 0, cap: 0, other: 0 };
 }
 
 export function createSignalingDiagnostics() {
@@ -139,5 +139,31 @@ export function snapshotSignalingDiagnostics(diagnostics) {
       dropped: { ...diagnostics.inbound.dropped },
     },
     relayErrors: { ...diagnostics.relayErrors },
+  };
+}
+
+export function diffSignalingDiagnostics(current, baseline) {
+  if (!current) return null;
+  const now = snapshotSignalingDiagnostics(current);
+  if (!baseline) return now;
+  const subtract = (a, b) => Math.max(0, (a || 0) - (b || 0));
+  const types = (a, b) => {
+    const out = { ...a };
+    for (const key of Object.keys(out)) out[key] = subtract(out[key], b?.[key]);
+    return out;
+  };
+  return {
+    outbound: {
+      submitted: subtract(now.outbound.submitted, baseline.outbound?.submitted),
+      failed: subtract(now.outbound.failed, baseline.outbound?.failed),
+      byType: types(now.outbound.byType, baseline.outbound?.byType),
+    },
+    inbound: {
+      frames: subtract(now.inbound.frames, baseline.inbound?.frames),
+      parsed: subtract(now.inbound.parsed, baseline.inbound?.parsed),
+      byType: types(now.inbound.byType, baseline.inbound?.byType),
+      dropped: types(now.inbound.dropped, baseline.inbound?.dropped),
+    },
+    relayErrors: types(now.relayErrors, baseline.relayErrors),
   };
 }

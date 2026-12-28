@@ -14,6 +14,7 @@ export const CONNECTION_LIMITS = Object.freeze({
   connectTimeoutMs: 30_000,
   authTimeoutMs: 15_000,
   gatherTimeoutMs: 2_500,
+  capabilityTimeoutMs: 5_000,
   progressPollMs: 750,
 });
 

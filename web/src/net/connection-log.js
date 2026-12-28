@@ -13,6 +13,7 @@ const FAILURE_TEXT = Object.freeze({
   [CONNECTION_FAILURE.NO_FAMILY]: 'the devices have no usable address family in common',
   [CONNECTION_FAILURE.NO_PATH]: 'route pairs were found but none succeeded',
   [CONNECTION_FAILURE.APPLICATION]: 'received route candidates could not be applied',
+  [CONNECTION_FAILURE.INCOMPATIBLE]: 'the other device is running an incompatible P2PTransfer version',
   [CONNECTION_FAILURE.VERIFICATION]: 'a route opened but verification did not complete',
   [CONNECTION_FAILURE.LOST]: 'the authenticated direct connection was interrupted',
   [CONNECTION_FAILURE.UNAVAILABLE]: 'the direct connection could not be completed',
@@ -98,7 +99,7 @@ function exchangeSummary(exchange) {
 }
 
 const SIGNAL_TYPE_LABELS = Object.freeze({
-  offer: 'offer', answer: 'answer', ice: 'ice', requestOffer: 'request-offer', offerRequest: 'offer-request', other: 'other',
+  offer: 'offer', answer: 'answer', ice: 'ice', requestOffer: 'request-offer', offerRequest: 'offer-request', cap: 'cap', other: 'other',
 });
 const SIGNAL_DROP_LABELS = Object.freeze({
   malformedOuter: 'malformed-outer', oversized: 'oversized', parseFailed: 'parse-failed',

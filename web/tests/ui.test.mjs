@@ -687,7 +687,7 @@ test('connection progress and failure copy update without rebuilding the page', 
   assert.equal(host.clientConnectionView(client).key, 'app.connectionPhase.checking');
   assert.equal(host.clientConnectionDetailKey(client), null);
   host.onClientEvent(client, 'connection-failure', { reason: 'no-common-family' });
-  assert.equal(host.clientConnectionView(client).key, 'app.connectionPhase.checking');
+  assert.equal(host.clientConnectionView(client).key, 'app.connectionPhase.retrying');
   assert.equal(host.clientConnectionDetailKey(client), 'app.connectionFailure.noCommonFamily');
   client.transportOnline = true;
   client.connectionPath = 'direct-nat';
@@ -824,6 +824,25 @@ test('controller signal boundaries count parsing, drops and relay errors without
   assert.equal(client.signalingDiagnostics.inbound.parsed, 1);
   assert.equal(client.signalingDiagnostics.inbound.dropped.malformedOuter, 1);
   assert.equal(client.signalingDiagnostics.relayErrors.rateLimited, 1);
+});
+
+test('incompatible peer failures use failed dialog copy instead of retry copy', () => {
+  const guest = Object.create(GuestController.prototype);
+  guest.destroyed = false;
+  guest.phase = 'connecting';
+  guest.terminal = null;
+  guest.transportOnline = false;
+  guest.connectionProgress = { phase: 'signaling', attempt: 1, initiator: 'h' };
+  guest.connectionFailure = null;
+  guest.connectionDialog = null;
+  guest.syncInitialConnectionDialog = () => {};
+  guest.updateConnectionPathUI = () => {};
+  guest.onSessionEvent('connection-failure', { reason: 'incompatible-peer' });
+  assert.equal(guest.connectionFailure, 'incompatible-peer');
+  assert.equal(guest.connectionProgress.phase, 'failed');
+  const view = guest.initialConnectionDialogView();
+  assert.equal(view.mode, 'failed');
+  assert.equal(view.failureKey, 'app.connectionFailure.incompatiblePeer');
 });
 
 test('analysis queue runs one latest job per file and drops obsolete results', () => {

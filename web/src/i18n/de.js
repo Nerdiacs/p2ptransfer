@@ -158,6 +158,8 @@ export default {
   'app.connectionFailure.noCommonFamily': 'Die Netzwerke haben keine nutzbare gemeinsame Adressfamilie.',
   'app.connectionFailure.noDirectPath': 'Zwischen diesen Netzwerken wurde keine direkte Route gefunden. Versuche ein anderes WLAN oder Mobilfunknetz.',
   'app.connectionFailure.candidateApplication': 'Empfangene Verbindungsdaten konnten nicht angewendet werden.',
+  'app.connectionFailure.incompatiblePeer': 'Das andere Gerät verwendet eine andere P2PTransfer-Version. Lade beide Seiten neu und versuche es erneut.',
+  'app.connectionPhase.failed': 'Verbindung konnte nicht hergestellt werden',
   'app.connectionFailure.verification': 'Die Verbindung konnte nicht überprüft werden.',
   'app.connectionFailure.connectionLost': 'Die direkte Verbindung wurde unterbrochen.',
   'app.connectionFailure.unavailable': 'Die direkte Verbindung konnte nicht hergestellt werden.',

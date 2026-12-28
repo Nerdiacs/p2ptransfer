@@ -26,7 +26,7 @@ import { KeySetupRun, renderKeySetupPanel, syncKeySetupPanel } from './key-setup
 import { AnalysisQueue } from './analysis-queue.js';
 import { connectionPathKey, normalizeConnectionPath } from '../net/connection-path.js';
 import {
-  connectionFailureKey, connectionPhaseKey, normalizeConnectionFailure, normalizeConnectionPhase,
+  CONNECTION_FAILURE, connectionFailureKey, connectionPhaseKey, normalizeConnectionFailure, normalizeConnectionPhase,
 } from '../net/connection-diagnostics.js';
 import { logConnectionEvent } from '../net/connection-log.js';
 import {
@@ -1220,6 +1220,10 @@ export class HostController {
         return;
       case 'connection-failure':
         c.connectionFailure = normalizeConnectionFailure(detail?.reason);
+        c.connectionProgress = {
+          ...c.connectionProgress,
+          phase: c.connectionFailure === CONNECTION_FAILURE.INCOMPATIBLE ? 'failed' : 'retrying',
+        };
         if (this.phase !== 'ended') this.updateClientProgressUI();
         return;
       case 'connection-connected':

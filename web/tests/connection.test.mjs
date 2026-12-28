@@ -16,8 +16,8 @@ import {
   CONNECTION_LOG_PREFIX, formatConnectionLog, logConnectionEvent,
 } from '../src/net/connection-log.js';
 import {
-  createSignalingDiagnostics, parseInboundSignal, recordInboundSignalDropped,
-  recordRelayError, sendTrackedSignal, snapshotSignalingDiagnostics,
+  createSignalingDiagnostics, diffSignalingDiagnostics, parseInboundSignal,
+  recordInboundSignalDropped, recordRelayError, sendTrackedSignal, snapshotSignalingDiagnostics,
 } from '../src/net/signaling-diagnostics.js';
 import { CONNECTION_LIMITS } from '../src/net/retry.js';
 
@@ -172,6 +172,15 @@ test('signaling boundary counters stay safe and classify local drops and relay e
   assert.equal(snapshot.relayErrors.peerBusy, 1);
   assert.equal(snapshot.relayErrors.other, 1);
   assert.equal(JSON.stringify(snapshot).includes('secret'), false);
+  const baseline = snapshotSignalingDiagnostics(diagnostics);
+  sendTrackedSignal(diagnostics, '{"t":"answer"}', 1024, () => true);
+  recordRelayError(diagnostics, 'peer_offline');
+  const delta = diffSignalingDiagnostics(diagnostics, baseline);
+  assert.equal(delta.outbound.submitted, 1);
+  assert.equal(delta.outbound.failed, 0);
+  assert.equal(delta.outbound.byType.answer, 1);
+  assert.equal(delta.relayErrors.peerOffline, 1);
+  assert.equal(delta.inbound.frames, 0);
 });
 
 test('diagnostic keys and triggers normalize unknown values to safe copy', () => {
@@ -265,6 +274,7 @@ async function signalPair() {
   const { generateIdentity, deriveConnection } = await import('../src/core/crypto.js');
   const { randomId } = await import('../src/core/encoding.js');
   const { SecureSession } = await import('../src/protocol/session.js');
+  const { SIGNAL_CAPABILITY_VERSION } = await import('../src/net/signal-version.js');
   const h = await generateIdentity();
   const g = await generateIdentity();
   const roomId = randomId();
@@ -290,6 +300,8 @@ async function signalPair() {
   });
   host.signalOnline = true; host.peerOnline = true;
   guest.signalOnline = true; guest.peerOnline = true;
+  host.peerCapabilityVersion = SIGNAL_CAPABILITY_VERSION;
+  guest.peerCapabilityVersion = SIGNAL_CAPABILITY_VERSION;
   return { host, guest, wire, hostEvents, guestEvents };
 }
 
@@ -306,7 +318,7 @@ test('host can grant a guest-created direct offer and still answer as authority'
     host._requestGuestOffer();
     await flush();
     assert.equal(wire.some((line) => line.startsWith('offer_request:')), true);
-    assert.equal(wire.some((line) => line.startsWith('offer:["grant","id","sdp","t"]')), true);
+    assert.equal(wire.some((line) => line.startsWith('offer:["cap","grant","id","sdp","t"]')), true);
     assert.equal(wire.some((line) => line.startsWith('answer:')), true);
     assert.equal(host.t?.offerer, 'g');
     assert.equal(guest.t?.offerer, 'g');
@@ -426,24 +438,103 @@ test('gathering wait is bounded and falls back to partial SDP plus trickle', asy
   }
 });
 
+class StaleSdpPeerConnection extends GatheringPeerConnection {
+  addLocalCandidate(line) {
+    this.onicecandidate?.({ candidate: { candidate: line, toJSON: () => ({ candidate: line, sdpMid: '0', sdpMLineIndex: 0 }) } });
+  }
+}
+
+test('signaled SDP is built from gathered candidates when localDescription never updates', async () => {
+  const previous = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = StaleSdpPeerConnection;
+  GatheringPeerConnection.instances = [];
+  const { host, guest } = await signalPair();
+  const signals = [];
+  try {
+    host.sendSignalFn = (data) => { signals.push(JSON.parse(data)); return true; };
+    host._startOffer('h');
+    await flush();
+    const pc = GatheringPeerConnection.instances.at(-1);
+    pc.addLocalCandidate(localV4Line);
+    pc.completeGathering();
+    await flush();
+    assert.equal(signals[0].t, 'offer');
+    assert.doesNotMatch(pc.localDescription.sdp, /a=candidate:/, 'the browser SDP stayed stale');
+    assert.match(signals[0].sdp, /a=candidate:/, 'signaled SDP includes the gathered candidate');
+    assert.equal(signals[0].cap, 1);
+  } finally {
+    host.dispose();
+    guest.dispose();
+    globalThis.RTCPeerConnection = previous;
+  }
+});
+
+test('capability handshake gates negotiation until both peers identify the new flow', async () => {
+  const previous = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = FakePeerConnection;
+  FakePeerConnection.instances = [];
+  const { host, guest, wire } = await signalPair();
+  try {
+    host.peerCapabilityVersion = 0; guest.peerCapabilityVersion = 0;
+    host.capabilitySent = false; guest.capabilitySent = false;
+    host.noteSignal(true, true);
+    assert.equal(host.t, null, 'host waits for the guest capability');
+    assert.equal(guest.peerCapabilityVersion, 1);
+    guest.noteSignal(true, true);
+    await flush();
+    assert.ok(wire.some((line) => line.startsWith('cap:')));
+    assert.ok(host.t, 'host starts negotiation once both capabilities match');
+    assert.equal(guest.peerCapabilityVersion, 1);
+  } finally {
+    host.dispose();
+    guest.dispose();
+    globalThis.RTCPeerConnection = previous;
+  }
+});
+
+test('missing peer capability fails clearly instead of waiting for ICE timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { host, guest, hostEvents } = await signalPair();
+  try {
+    host.peerCapabilityVersion = 0;
+    host.capabilitySent = false;
+    host.sendSignalFn = () => true; // no peer response
+    host.noteSignal(true, true);
+    assert.equal(host.t, null);
+    assert.ok(host.capabilityTimer);
+    t.mock.timers.tick(CONNECTION_LIMITS.capabilityTimeoutMs);
+    const failure = hostEvents.find((event) => event.type === 'connection-failure');
+    assert.deepEqual(failure.detail, {
+      attempt: 1, reason: 'incompatible-peer', trigger: 'capability-mismatch',
+    });
+    assert.equal(host.capabilityRejected, true);
+    host.handleSignal({ t: 'cap', v: 1 });
+    assert.equal(host.peerCapabilityVersion, 0, 'rejected peers cannot resume without reload');
+    assert.equal(host.t, null);
+  } finally {
+    host.dispose();
+    guest.dispose();
+  }
+});
+
 test('host rejects unsolicited and replayed guest offers without a matching grant', async () => {
   const previous = globalThis.RTCPeerConnection;
   globalThis.RTCPeerConnection = FakePeerConnection;
   FakePeerConnection.instances = [];
   const { host, guest } = await signalPair();
   try {
-    host.handleSignal({ t: 'offer', id: 'guestoffer1', sdp: 'v=0 ' + 'x'.repeat(40), grant: 'grant1234' });
+    host.handleSignal({ t: 'offer', id: 'guestoffer1', sdp: 'v=0 ' + 'x'.repeat(40), grant: 'grant1234', cap: 1 });
     assert.equal(host.t, null);
     host.pendingGuestGrant = 'grant1234';
-    host.handleSignal({ t: 'offer', id: 'guestoffer1', sdp: 'v=0 ' + 'x'.repeat(40), grant: 'wrong1234' });
+    host.handleSignal({ t: 'offer', id: 'guestoffer1', sdp: 'v=0 ' + 'x'.repeat(40), grant: 'wrong1234', cap: 1 });
     assert.equal(host.t, null);
-    host.handleSignal({ t: 'offer', id: 'guestoffer1', sdp: 'v=0 ' + 'x'.repeat(40), grant: 'grant1234' });
+    host.handleSignal({ t: 'offer', id: 'guestoffer1', sdp: 'v=0 ' + 'x'.repeat(40), grant: 'grant1234', cap: 1 });
     await flush();
     assert.equal(host.t?.offerer, 'g');
     const first = host.t;
     guest._startOffer('g', 'grant1234');
     await flush();
-    host.handleSignal({ t: 'offer', id: 'guestoffer2', sdp: 'v=0 ' + 'y'.repeat(40), grant: 'grant1234' });
+    host.handleSignal({ t: 'offer', id: 'guestoffer2', sdp: 'v=0 ' + 'y'.repeat(40), grant: 'grant1234', cap: 1 });
     assert.equal(host.t, first, 'replayed grant must not replace the attempt');
   } finally {
     host.dispose();

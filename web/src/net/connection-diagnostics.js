@@ -9,13 +9,14 @@ export const CONNECTION_FAILURE = Object.freeze({
   NO_FAMILY: 'no-common-family',
   NO_PATH: 'no-direct-path',
   APPLICATION: 'candidate-application',
+  INCOMPATIBLE: 'incompatible-peer',
   VERIFICATION: 'verification',
   LOST: 'connection-lost',
   UNAVAILABLE: 'unavailable',
 });
 
 const FAILURE_REASONS = new Set(Object.values(CONNECTION_FAILURE));
-const PHASES = new Set(['signaling', 'discovering', 'checking', 'verifying', 'retrying']);
+const PHASES = new Set(['signaling', 'discovering', 'checking', 'verifying', 'retrying', 'failed']);
 
 const PHASE_KEYS = Object.freeze({
   signaling: 'app.connectionPhase.signaling',
@@ -23,6 +24,7 @@ const PHASE_KEYS = Object.freeze({
   checking: 'app.connectionPhase.checking',
   verifying: 'app.connectionPhase.verifying',
   retrying: 'app.connectionPhase.retrying',
+  failed: 'app.connectionPhase.failed',
 });
 
 const FAILURE_KEYS = Object.freeze({
@@ -31,6 +33,7 @@ const FAILURE_KEYS = Object.freeze({
   [CONNECTION_FAILURE.NO_FAMILY]: 'app.connectionFailure.noCommonFamily',
   [CONNECTION_FAILURE.NO_PATH]: 'app.connectionFailure.noDirectPath',
   [CONNECTION_FAILURE.APPLICATION]: 'app.connectionFailure.candidateApplication',
+  [CONNECTION_FAILURE.INCOMPATIBLE]: 'app.connectionFailure.incompatiblePeer',
   [CONNECTION_FAILURE.VERIFICATION]: 'app.connectionFailure.verification',
   [CONNECTION_FAILURE.LOST]: 'app.connectionFailure.connectionLost',
   [CONNECTION_FAILURE.UNAVAILABLE]: 'app.connectionFailure.unavailable',
@@ -94,6 +97,7 @@ export const CONNECTION_TRIGGER = Object.freeze({
   ANSWER_INVALID: 'answer-invalid',
   CONTROL_SEND_FAILED: 'control-send-failed',
   CANDIDATE_ADD_FAILED: 'candidate-add-failed',
+  CAPABILITY_MISMATCH: 'capability-mismatch',
   UNKNOWN: 'unknown',
 });
 
@@ -112,6 +116,7 @@ const TRIGGER_INPUTS = Object.freeze({
   answer_invalid: CONNECTION_TRIGGER.ANSWER_INVALID,
   control_send_failed: CONNECTION_TRIGGER.CONTROL_SEND_FAILED,
   candidate_add_failed: CONNECTION_TRIGGER.CANDIDATE_ADD_FAILED,
+  capability_mismatch: CONNECTION_TRIGGER.CAPABILITY_MISMATCH,
 });
 
 export function normalizeConnectionTrigger(value) {
