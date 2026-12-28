@@ -29,6 +29,11 @@ import {
   connectionFailureKey, connectionPhaseKey, normalizeConnectionFailure, normalizeConnectionPhase,
 } from '../net/connection-diagnostics.js';
 import { logConnectionEvent } from '../net/connection-log.js';
+import {
+  createSignalingDiagnostics, recordInboundSignalDropped, recordInboundSignalFrame,
+  recordInboundSignalParsed, recordOutboundSignal, recordRelayError, signalTypeFromData,
+  signalTypeFromParsed,
+} from '../net/signaling-diagnostics.js';
 import { MAX_SIGNAL_DATA_BYTES } from '../core/limits.js';
 import { receiveLink } from './route.js';
 import { renderAcknowledgement } from './ack.js';
@@ -993,12 +998,34 @@ export class HostController {
         return;
       }
       case 'signal': {
-        if (typeof msg.client !== 'string' || typeof msg.data !== 'string'
-          || msg.data.length === 0 || msg.data.length > MAX_SIGNAL_DATA_BYTES) return;
-        const c = this.clientForRelay(msg.client);
-        if (!c?.session) return;
+        const c = typeof msg.client === 'string' ? this.clientForRelay(msg.client) : null;
+        if (!c) return;
+        recordInboundSignalFrame(c.signalingDiagnostics);
+        if (typeof msg.data !== 'string' || msg.data.length === 0) {
+          recordInboundSignalDropped(c.signalingDiagnostics, msg.data?.length > MAX_SIGNAL_DATA_BYTES ? 'oversized' : 'malformedOuter');
+          return;
+        }
+        if (msg.data.length > MAX_SIGNAL_DATA_BYTES) {
+          recordInboundSignalDropped(c.signalingDiagnostics, 'oversized');
+          return;
+        }
         let parsed;
-        try { parsed = JSON.parse(msg.data); } catch { return; }
+        try {
+          parsed = JSON.parse(msg.data);
+        } catch {
+          recordInboundSignalDropped(c.signalingDiagnostics, 'parseFailed');
+          return;
+        }
+        const type = signalTypeFromParsed(parsed);
+        recordInboundSignalParsed(c.signalingDiagnostics, type);
+        if (type === 'other') {
+          recordInboundSignalDropped(c.signalingDiagnostics, 'invalidType');
+          return;
+        }
+        if (!c.session) {
+          recordInboundSignalDropped(c.signalingDiagnostics, 'noSession');
+          return;
+        }
         c.session.handleSignal(parsed);
         return;
       }
@@ -1015,9 +1042,9 @@ export class HostController {
         return;
       }
       case 'error': {
-        if (msg.code !== 'peer_offline') return;
         const c = typeof msg.client === 'string' ? this.clientForRelay(msg.client) : null;
-        if (!c) return;
+        if (c) recordRelayError(c.signalingDiagnostics, msg.code);
+        if (msg.code !== 'peer_offline' || !c) return;
         c.peerOnline = false;
         c.session?.noteSignal(this.clientOnCurrentRoom(c), false);
         this.syncClientRecovery(c);
@@ -1094,7 +1121,8 @@ export class HostController {
       key, id, relayKey: roomKey, name: clientNameFromPublicKey(guestPub), pub: guestPub, connection, sas: connection.sas,
       accepted: false, pending: true, status: 'pending', peerOnline: true, transportOnline: false,
       connectionPath: 'checking', connectionProgress: { phase: 'signaling', attempt: 0, initiator: 'h' },
-      connectionFailure: null, session: null, recovery: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
+      connectionFailure: null, signalingDiagnostics: createSignalingDiagnostics(),
+      session: null, recovery: null, progress: emptyProgress(), fileStates: new Map(), error: null, statsReported: false,
     };
     this.clients.set(key, c);
     this.clientPage = Number.MAX_SAFE_INTEGER;
@@ -1130,9 +1158,18 @@ export class HostController {
   }
 
   sendClientSignal(c, data) {
-    if (!this.clientOnCurrentRoom(c)) return false;
-    if (typeof data !== 'string' || data.length === 0 || data.length > MAX_SIGNAL_DATA_BYTES) return false;
-    return Boolean(this.relay?.send({ type: 'signal', client: c.id, data }));
+    const type = signalTypeFromData(data);
+    if (!this.clientOnCurrentRoom(c)) {
+      recordOutboundSignal(c.signalingDiagnostics, type, false);
+      return false;
+    }
+    if (typeof data !== 'string' || data.length === 0 || data.length > MAX_SIGNAL_DATA_BYTES) {
+      recordOutboundSignal(c.signalingDiagnostics, type, false);
+      return false;
+    }
+    const ok = Boolean(this.relay?.send({ type: 'signal', client: c.id, data }));
+    recordOutboundSignal(c.signalingDiagnostics, type, ok);
+    return ok;
   }
 
   startClientSession(c) {
@@ -1149,6 +1186,7 @@ export class HostController {
     try {
       session = new SecureSession({
         role: 'h', connection: c.connection, iceServers: this.config.iceServers,
+        signalingDiagnostics: c.signalingDiagnostics,
         sendSignal: (data) => this.sendClientSignal(c, data),
         onEvent: (type, detail) => this.onClientEvent(c, type, detail),
         files: items, revision: this.manifestRev, paddingMode: this.paddingMode,

@@ -97,6 +97,45 @@ function exchangeSummary(exchange) {
     + ` rejected=${rejected.length > 0 ? rejected.join(',') : '0'}`;
 }
 
+const SIGNAL_TYPE_LABELS = Object.freeze({
+  offer: 'offer', answer: 'answer', ice: 'ice', requestOffer: 'request-offer', offerRequest: 'offer-request', other: 'other',
+});
+const SIGNAL_DROP_LABELS = Object.freeze({
+  malformedOuter: 'malformed-outer', oversized: 'oversized', parseFailed: 'parse-failed',
+  unknownClient: 'unknown-client', noSession: 'no-session', invalidType: 'invalid-type',
+});
+const RELAY_ERROR_LABELS = Object.freeze({
+  peerBusy: 'peer-busy', rateLimited: 'rate-limited', signalTooLarge: 'signal-too-large',
+  staleClient: 'stale-client', peerOffline: 'peer-offline', other: 'other',
+});
+
+function typeCounts(types) {
+  return Object.entries(SIGNAL_TYPE_LABELS)
+    .map(([key, label]) => [label, count(types?.[key])])
+    .filter(([, value]) => value > 0)
+    .map(([label, value]) => `${label}=${value}`);
+}
+
+function labeledCounts(labels, source) {
+  return Object.entries(labels)
+    .map(([key, label]) => [label, count(source?.[key])])
+    .filter(([, value]) => value > 0)
+    .map(([label, value]) => `${label}=${value}`);
+}
+
+function signalingSummary(signaling) {
+  if (!signaling?.outbound || !signaling?.inbound || !signaling?.relayErrors) return '';
+  const outTypes = typeCounts(signaling.outbound.byType);
+  const inTypes = typeCounts(signaling.inbound.byType);
+  const dropped = labeledCounts(SIGNAL_DROP_LABELS, signaling.inbound.dropped);
+  const relayErrors = labeledCounts(RELAY_ERROR_LABELS, signaling.relayErrors);
+  return `signals - out submitted=${count(signaling.outbound.submitted)} failed=${count(signaling.outbound.failed)}`
+    + `${outTypes.length ? ` (${outTypes.join(',')})` : ''};`
+    + ` in frames=${count(signaling.inbound.frames)} parsed=${count(signaling.inbound.parsed)}`
+    + `${inTypes.length ? ` (${inTypes.join(',')})` : ''} dropped=${dropped.length ? dropped.join(',') : '0'};`
+    + ` relay-errors=${relayErrors.length ? relayErrors.join(',') : '0'}`;
+}
+
 export function formatConnectionLog(event) {
   if (!event || typeof event !== 'object') return null;
   const attempt = attemptNumber(event.attempt);
@@ -105,14 +144,15 @@ export function formatConnectionLog(event) {
     const phase = normalizeConnectionPhase(event.phase);
     if (phase === 'signaling') return `${base} attempt ${attempt} started by ${initiatorLabel(event.initiator)}`;
     const exchange = exchangeSummary(event.summary?.exchange);
+    const signaling = signalingSummary(event.signaling);
     if (phase === 'discovering') {
       return `${base} attempt ${attempt}: looking for a direct route - `
         + `${sideSummary('local', event.summary?.local)}; ${sideSummary('remote', event.summary?.remote)}`
-        + `${exchange ? `; ${exchange}` : ''}`;
+        + `${exchange ? `; ${exchange}` : ''}${signaling ? `; ${signaling}` : ''}`;
     }
     if (phase === 'checking') {
       return `${base} attempt ${attempt}: testing direct routes - ${pairSummary(event.summary?.pairs)}`
-        + `${exchange ? `; ${exchange}` : ''}`;
+        + `${exchange ? `; ${exchange}` : ''}${signaling ? `; ${signaling}` : ''}`;
     }
     if (phase === 'verifying') return `${base} attempt ${attempt}: route opened; verifying connection`;
     if (phase === 'retrying') return `${base} attempt ${attempt}: trying another direct route with ${initiatorLabel(event.initiator)} as initiator`;
@@ -133,8 +173,9 @@ export function formatConnectionLog(event) {
     const reason = normalizeConnectionFailure(event.reason);
     const trigger = event.trigger ? `, trigger ${normalizeConnectionTrigger(event.trigger)}` : '';
     const exchange = exchangeSummary(event.exchange);
+    const signaling = signalingSummary(event.signaling);
     return `${base} attempt ${attempt} failed (${reason}${trigger}): ${FAILURE_TEXT[reason]}`
-      + `${exchange ? `; ${exchange}` : ''}`;
+      + `${exchange ? `; ${exchange}` : ''}${signaling ? `; ${signaling}` : ''}`;
   }
   return null;
 }

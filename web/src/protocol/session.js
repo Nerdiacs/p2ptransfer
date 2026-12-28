@@ -20,6 +20,7 @@ import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } fro
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
 import { emptyPairSummary, selectedConnectionInfo, summarizePairStats } from '../net/connection-path.js';
+import { snapshotSignalingDiagnostics } from '../net/signaling-diagnostics.js';
 import {
   CANDIDATE_REJECTION, createCandidateExchange, createCandidateTracker, recordCandidateText,
   recordSdpCandidates, rejectRemoteCandidate, snapshotCandidateExchange, snapshotCandidateSide,
@@ -61,6 +62,7 @@ export class SecureSession {
    * @param {'h'|'g'} opts.role
    * @param {object} opts.connection {masterKey, transcriptHash, confirmHostKey, confirmGuestKey}
    * @param {Array} opts.iceServers
+   * @param {object} [opts.signalingDiagnostics] local-only safe relay counters shared with the controller
    * @param {(data:string)=>boolean} opts.sendSignal
    * @param {(type:string, detail:object)=>void} opts.onEvent
    * @param {Array<{id:number,name:string,size:number,root:string,blob:Blob}>} [opts.files] host only
@@ -76,6 +78,7 @@ export class SecureSession {
     this.confirmHostKey = opts.connection.confirmHostKey;
     this.confirmGuestKey = opts.connection.confirmGuestKey;
     this.iceServers = Array.isArray(opts.iceServers) ? opts.iceServers : [];
+    this.signalingDiagnostics = opts.signalingDiagnostics || null;
     this.sendSignalFn = opts.sendSignal;
     this.emitFn = opts.onEvent ?? (() => {});
     this.paddingMode = PADDING_MODES.includes(opts.paddingMode) ? opts.paddingMode : 'balanced';
@@ -428,9 +431,20 @@ export class SecureSession {
       dc.binaryType = 'arraybuffer';
       this._attachDataChannel(t, dc);
       pc.onicecandidate = (ev) => {
-        if (!ev.candidate || this.t !== t || t.closed) return;
+        if (this.t !== t || t.closed) return;
+        if (!ev.candidate) {
+          t.gatherEnded = true;
+          this._finishGatherWait(t);
+          return;
+        }
         this._noteLocalCandidate(t, ev.candidate.candidate);
         this._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: this.role, c: ev.candidate.toJSON() });
+      };
+      pc.onicegatheringstatechange = () => {
+        if (this.t === t && !t.closed && pc.iceGatheringState === 'complete') {
+          t.gatherEnded = true;
+          this._finishGatherWait(t);
+        }
       };
       pc.onconnectionstatechange = () => this._onPcState(t);
     } catch {
@@ -444,8 +458,11 @@ export class SecureSession {
       if (this.t !== t || t.closed) return;
       await t.pc.setLocalDescription(offer);
       if (this.t !== t || t.closed) return;
-      this._noteLocalSdp(t, t.pc.localDescription.sdp);
-      const signal = { t: 'offer', id: t.offerId, sdp: t.pc.localDescription.sdp };
+      await this._waitForIceGathering(t);
+      if (this.t !== t || t.closed) return;
+      const sdp = t.pc.localDescription.sdp;
+      this._noteLocalSdp(t, sdp);
+      const signal = { t: 'offer', id: t.offerId, sdp };
       if (grant) signal.grant = grant;
       if (!this._signal(signal)) throw new Error('signal_failed');
       this._flushLocalCandidates(t);
@@ -466,6 +483,7 @@ export class SecureSession {
       answerApplying: false, remoteSet: false,
       offerTimer: null, connectTimer: null, monitorTimer: null,
       disconnectTimer: null, pathTimer: null, authTimer: null,
+      gatherTimer: null, gatherResolve: null, gatherEnded: false,
       attempt: ++this.attemptSeq, iceSummary: null, lastProgressSignature: null,
       localCandidates: createCandidateTracker(), remoteCandidates: createCandidateTracker(),
       exchange: createCandidateExchange(), pairStats: emptyPairSummary(),
@@ -513,9 +531,20 @@ export class SecureSession {
         if (this.t === t && !t.closed) this._attachDataChannel(t, ev.channel);
       };
       pc.onicecandidate = (ev) => {
-        if (!ev.candidate || this.t !== t || t.closed) return;
+        if (this.t !== t || t.closed) return;
+        if (!ev.candidate) {
+          t.gatherEnded = true;
+          this._finishGatherWait(t);
+          return;
+        }
         this._noteLocalCandidate(t, ev.candidate.candidate);
         this._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: this.role, c: ev.candidate.toJSON() });
+      };
+      pc.onicegatheringstatechange = () => {
+        if (this.t === t && !t.closed && pc.iceGatheringState === 'complete') {
+          t.gatherEnded = true;
+          this._finishGatherWait(t);
+        }
       };
       pc.onconnectionstatechange = () => this._onPcState(t);
     } catch {
@@ -535,8 +564,11 @@ export class SecureSession {
       if (this.t !== t || t.closed) return;
       await t.pc.setLocalDescription(answer);
       if (this.t !== t || t.closed) return;
-      this._noteLocalSdp(t, t.pc.localDescription.sdp);
-      if (!this._signal({ t: 'answer', id: t.offerId, sdp: t.pc.localDescription.sdp })) throw new Error('signal_failed');
+      await this._waitForIceGathering(t);
+      if (this.t !== t || t.closed) return;
+      const sdp = t.pc.localDescription.sdp;
+      this._noteLocalSdp(t, sdp);
+      if (!this._signal({ t: 'answer', id: t.offerId, sdp })) throw new Error('signal_failed');
       t.answerApplying = false;
       this._flushLocalCandidates(t);
     })().catch(() => {
@@ -748,6 +780,27 @@ export class SecureSession {
     this._startConnectionMonitor(t);
   }
 
+  _waitForIceGathering(t) {
+    if (!t || t.closed || this.t !== t || t.gatherEnded || t.pc?.iceGatheringState === 'complete'
+      || typeof t.pc?.iceGatheringState !== 'string') {
+      return Promise.resolve();
+    }
+    if (t.gatherResolve) return Promise.resolve();
+    return new Promise((resolve) => {
+      t.gatherResolve = resolve;
+      this._clearTimer(t, 'gatherTimer');
+      t.gatherTimer = setTimeout(() => this._finishGatherWait(t), CONNECTION_LIMITS.gatherTimeoutMs);
+    });
+  }
+
+  _finishGatherWait(t) {
+    if (!t) return;
+    this._clearTimer(t, 'gatherTimer');
+    const resolve = t.gatherResolve;
+    t.gatherResolve = null;
+    if (resolve) resolve();
+  }
+
   _startOfferTimer(t) {
     this._clearTimer(t, 'offerTimer');
     t.offerTimer = setTimeout(() => {
@@ -804,11 +857,13 @@ export class SecureSession {
   _emitConnectionProgress(t, phase) {
     if (!t || t !== this.t || t.closed) return;
     const summary = t.iceSummary || null;
-    const signature = `${phase}:${summary ? JSON.stringify(summary) : ''}`;
+    const signaling = snapshotSignalingDiagnostics(this.signalingDiagnostics);
+    const signature = `${phase}:${summary ? JSON.stringify(summary) : ''}:${signaling ? JSON.stringify(signaling) : ''}`;
     if (t.lastProgressSignature === signature) return;
     t.lastProgressSignature = signature;
     const detail = { attempt: t.attempt, initiator: t.offerer, phase };
     if (summary) detail.summary = summary;
+    if (signaling) detail.signaling = signaling;
     this.emit('connection-progress', detail);
   }
 
@@ -830,6 +885,8 @@ export class SecureSession {
     const detail = { attempt: t.attempt, reason };
     if (trigger) detail.trigger = normalizeConnectionTrigger(trigger);
     if (t.exchange) detail.exchange = snapshotCandidateExchange(t.exchange);
+    const signaling = snapshotSignalingDiagnostics(this.signalingDiagnostics);
+    if (signaling) detail.signaling = signaling;
     this.emit('connection-failure', detail);
   }
 
@@ -2229,12 +2286,14 @@ export class SecureSession {
   _teardownTransport(t) {
     if (!t || t.closed) return;
     t.closed = true;
+    this._finishGatherWait(t);
     this._clearTimer(t, 'offerTimer');
     this._clearTimer(t, 'connectTimer');
     this._clearTimer(t, 'monitorTimer');
     this._clearTimer(t, 'disconnectTimer');
     this._clearTimer(t, 'pathTimer');
     this._clearTimer(t, 'authTimer');
+    this._clearTimer(t, 'gatherTimer');
     this._cancelRunner(t);
     if (this.t === t) this.t = null;
     try { if (t.dc) t.dc.close(); } catch { /* ignore */ }

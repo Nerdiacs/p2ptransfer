@@ -15,6 +15,12 @@ import {
 import {
   CONNECTION_LOG_PREFIX, formatConnectionLog, logConnectionEvent,
 } from '../src/net/connection-log.js';
+import {
+  createSignalingDiagnostics, recordInboundSignalDropped, recordInboundSignalFrame,
+  recordInboundSignalParsed, recordOutboundSignal, recordRelayError, signalTypeFromData,
+  snapshotSignalingDiagnostics,
+} from '../src/net/signaling-diagnostics.js';
+import { CONNECTION_LIMITS } from '../src/net/retry.js';
 
 function stats(records) {
   const map = new Map();
@@ -142,6 +148,31 @@ test('candidate exchange counters stay bounded and expose only fixed rejection r
   assert.equal(JSON.stringify(snapshot).includes('203.0.113.9'), false);
 });
 
+test('signaling boundary counters stay safe and classify local drops and relay errors', () => {
+  const diagnostics = createSignalingDiagnostics();
+  assert.equal(signalTypeFromData('{"t":"ice","candidate":"secret"}'), 'ice');
+  assert.equal(signalTypeFromData('not-json'), 'other');
+  recordOutboundSignal(diagnostics, 'offer', true);
+  recordOutboundSignal(diagnostics, 'ice', true);
+  recordOutboundSignal(diagnostics, 'ice', false);
+  recordInboundSignalFrame(diagnostics);
+  recordInboundSignalParsed(diagnostics, 'answer');
+  recordInboundSignalFrame(diagnostics);
+  recordInboundSignalDropped(diagnostics, 'parseFailed');
+  recordInboundSignalDropped(diagnostics, 'invalidType');
+  recordRelayError(diagnostics, 'peer_busy');
+  recordRelayError(diagnostics, 'unexpected');
+  const snapshot = snapshotSignalingDiagnostics(diagnostics);
+  assert.equal(snapshot.outbound.submitted, 2);
+  assert.equal(snapshot.outbound.failed, 1);
+  assert.equal(snapshot.inbound.frames, 2);
+  assert.equal(snapshot.inbound.dropped.parseFailed, 1);
+  assert.equal(snapshot.inbound.dropped.invalidType, 1);
+  assert.equal(snapshot.relayErrors.peerBusy, 1);
+  assert.equal(snapshot.relayErrors.other, 1);
+  assert.equal(JSON.stringify(snapshot).includes('secret'), false);
+});
+
 test('diagnostic keys and triggers normalize unknown values to safe copy', () => {
   assert.equal(normalizeConnectionPhase('made-up'), 'signaling');
   assert.equal(normalizeConnectionFailure('made-up'), CONNECTION_FAILURE.UNAVAILABLE);
@@ -172,6 +203,11 @@ test('console messages include local role and never endpoint data', () => {
         local: { generated: 2, signalsQueued: 2, signalsSent: 2, signalsFailed: 0 },
         remote: { signalsReceived: 2, signalsAccepted: 2, signalsQueued: 0, signalsFlushed: 0, signalsApplied: 2, sdpCandidates: 0, rejected: {} },
       },
+      signaling: {
+        outbound: { submitted: 2, failed: 0, byType: { offer: 1, ice: 1 } },
+        inbound: { frames: 2, parsed: 2, byType: { answer: 1, ice: 1 }, dropped: { parseFailed: 0 } },
+        relayErrors: { peerBusy: 0 },
+      },
     }),
   ];
   assert.equal(messages.every(Boolean), true);
@@ -182,6 +218,7 @@ test('console messages include local role and never endpoint data', () => {
   assert.match(messages[8], /address family unavailable/);
   assert.match(messages[9], /trigger connect-timeout/);
   assert.match(messages[9], /exchange - local generated=2/);
+  assert.match(messages[9], /signals - out submitted=2/);
   const all = messages.join('\n');
   for (const forbidden of ['203.0.113.9', '198.51.100.7', '2001:db8', '1a2b3c.local', '4000', '5000', 'candidate:', 'sdp', 'ufrag', 'room']) {
     assert.equal(all.includes(forbidden), false, `console output leaked ${forbidden}`);
@@ -278,6 +315,109 @@ test('host can grant a guest-created direct offer and still answer as authority'
     assert.match(wire.find((line) => line.startsWith('offer:')), /grant/);
     assert.deepEqual(hostEvents.filter((event) => event.type === 'connection-progress').map((event) => event.detail.phase), ['signaling', 'discovering']);
     assert.ok(hostEvents.some((event) => event.type === 'connection-trace' && event.detail.code === 'grant-accepted'));
+  } finally {
+    host.dispose();
+    guest.dispose();
+    globalThis.RTCPeerConnection = previous;
+  }
+});
+
+class GatheringPeerConnection {
+  static instances = [];
+  constructor() {
+    this.connectionState = 'new';
+    this.iceGatheringState = 'new';
+    this.localDescription = null;
+    this.remoteDescription = null;
+    GatheringPeerConnection.instances.push(this);
+  }
+  createDataChannel() { this.dc = new FakeDataChannel(); return this.dc; }
+  async createOffer() { return { type: 'offer', sdp: 'v=0 base-offer' }; }
+  async createAnswer() { return { type: 'answer', sdp: 'v=0 base-answer' }; }
+  async setLocalDescription(description) { this.localDescription = { ...description }; this.iceGatheringState = 'gathering'; }
+  async setRemoteDescription(description) { this.remoteDescription = description; }
+  async addIceCandidate() {}
+  addLocalCandidate(line) {
+    if (!this.localDescription) return;
+    this.localDescription.sdp += `\r\na=${line}`;
+    this.onicecandidate?.({ candidate: { candidate: line, toJSON: () => ({ candidate: line, sdpMid: '0', sdpMLineIndex: 0 }) } });
+  }
+  completeGathering() { this.iceGatheringState = 'complete'; this.onicegatheringstatechange?.(); }
+  close() { this.connectionState = 'closed'; }
+}
+
+test('offers wait for gathering and carry candidates in SDP before trickle', async () => {
+  const previous = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = GatheringPeerConnection;
+  GatheringPeerConnection.instances = [];
+  const { host, guest } = await signalPair();
+  const signals = [];
+  try {
+    host.sendSignalFn = (data) => { signals.push(JSON.parse(data)); return true; };
+    host._startOffer('h');
+    await flush();
+    const pc = GatheringPeerConnection.instances.at(-1);
+    assert.ok(pc);
+    assert.equal(signals.length, 0, 'offer must wait for bounded gathering');
+    pc.addLocalCandidate(localV4Line);
+    pc.completeGathering();
+    await flush();
+    assert.equal(signals[0].t, 'offer');
+    assert.match(signals[0].sdp, /a=candidate:/);
+    assert.ok(signals.some((signal) => signal.t === 'ice'));
+    assert.equal(host.t.exchange.local.generated, 1);
+    assert.equal(host.t.exchange.local.signalsSent, 1);
+  } finally {
+    host.dispose();
+    guest.dispose();
+    globalThis.RTCPeerConnection = previous;
+  }
+});
+
+test('answers also wait for gathering and carry candidates in SDP', async () => {
+  const previous = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = GatheringPeerConnection;
+  GatheringPeerConnection.instances = [];
+  const { host, guest } = await signalPair();
+  const guestSignals = [];
+  try {
+    guest.sendSignalFn = (data) => { guestSignals.push(JSON.parse(data)); return true; };
+    host._startOffer('h');
+    await flush();
+    const hostPc = host.t.pc;
+    hostPc.addLocalCandidate(localV4Line);
+    hostPc.completeGathering();
+    await flush();
+    assert.ok(guest.t?.pc);
+    assert.equal(guestSignals.length, 0, 'answer waits for guest gathering');
+    guest.t.pc.addLocalCandidate(remoteV4Line);
+    guest.t.pc.completeGathering();
+    await flush();
+    assert.equal(guestSignals[0].t, 'answer');
+    assert.match(guestSignals[0].sdp, /a=candidate:/);
+  } finally {
+    host.dispose();
+    guest.dispose();
+    globalThis.RTCPeerConnection = previous;
+  }
+});
+
+test('gathering wait is bounded and falls back to partial SDP plus trickle', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const previous = globalThis.RTCPeerConnection;
+  globalThis.RTCPeerConnection = GatheringPeerConnection;
+  GatheringPeerConnection.instances = [];
+  const { host, guest } = await signalPair();
+  const signals = [];
+  try {
+    host.sendSignalFn = (data) => { signals.push(JSON.parse(data)); return true; };
+    host._startOffer('h');
+    await flush();
+    assert.equal(signals.length, 0);
+    t.mock.timers.tick(CONNECTION_LIMITS.gatherTimeoutMs);
+    await flush();
+    assert.equal(signals[0].t, 'offer');
+    assert.doesNotMatch(signals[0].sdp, /a=candidate:/);
   } finally {
     host.dispose();
     guest.dispose();

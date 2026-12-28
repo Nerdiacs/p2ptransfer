@@ -20,6 +20,7 @@ import {
 import { KEY_SETUP_MIN_MS, KeySetupRun, formatKeySetupPercent } from '../src/app/key-setup.js';
 import { HostController, canStartSessionFromRelay } from '../src/app/host.js';
 import { GuestController } from '../src/app/guest.js';
+import { createSignalingDiagnostics } from '../src/net/signaling-diagnostics.js';
 import { AnalysisQueue } from '../src/app/analysis-queue.js';
 import { generateIdentity } from '../src/core/crypto.js';
 import { b64uEncode, randomId } from '../src/core/encoding.js';
@@ -785,6 +786,43 @@ test('initial connection dialog survives authentication and closes after manifes
   assert.equal(dismissed, 1, 'manifest acceptance makes the transfer view usable');
   assert.equal(guest.initialConnectionOpen, false);
   assert.equal(guest.connectionDialog, null);
+});
+
+test('controller signal boundaries count parsing, drops and relay errors without payload data', () => {
+  const guest = Object.create(GuestController.prototype);
+  guest.terminal = false;
+  guest.signalingDiagnostics = createSignalingDiagnostics();
+  let guestSeen = 0;
+  guest.session = { handleSignal(value) { guestSeen += 1; assert.equal(value.t, 'ice'); } };
+  guest.handleRelayMessage({ type: 'signal', data: '{"t":"ice","c":{"candidate":"secret"}}' });
+  guest.handleRelayMessage({ type: 'signal', data: 'not-json' });
+  guest.handleRelayMessage({ type: 'signal', data: '{"t":"unknown"}' });
+  guest.handleRelayMessage({ type: 'error', code: 'peer_busy' });
+  assert.equal(guestSeen, 1);
+  assert.equal(guest.signalingDiagnostics.inbound.frames, 3);
+  assert.equal(guest.signalingDiagnostics.inbound.parsed, 2);
+  assert.equal(guest.signalingDiagnostics.inbound.dropped.parseFailed, 1);
+  assert.equal(guest.signalingDiagnostics.inbound.dropped.invalidType, 1);
+  assert.equal(guest.signalingDiagnostics.relayErrors.peerBusy, 1);
+  assert.equal(JSON.stringify(guest.signalingDiagnostics).includes('secret'), false);
+
+  const host = Object.create(HostController.prototype);
+  host.destroyed = false;
+  host.phase = 'waiting';
+  let hostSeen = 0;
+  const client = {
+    signalingDiagnostics: createSignalingDiagnostics(),
+    session: { handleSignal(value) { hostSeen += 1; assert.equal(value.t, 'answer'); } },
+  };
+  host.clientForRelay = (id) => (id === 'client-one' ? client : null);
+  host.handleRelayMessage({ type: 'signal', client: 'client-one', data: '{"t":"answer"}' }, 1);
+  host.handleRelayMessage({ type: 'signal', client: 'client-one', data: '' }, 1);
+  host.handleRelayMessage({ type: 'error', client: 'client-one', code: 'rate_limited' }, 1);
+  assert.equal(hostSeen, 1);
+  assert.equal(client.signalingDiagnostics.inbound.frames, 2);
+  assert.equal(client.signalingDiagnostics.inbound.parsed, 1);
+  assert.equal(client.signalingDiagnostics.inbound.dropped.malformedOuter, 1);
+  assert.equal(client.signalingDiagnostics.relayErrors.rateLimited, 1);
 });
 
 test('analysis queue runs one latest job per file and drops obsolete results', () => {

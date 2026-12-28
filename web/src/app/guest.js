@@ -25,6 +25,11 @@ import {
   connectionFailureKey, connectionPhaseKey, normalizeConnectionFailure, normalizeConnectionPhase,
 } from '../net/connection-diagnostics.js';
 import { logConnectionEvent } from '../net/connection-log.js';
+import {
+  createSignalingDiagnostics, recordInboundSignalDropped, recordInboundSignalFrame,
+  recordInboundSignalParsed, recordOutboundSignal, recordRelayError, signalTypeFromData,
+  signalTypeFromParsed,
+} from '../net/signaling-diagnostics.js';
 import { receiveRoom } from './route.js';
 import { renderAcknowledgement } from './ack.js';
 import { ConnectionDialog } from './connection-dialog.js';
@@ -67,6 +72,7 @@ export class GuestController {
     this.connectionPath = 'checking';
     this.connectionProgress = { phase: 'signaling', attempt: 0, initiator: 'h' };
     this.connectionFailure = null;
+    this.signalingDiagnostics = createSignalingDiagnostics();
     this.initialConnectionOpen = false;
     this.connectionDialog = null;
     this.clientName = '';
@@ -552,12 +558,36 @@ export class GuestController {
       }
     }
     switch (msg.type) {
-      case 'signal':
-        if (typeof msg.data !== 'string' || msg.data.length === 0 || msg.data.length > MAX_SIGNAL_DATA_BYTES) return;
+      case 'signal': {
+        recordInboundSignalFrame(this.signalingDiagnostics);
+        if (typeof msg.data !== 'string' || msg.data.length === 0) {
+          recordInboundSignalDropped(this.signalingDiagnostics, msg.data?.length > MAX_SIGNAL_DATA_BYTES ? 'oversized' : 'malformedOuter');
+          return;
+        }
+        if (msg.data.length > MAX_SIGNAL_DATA_BYTES) {
+          recordInboundSignalDropped(this.signalingDiagnostics, 'oversized');
+          return;
+        }
+        let parsed;
         try {
-          this.session.handleSignal(JSON.parse(msg.data));
-        } catch { /* untrusted signaling: ignore malformed frames */ }
+          parsed = JSON.parse(msg.data);
+        } catch {
+          recordInboundSignalDropped(this.signalingDiagnostics, 'parseFailed');
+          return;
+        }
+        const type = signalTypeFromParsed(parsed);
+        recordInboundSignalParsed(this.signalingDiagnostics, type);
+        if (type === 'other') {
+          recordInboundSignalDropped(this.signalingDiagnostics, 'invalidType');
+          return;
+        }
+        if (!this.session) {
+          recordInboundSignalDropped(this.signalingDiagnostics, 'noSession');
+          return;
+        }
+        this.session.handleSignal(parsed);
         return;
+      }
       case 'peer_offline':
         this.peerOnline = false;
         this.session.noteSignal(this.wsOnline, false);
@@ -569,6 +599,7 @@ export class GuestController {
         this.syncRecoverySignaling();
         return;
       case 'error':
+        recordRelayError(this.signalingDiagnostics, msg.code);
         if (msg.code === 'peer_offline') {
           this.peerOnline = false;
           this.session.noteSignal(this.wsOnline, false);
@@ -767,6 +798,7 @@ export class GuestController {
     try {
       session = new SecureSession({
         role: 'g', connection: this.connection, iceServers: this.config.iceServers,
+        signalingDiagnostics: this.signalingDiagnostics,
         sendSignal: (data) => this.sendSignal(data),
         onEvent: (type, detail) => this.onSessionEvent(type, detail),
         createFileSink: (fileId, size) => this.createFileSink(fileId, size),
@@ -792,9 +824,18 @@ export class GuestController {
   }
 
   sendSignal(data) {
-    if (!this.relay || !this.wsOnline) return false;
-    if (typeof data !== 'string' || data.length === 0 || data.length > MAX_SIGNAL_DATA_BYTES) return false;
-    return this.relay.send({ type: 'signal', data });
+    const type = signalTypeFromData(data);
+    if (!this.relay || !this.wsOnline) {
+      recordOutboundSignal(this.signalingDiagnostics, type, false);
+      return false;
+    }
+    if (typeof data !== 'string' || data.length === 0 || data.length > MAX_SIGNAL_DATA_BYTES) {
+      recordOutboundSignal(this.signalingDiagnostics, type, false);
+      return false;
+    }
+    const ok = this.relay.send({ type: 'signal', data });
+    recordOutboundSignal(this.signalingDiagnostics, type, ok);
+    return ok;
   }
 
   // ------------------------------------------------------------ session events
