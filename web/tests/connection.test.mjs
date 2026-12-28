@@ -4,8 +4,9 @@ import {
   classifySelectedCandidatePair, emptyPairSummary, selectedConnectionInfo, summarizePairStats,
 } from '../src/net/connection-path.js';
 import {
-  candidateFamilies, createCandidateTracker, recordCandidateText, recordSdpCandidates,
-  snapshotCandidateSide, summarizeCandidate, summarizeSdpCandidates,
+  candidateFamilies, createCandidateExchange, createCandidateTracker, recordCandidateText,
+  recordSdpCandidates, rejectRemoteCandidate, snapshotCandidateExchange, snapshotCandidateSide,
+  summarizeCandidate, summarizeSdpCandidates,
 } from '../src/net/ice-candidates.js';
 import {
   CONNECTION_FAILURE, classifyConnectionFailure, connectionFailureKey, connectionPhaseKey,
@@ -112,6 +113,33 @@ test('failure classification uses tracked candidates rather than optional statis
     [{ id: 'p1', type: 'candidate-pair', localCandidateId: 'x', remoteCandidateId: 'y', state: 'failed' }],
   );
   assert.equal(classifyConnectionFailure('connect', noStatsCandidateReports), CONNECTION_FAILURE.NO_PATH);
+
+  const invalidSignals = summaryFromLines([localV4Line], []);
+  invalidSignals.exchange = { remote: { signalsReceived: 2, signalsAccepted: 0, sdpCandidates: 0, signalsApplied: 0, rejected: { addFailed: 0 } } };
+  assert.equal(classifyConnectionFailure('connect', invalidSignals), CONNECTION_FAILURE.SETUP);
+
+  const applicationFailure = summaryFromLines([localV4Line], [remoteV4Line]);
+  applicationFailure.exchange = {
+    remote: { signalsReceived: 1, signalsAccepted: 1, sdpCandidates: 0, signalsApplied: 0, rejected: { addFailed: 1 } },
+  };
+  assert.equal(classifyConnectionFailure('connect', applicationFailure), CONNECTION_FAILURE.APPLICATION);
+});
+
+test('candidate exchange counters stay bounded and expose only fixed rejection reasons', () => {
+  const exchange = createCandidateExchange();
+  exchange.local.generated = 2;
+  exchange.local.signalsQueued = 2;
+  exchange.local.signalsSent = 1;
+  exchange.local.signalsFailed = 1;
+  exchange.remote.signalsReceived = 3;
+  exchange.remote.signalsAccepted = 2;
+  assert.equal(rejectRemoteCandidate(exchange, 'addFailed'), true);
+  assert.equal(rejectRemoteCandidate(exchange, 'not-a-reason'), false);
+  const snapshot = snapshotCandidateExchange(exchange);
+  assert.equal(snapshot.remote.rejected.addFailed, 1);
+  assert.equal(snapshot.remote.addFailureReported, undefined);
+  assert.equal(snapshot.local.signalsSent, 1);
+  assert.equal(JSON.stringify(snapshot).includes('203.0.113.9'), false);
 });
 
 test('diagnostic keys and triggers normalize unknown values to safe copy', () => {
@@ -138,7 +166,13 @@ test('console messages include local role and never endpoint data', () => {
     formatConnectionLog({ kind: 'trace', role: 'h', code: 'retry-scheduled', attempt: 3, initiator: 'h' }),
     formatConnectionLog({ kind: 'connected', role: 'g', attempt: 1, family: 'ipv6' }),
     formatConnectionLog({ kind: 'connected', role: 'g', attempt: 1, family: 'unknown' }),
-    formatConnectionLog({ kind: 'failed', role: 'h', attempt: 1, reason: 'no-common-family', trigger: 'connect_timeout' }),
+    formatConnectionLog({
+      kind: 'failed', role: 'h', attempt: 1, reason: 'no-common-family', trigger: 'connect_timeout',
+      exchange: {
+        local: { generated: 2, signalsQueued: 2, signalsSent: 2, signalsFailed: 0 },
+        remote: { signalsReceived: 2, signalsAccepted: 2, signalsQueued: 0, signalsFlushed: 0, signalsApplied: 2, sdpCandidates: 0, rejected: {} },
+      },
+    }),
   ];
   assert.equal(messages.every(Boolean), true);
   assert.ok(messages[0].startsWith(`${CONNECTION_LOG_PREFIX} guest:`));
@@ -147,6 +181,7 @@ test('console messages include local role and never endpoint data', () => {
   assert.match(messages[2], /pairs=1/);
   assert.match(messages[8], /address family unavailable/);
   assert.match(messages[9], /trigger connect-timeout/);
+  assert.match(messages[9], /exchange - local generated=2/);
   const all = messages.join('\n');
   for (const forbidden of ['203.0.113.9', '198.51.100.7', '2001:db8', '1a2b3c.local', '4000', '5000', 'candidate:', 'sdp', 'ufrag', 'room']) {
     assert.equal(all.includes(forbidden), false, `console output leaked ${forbidden}`);
@@ -309,6 +344,80 @@ test('session summaries combine tracked candidates with pair states even when st
     host._updateConnectionSummary(t);
     assert.equal(classifyConnectionFailure('connect', t.iceSummary), CONNECTION_FAILURE.NO_PATH);
     assert.equal(JSON.stringify(t.iceSummary).includes('203.0.113.9'), false);
+  } finally {
+    host.dispose();
+    guest.dispose();
+  }
+});
+
+test('received candidates stay observed when browser application rejects them', async () => {
+  const { host, guest, hostEvents } = await signalPair();
+  try {
+    const pc = { close() {}, addIceCandidate: async () => { throw new Error('private browser detail'); } };
+    const t = host._newTransport('h', 'offer1234', null, pc, 'h');
+    host.t = t;
+    host._noteLocalCandidate(t, localV4Line);
+    t.remoteSet = true;
+    host._acceptRemoteCandidate({
+      t: 'ice', id: 'offer1234', r: 'g',
+      c: { candidate: remoteV4Line, sdpMid: '0', sdpMLineIndex: 0 },
+    });
+    await flush();
+    assert.equal(t.exchange.remote.signalsReceived, 1);
+    assert.equal(t.exchange.remote.signalsAccepted, 1);
+    assert.equal(t.exchange.remote.signalsApplied, 0);
+    assert.equal(t.exchange.remote.rejected.addFailed, 1);
+    assert.equal(t.iceSummary.remote.ipv4.srflx, 1, 'received candidates remain observed');
+    assert.equal(classifyConnectionFailure('connect', t.iceSummary), CONNECTION_FAILURE.APPLICATION);
+    const trace = hostEvents.find((event) => event.type === 'connection-trace' && event.detail.code === 'remote-candidate-add-failed');
+    assert.ok(trace);
+    const serialized = JSON.stringify(hostEvents);
+    assert.equal(serialized.includes('203.0.113.9'), false);
+    assert.equal(serialized.includes('private browser detail'), false);
+  } finally {
+    host.dispose();
+    guest.dispose();
+  }
+});
+
+test('local candidate signal failures update exchange counters before transport loss', async () => {
+  const { host, guest, hostEvents } = await signalPair();
+  try {
+    host.sendSignalFn = () => false;
+    const t = host._newTransport('h', 'offer1234', null, { close() {} }, 'h');
+    host.t = t;
+    t.localSignaled = true;
+    host._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: 'h', c: { candidate: localV4Line } });
+    assert.equal(t.exchange.local.signalsQueued, 1);
+    assert.equal(t.exchange.local.signalsSent, 0);
+    assert.equal(t.exchange.local.signalsFailed, 1);
+    const failure = hostEvents.find((event) => event.type === 'connection-failure');
+    assert.equal(failure.detail.trigger, 'ice-signaling-failed');
+    assert.equal(failure.detail.exchange.local.signalsFailed, 1);
+  } finally {
+    host.dispose();
+    guest.dispose();
+  }
+});
+
+test('remote candidates arriving before the description are queued then applied once', async () => {
+  const { host, guest } = await signalPair();
+  try {
+    const pc = { close() {}, addIceCandidate: async () => {} };
+    const t = host._newTransport('h', 'offer1234', null, pc, 'h');
+    host.t = t;
+    host._acceptRemoteCandidate({
+      t: 'ice', id: 'offer1234', r: 'g',
+      c: { candidate: remoteV4Line, sdpMid: '0', sdpMLineIndex: 0 },
+    });
+    assert.equal(t.exchange.remote.signalsQueued, 1);
+    assert.equal(t.exchange.remote.signalsApplied, 0);
+    t.remoteSet = true;
+    await host._flushRemoteCandidates(t);
+    assert.equal(t.exchange.remote.signalsFlushed, 1);
+    assert.equal(t.exchange.remote.signalsApplied, 1);
+    assert.equal(t.exchange.remote.rejected.addFailed, 0);
+    assert.equal(t.iceSummary.remote.ipv4.srflx, 1);
   } finally {
     host.dispose();
     guest.dispose();

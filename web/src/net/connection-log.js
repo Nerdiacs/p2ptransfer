@@ -12,6 +12,7 @@ const FAILURE_TEXT = Object.freeze({
   [CONNECTION_FAILURE.NO_ROUTE]: 'a usable direct route was not discovered',
   [CONNECTION_FAILURE.NO_FAMILY]: 'the devices have no usable address family in common',
   [CONNECTION_FAILURE.NO_PATH]: 'route pairs were found but none succeeded',
+  [CONNECTION_FAILURE.APPLICATION]: 'received route candidates could not be applied',
   [CONNECTION_FAILURE.VERIFICATION]: 'a route opened but verification did not complete',
   [CONNECTION_FAILURE.LOST]: 'the authenticated direct connection was interrupted',
   [CONNECTION_FAILURE.UNAVAILABLE]: 'the direct connection could not be completed',
@@ -26,6 +27,7 @@ const TRACE_TEXT = Object.freeze({
   'grant-signal-failed': 'guest offer request could not be sent',
   'retry-scheduled': 'next direct attempt scheduled',
   'retry-waiting': 'retry waiting for signaling and peer availability',
+  'remote-candidate-add-failed': 'a received candidate could not be applied',
 });
 
 function count(value) {
@@ -74,6 +76,27 @@ function pairSummary(pairs) {
     + ` succeeded=${count(pairs.succeeded)} checking=${count(pairs.checking)} failed=${count(pairs.failed)}`;
 }
 
+const REJECTION_LABELS = Object.freeze({
+  staleOffer: 'stale-offer', wrongRole: 'wrong-role', malformed: 'malformed',
+  bufferFull: 'buffer-full', authenticated: 'authenticated', closed: 'closed', addFailed: 'add-failed',
+});
+
+function exchangeSummary(exchange) {
+  if (!exchange?.local || !exchange?.remote) return '';
+  const local = exchange.local;
+  const remote = exchange.remote;
+  const rejected = Object.entries(REJECTION_LABELS)
+    .map(([key, label]) => [label, count(remote.rejected?.[key])])
+    .filter(([, value]) => value > 0)
+    .map(([label, value]) => `${label}=${value}`);
+  return `exchange - local generated=${count(local.generated)} queued=${count(local.signalsQueued)}`
+    + ` sent=${count(local.signalsSent)} failed=${count(local.signalsFailed)};`
+    + ` remote received=${count(remote.signalsReceived)} accepted=${count(remote.signalsAccepted)}`
+    + ` queued=${count(remote.signalsQueued)} flushed=${count(remote.signalsFlushed)}`
+    + ` applied=${count(remote.signalsApplied)} description=${count(remote.sdpCandidates)}`
+    + ` rejected=${rejected.length > 0 ? rejected.join(',') : '0'}`;
+}
+
 export function formatConnectionLog(event) {
   if (!event || typeof event !== 'object') return null;
   const attempt = attemptNumber(event.attempt);
@@ -81,12 +104,15 @@ export function formatConnectionLog(event) {
   if (event.kind === 'progress') {
     const phase = normalizeConnectionPhase(event.phase);
     if (phase === 'signaling') return `${base} attempt ${attempt} started by ${initiatorLabel(event.initiator)}`;
+    const exchange = exchangeSummary(event.summary?.exchange);
     if (phase === 'discovering') {
       return `${base} attempt ${attempt}: looking for a direct route - `
-        + `${sideSummary('local', event.summary?.local)}; ${sideSummary('remote', event.summary?.remote)}`;
+        + `${sideSummary('local', event.summary?.local)}; ${sideSummary('remote', event.summary?.remote)}`
+        + `${exchange ? `; ${exchange}` : ''}`;
     }
     if (phase === 'checking') {
-      return `${base} attempt ${attempt}: testing direct routes - ${pairSummary(event.summary?.pairs)}`;
+      return `${base} attempt ${attempt}: testing direct routes - ${pairSummary(event.summary?.pairs)}`
+        + `${exchange ? `; ${exchange}` : ''}`;
     }
     if (phase === 'verifying') return `${base} attempt ${attempt}: route opened; verifying connection`;
     if (phase === 'retrying') return `${base} attempt ${attempt}: trying another direct route with ${initiatorLabel(event.initiator)} as initiator`;
@@ -106,7 +132,9 @@ export function formatConnectionLog(event) {
   if (event.kind === 'failed') {
     const reason = normalizeConnectionFailure(event.reason);
     const trigger = event.trigger ? `, trigger ${normalizeConnectionTrigger(event.trigger)}` : '';
-    return `${base} attempt ${attempt} failed (${reason}${trigger}): ${FAILURE_TEXT[reason]}`;
+    const exchange = exchangeSummary(event.exchange);
+    return `${base} attempt ${attempt} failed (${reason}${trigger}): ${FAILURE_TEXT[reason]}`
+      + `${exchange ? `; ${exchange}` : ''}`;
   }
   return null;
 }

@@ -20,9 +20,13 @@ import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } fro
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
 import { emptyPairSummary, selectedConnectionInfo, summarizePairStats } from '../net/connection-path.js';
-import { createCandidateTracker, recordCandidateText, recordSdpCandidates, snapshotCandidateSide } from '../net/ice-candidates.js';
 import {
-  classifyConnectionFailure, CONNECTION_FAILURE, normalizeConnectionTrigger,
+  CANDIDATE_REJECTION, createCandidateExchange, createCandidateTracker, recordCandidateText,
+  recordSdpCandidates, rejectRemoteCandidate, snapshotCandidateExchange, snapshotCandidateSide,
+  summarizeSdpCandidates,
+} from '../net/ice-candidates.js';
+import {
+  classifyConnectionFailure, CONNECTION_FAILURE, CONNECTION_TRIGGER, normalizeConnectionTrigger,
 } from '../net/connection-diagnostics.js';
 import { CONNECTION_LIMITS, sessionRetryDelay } from '../net/retry.js';
 import {
@@ -464,7 +468,7 @@ export class SecureSession {
       disconnectTimer: null, pathTimer: null, authTimer: null,
       attempt: ++this.attemptSeq, iceSummary: null, lastProgressSignature: null,
       localCandidates: createCandidateTracker(), remoteCandidates: createCandidateTracker(),
-      pairStats: emptyPairSummary(),
+      exchange: createCandidateExchange(), pairStats: emptyPairSummary(),
       pathResolved: false, pathFamily: 'unknown', connectedReported: false,
       inboundFrames: 0, inboundBytes: 0, hostControlCount: 0,
       hostSentControls: 0, hostSentControlBytes: 0,
@@ -573,17 +577,25 @@ export class SecureSession {
       local: snapshotCandidateSide(t.localCandidates.summary),
       remote: snapshotCandidateSide(t.remoteCandidates.summary),
       pairs: t.pairStats || emptyPairSummary(),
+      exchange: t.exchange ? snapshotCandidateExchange(t.exchange) : null,
     };
   }
 
   _noteLocalCandidate(t, candidate) {
     if (!t?.localCandidates) return;
-    if (recordCandidateText(t.localCandidates, candidate)) this._updateConnectionSummary(t);
+    if (recordCandidateText(t.localCandidates, candidate)) {
+      if (t.exchange) t.exchange.local.generated += 1;
+      this._updateConnectionSummary(t);
+    }
   }
 
   _noteLocalSdp(t, sdp) {
     if (!t?.localCandidates) return;
-    if (recordSdpCandidates(t.localCandidates, sdp) > 0) this._updateConnectionSummary(t);
+    const added = recordSdpCandidates(t.localCandidates, sdp);
+    if (added > 0) {
+      if (t.exchange) t.exchange.local.generated += added;
+      this._updateConnectionSummary(t);
+    }
   }
 
   _noteRemoteCandidate(t, candidate) {
@@ -593,60 +605,133 @@ export class SecureSession {
 
   _noteRemoteSdp(t, sdp) {
     if (!t?.remoteCandidates) return;
-    if (recordSdpCandidates(t.remoteCandidates, sdp) > 0) this._updateConnectionSummary(t);
+    const count = summarizeSdpCandidates(sdp).length;
+    if (t.exchange && count > 0) t.exchange.remote.sdpCandidates += count;
+    const added = recordSdpCandidates(t.remoteCandidates, sdp);
+    if (added > 0 || count > 0) this._updateConnectionSummary(t);
   }
 
   _queueLocalCandidate(t, obj) {
+    const exchange = t.exchange?.local;
+    if (exchange) exchange.signalsQueued += 1;
     if (t.localSignaled) {
-      if (!this._signal(obj) && !t.authenticated) this._transportLost(t, 'ice_signal_failed');
+      if (this._signal(obj)) {
+        if (exchange) exchange.signalsSent += 1;
+        this._updateConnectionSummary(t);
+      } else {
+        if (exchange) exchange.signalsFailed += 1;
+        this._updateConnectionSummary(t);
+        if (!t.authenticated) this._transportLost(t, 'ice_signal_failed');
+      }
     } else if (t.candidateBuffer.length < MAX_PENDING_CANDIDATES) {
       t.candidateBuffer.push(obj);
+      this._updateConnectionSummary(t);
+    } else {
+      if (exchange) exchange.signalsFailed += 1;
+      this._updateConnectionSummary(t);
     }
   }
 
   _flushLocalCandidates(t) {
     t.localSignaled = true;
     const queued = t.candidateBuffer.splice(0);
+    const exchange = t.exchange?.local;
     for (const obj of queued) {
       if (t.closed || this.t !== t) return;
-      if (!this._signal(obj) && !t.authenticated) {
-        this._transportLost(t, 'ice_signal_failed');
+      if (!this._signal(obj)) {
+        if (exchange) exchange.signalsFailed += 1;
+        this._updateConnectionSummary(t);
+        if (!t.authenticated) this._transportLost(t, 'ice_signal_failed');
         return;
       }
+      if (exchange) exchange.signalsSent += 1;
+      this._updateConnectionSummary(t);
     }
+  }
+
+  _rejectRemoteCandidate(t, reason) {
+    if (!t?.exchange?.remote) return;
+    rejectRemoteCandidate(t.exchange, reason);
+    this._updateConnectionSummary(t);
   }
 
   _acceptRemoteCandidate(msg) {
     const t = this.t;
-    if (!t || t.closed || t.authenticated || msg.id !== t.offerId || (msg.r !== 'h' && msg.r !== 'g') || msg.r === this.role) return;
+    if (!t || t.closed) return;
+    const exchange = t.exchange?.remote;
+    if (exchange) exchange.signalsReceived += 1;
+    if (msg.id !== t.offerId) {
+      this._rejectRemoteCandidate(t, CANDIDATE_REJECTION.STALE_OFFER);
+      return;
+    }
+    if ((msg.r !== 'h' && msg.r !== 'g') || msg.r === this.role) {
+      this._rejectRemoteCandidate(t, CANDIDATE_REJECTION.WRONG_ROLE);
+      return;
+    }
+    if (t.authenticated) {
+      this._rejectRemoteCandidate(t, CANDIDATE_REJECTION.AUTHENTICATED);
+      return;
+    }
     const c = msg.c;
-    if (!isObject(c) || typeof c.candidate !== 'string' || c.candidate.length > 2048) return;
+    if (!isObject(c) || typeof c.candidate !== 'string' || c.candidate.length > 2048) {
+      this._rejectRemoteCandidate(t, CANDIDATE_REJECTION.MALFORMED);
+      return;
+    }
     const init = { candidate: c.candidate };
     if (c.sdpMid !== null && c.sdpMid !== undefined) {
-      if (typeof c.sdpMid !== 'string' || c.sdpMid.length > 64) return;
+      if (typeof c.sdpMid !== 'string' || c.sdpMid.length > 64) {
+        this._rejectRemoteCandidate(t, CANDIDATE_REJECTION.MALFORMED);
+        return;
+      }
       init.sdpMid = c.sdpMid;
     }
     if (c.sdpMLineIndex !== null && c.sdpMLineIndex !== undefined) {
-      if (!Number.isInteger(c.sdpMLineIndex) || c.sdpMLineIndex < 0 || c.sdpMLineIndex > 1024) return;
+      if (!Number.isInteger(c.sdpMLineIndex) || c.sdpMLineIndex < 0 || c.sdpMLineIndex > 1024) {
+        this._rejectRemoteCandidate(t, CANDIDATE_REJECTION.MALFORMED);
+        return;
+      }
       init.sdpMLineIndex = c.sdpMLineIndex;
     }
     if (typeof c.usernameFragment === 'string' && c.usernameFragment.length <= 256) init.usernameFragment = c.usernameFragment;
+    if (exchange) exchange.signalsAccepted += 1;
+    this._noteRemoteCandidate(t, c.candidate);
     if (t.remoteSet) {
-      void t.pc.addIceCandidate(init).then(() => {
-        if (this.t === t && !t.closed) this._noteRemoteCandidate(t, c.candidate);
-      }).catch(() => {});
+      void this._applyRemoteCandidate(t, init);
     } else if (t.pendingRemoteCandidates.length < MAX_PENDING_CANDIDATES) {
       t.pendingRemoteCandidates.push({ init, candidate: c.candidate });
+      if (exchange) exchange.signalsQueued += 1;
+      this._updateConnectionSummary(t);
+    } else {
+      this._rejectRemoteCandidate(t, CANDIDATE_REJECTION.BUFFER_FULL);
     }
+  }
+
+  _applyRemoteCandidate(t, init) {
+    return t.pc.addIceCandidate(init).then(() => {
+      if (this.t !== t || t.closed) return;
+      const exchange = t.exchange?.remote;
+      if (exchange) exchange.signalsApplied += 1;
+      this._updateConnectionSummary(t);
+    }).catch(() => {
+      if (this.t !== t || t.closed) return;
+      const exchange = t.exchange?.remote;
+      this._rejectRemoteCandidate(t, CANDIDATE_REJECTION.ADD_FAILED);
+      if (exchange && !exchange.addFailureReported) {
+        exchange.addFailureReported = true;
+        this._emitConnectionTrace('remote-candidate-add-failed', { attempt: t.attempt });
+      }
+    });
   }
 
   async _flushRemoteCandidates(t) {
     const queued = t.pendingRemoteCandidates.splice(0);
     for (const item of queued) {
       if (t.closed || this.t !== t) return;
-      await t.pc.addIceCandidate(item.init).then(() => {
-        if (this.t === t && !t.closed) this._noteRemoteCandidate(t, item.candidate);
-      }).catch(() => {});
+      if (t.exchange?.remote) {
+        t.exchange.remote.signalsFlushed += 1;
+        this._updateConnectionSummary(t);
+      }
+      await this._applyRemoteCandidate(t, item.init);
     }
   }
 
@@ -744,6 +829,7 @@ export class SecureSession {
     t.failureReported = true;
     const detail = { attempt: t.attempt, reason };
     if (trigger) detail.trigger = normalizeConnectionTrigger(trigger);
+    if (t.exchange) detail.exchange = snapshotCandidateExchange(t.exchange);
     this.emit('connection-failure', detail);
   }
 
@@ -2065,8 +2151,9 @@ export class SecureSession {
   _transportLost(t, reason) {
     if (!t || t !== this.t || t.closed) return;
     const failure = this._classifyTransportFailure(t, reason);
+    const trigger = failure === CONNECTION_FAILURE.APPLICATION ? CONNECTION_TRIGGER.CANDIDATE_ADD_FAILED : reason;
     if (t.offerer === 'h' || t.offerer === 'g') this.lastAttemptInitiator = t.offerer;
-    this._emitConnectionFailure(t, failure, reason);
+    this._emitConnectionFailure(t, failure, trigger);
     this._teardownTransport(t);
     if (this.ended) return;
     this._setConnectionPath('checking');

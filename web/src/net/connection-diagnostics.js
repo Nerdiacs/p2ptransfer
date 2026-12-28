@@ -8,6 +8,7 @@ export const CONNECTION_FAILURE = Object.freeze({
   NO_ROUTE: 'no-route-candidates',
   NO_FAMILY: 'no-common-family',
   NO_PATH: 'no-direct-path',
+  APPLICATION: 'candidate-application',
   VERIFICATION: 'verification',
   LOST: 'connection-lost',
   UNAVAILABLE: 'unavailable',
@@ -29,6 +30,7 @@ const FAILURE_KEYS = Object.freeze({
   [CONNECTION_FAILURE.NO_ROUTE]: 'app.connectionFailure.noRouteCandidates',
   [CONNECTION_FAILURE.NO_FAMILY]: 'app.connectionFailure.noCommonFamily',
   [CONNECTION_FAILURE.NO_PATH]: 'app.connectionFailure.noDirectPath',
+  [CONNECTION_FAILURE.APPLICATION]: 'app.connectionFailure.candidateApplication',
   [CONNECTION_FAILURE.VERIFICATION]: 'app.connectionFailure.verification',
   [CONNECTION_FAILURE.LOST]: 'app.connectionFailure.connectionLost',
   [CONNECTION_FAILURE.UNAVAILABLE]: 'app.connectionFailure.unavailable',
@@ -54,7 +56,19 @@ export function classifyConnectionFailure(stage, summary) {
   if (stage === 'verify') return CONNECTION_FAILURE.VERIFICATION;
   if (stage === 'setup') return CONNECTION_FAILURE.SETUP;
   if (stage !== 'connect' || !summary) return CONNECTION_FAILURE.UNAVAILABLE;
-  if (directCount(summary, 'local') === 0 || directCount(summary, 'remote') === 0) return CONNECTION_FAILURE.NO_ROUTE;
+  const localObserved = directCount(summary, 'local');
+  const remoteObserved = directCount(summary, 'remote');
+  const exchange = summary.exchange?.remote;
+  if (localObserved === 0) return CONNECTION_FAILURE.NO_ROUTE;
+  if (remoteObserved === 0) {
+    // Invalid, stale or otherwise rejected candidate signals prove that setup
+    // was attempted but no usable remote candidate emerged from it.
+    return (exchange?.signalsReceived || 0) > 0 ? CONNECTION_FAILURE.SETUP : CONNECTION_FAILURE.NO_ROUTE;
+  }
+  if (exchange && (exchange.sdpCandidates || 0) === 0 && (exchange.signalsAccepted || 0) > 0
+    && (exchange.signalsApplied || 0) === 0 && (exchange.rejected?.addFailed || 0) > 0) {
+    return CONNECTION_FAILURE.APPLICATION;
+  }
   const local = candidateFamilies(summary.local).filter((family) => family !== 'unknown');
   const remote = candidateFamilies(summary.remote).filter((family) => family !== 'unknown');
   // Unknown families include browser-masked host candidates such as mDNS.
@@ -79,6 +93,7 @@ export const CONNECTION_TRIGGER = Object.freeze({
   ANSWER_FAILED: 'answer-failed',
   ANSWER_INVALID: 'answer-invalid',
   CONTROL_SEND_FAILED: 'control-send-failed',
+  CANDIDATE_ADD_FAILED: 'candidate-add-failed',
   UNKNOWN: 'unknown',
 });
 
@@ -96,6 +111,7 @@ const TRIGGER_INPUTS = Object.freeze({
   answer_failed: CONNECTION_TRIGGER.ANSWER_FAILED,
   answer_invalid: CONNECTION_TRIGGER.ANSWER_INVALID,
   control_send_failed: CONNECTION_TRIGGER.CONTROL_SEND_FAILED,
+  candidate_add_failed: CONNECTION_TRIGGER.CANDIDATE_ADD_FAILED,
 });
 
 export function normalizeConnectionTrigger(value) {

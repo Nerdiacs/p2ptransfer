@@ -157,6 +157,7 @@ export default {
   'app.connectionFailure.noRouteCandidates': 'No usable direct route was found.',
   'app.connectionFailure.noCommonFamily': 'The networks have no usable address family in common.',
   'app.connectionFailure.noDirectPath': 'No direct route was found between these networks. Try another Wi-Fi or mobile network.',
+  'app.connectionFailure.candidateApplication': 'Received connection information could not be applied.',
   'app.connectionFailure.verification': 'The connection could not be verified.',
   'app.connectionFailure.connectionLost': 'The direct connection was interrupted.',
   'app.connectionFailure.unavailable': 'The direct connection could not be completed.',

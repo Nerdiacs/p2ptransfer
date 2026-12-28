@@ -112,3 +112,58 @@ export function snapshotCandidateSide(side) {
   }
   return snapshot;
 }
+
+export const CANDIDATE_REJECTION = Object.freeze({
+  STALE_OFFER: 'staleOffer',
+  WRONG_ROLE: 'wrongRole',
+  MALFORMED: 'malformed',
+  BUFFER_FULL: 'bufferFull',
+  AUTHENTICATED: 'authenticated',
+  CLOSED: 'closed',
+  ADD_FAILED: 'addFailed',
+});
+
+const REJECTION_KEYS = new Set(Object.values(CANDIDATE_REJECTION));
+
+export function createCandidateExchange() {
+  return {
+    local: { generated: 0, signalsQueued: 0, signalsSent: 0, signalsFailed: 0 },
+    remote: {
+      signalsReceived: 0, signalsAccepted: 0, signalsQueued: 0, signalsFlushed: 0,
+      signalsApplied: 0, sdpCandidates: 0, addFailureReported: false,
+      rejected: {
+        staleOffer: 0, wrongRole: 0, malformed: 0, bufferFull: 0,
+        authenticated: 0, closed: 0, addFailed: 0,
+      },
+    },
+  };
+}
+
+export function rejectRemoteCandidate(exchange, reason) {
+  if (!exchange?.remote || !REJECTION_KEYS.has(reason)) return false;
+  exchange.remote.rejected[reason] += 1;
+  return true;
+}
+
+export function snapshotCandidateExchange(exchange) {
+  if (!exchange?.local || !exchange?.remote) return null;
+  const rejected = {};
+  for (const key of Object.values(CANDIDATE_REJECTION)) rejected[key] = exchange.remote.rejected?.[key] || 0;
+  return {
+    local: {
+      generated: exchange.local.generated || 0,
+      signalsQueued: exchange.local.signalsQueued || 0,
+      signalsSent: exchange.local.signalsSent || 0,
+      signalsFailed: exchange.local.signalsFailed || 0,
+    },
+    remote: {
+      signalsReceived: exchange.remote.signalsReceived || 0,
+      signalsAccepted: exchange.remote.signalsAccepted || 0,
+      signalsQueued: exchange.remote.signalsQueued || 0,
+      signalsFlushed: exchange.remote.signalsFlushed || 0,
+      signalsApplied: exchange.remote.signalsApplied || 0,
+      sdpCandidates: exchange.remote.sdpCandidates || 0,
+      rejected,
+    },
+  };
+}
