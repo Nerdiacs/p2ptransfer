@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  candidateFamilies, classifySelectedCandidatePair, selectedConnectionInfo, summarizeCandidateStats,
+  classifySelectedCandidatePair, emptyPairSummary, selectedConnectionInfo, summarizePairStats,
 } from '../src/net/connection-path.js';
 import {
+  candidateFamilies, createCandidateTracker, recordCandidateText, recordSdpCandidates,
+  snapshotCandidateSide, summarizeCandidate, summarizeSdpCandidates,
+} from '../src/net/ice-candidates.js';
+import {
   CONNECTION_FAILURE, classifyConnectionFailure, connectionFailureKey, connectionPhaseKey,
-  normalizeConnectionFailure, normalizeConnectionPhase,
+  normalizeConnectionFailure, normalizeConnectionPhase, normalizeConnectionTrigger,
 } from '../src/net/connection-diagnostics.js';
 import {
   CONNECTION_LOG_PREFIX, formatConnectionLog, logConnectionEvent,
@@ -17,29 +21,59 @@ function stats(records) {
   return map;
 }
 
+function summaryFromLines(localLines, remoteLines, statsRecords = []) {
+  const local = createCandidateTracker();
+  const remote = createCandidateTracker();
+  for (const line of localLines) recordCandidateText(local, line);
+  for (const line of remoteLines) recordCandidateText(remote, line);
+  return {
+    local: snapshotCandidateSide(local.summary),
+    remote: snapshotCandidateSide(remote.summary),
+    pairs: summarizePairStats(stats(statsRecords)),
+  };
+}
+
+const localV4Line = 'candidate:1 1 udp 2122260223 203.0.113.9 4000 typ srflx raddr 192.0.2.1 rport 4000';
+const remoteV4Line = 'candidate:2 1 udp 2122260223 198.51.100.7 5000 typ srflx raddr 192.0.2.2 rport 5000';
+const localV6Line = 'candidate:3 1 udp 2122260223 2001:db8::1 6000 typ host';
+const remoteV6Line = 'candidate:4 1 udp 2122260223 2001:db8::2 7000 typ host';
+const mdnsLine = 'candidate:5 1 udp 2122260223 1a2b3c.local 8000 typ host';
 const localV4 = { id: 'l4', type: 'local-candidate', candidateType: 'srflx', address: '203.0.113.9', port: 4000 };
 const remoteV4 = { id: 'r4', type: 'remote-candidate', candidateType: 'srflx', address: '198.51.100.7', port: 5000 };
 const localV6 = { id: 'l6', type: 'local-candidate', candidateType: 'host', address: '2001:db8::1', port: 6000 };
 const remoteV6 = { id: 'r6', type: 'remote-candidate', candidateType: 'host', address: '2001:db8::2', port: 7000 };
 
-test('candidate summaries retain only bounded counts and families', () => {
-  const summary = summarizeCandidateStats(stats([
-    localV4, remoteV4, localV6, remoteV6,
-    { id: 'p4', type: 'candidate-pair', localCandidateId: 'l4', remoteCandidateId: 'r4', state: 'succeeded' },
-    { id: 'p6', type: 'candidate-pair', localCandidateId: 'l6', remoteCandidateId: 'r6', state: 'failed' },
-  ]));
-  assert.deepEqual(summary.local.ipv4.srflx, 1);
-  assert.deepEqual(summary.local.ipv6.host, 1);
-  assert.equal(summary.pairs.total, 2);
-  assert.equal(summary.pairs.succeeded, 1);
-  assert.equal(summary.pairs.failed, 1);
-  assert.equal(summary.pairs.ipv4, 1);
-  assert.equal(summary.pairs.ipv6, 1);
-  assert.deepEqual(candidateFamilies(summary.local), ['ipv4', 'ipv6']);
+test('candidate tracking keeps only bounded categories and deduplicates SDP and trickle', () => {
+  const tracker = createCandidateTracker();
+  assert.equal(recordCandidateText(tracker, localV4Line), true);
+  assert.equal(recordCandidateText(tracker, localV4Line), false, 'duplicate trickle is ignored');
+  assert.equal(recordSdpCandidates(tracker, `v=0\r\na=${localV4Line}\r\na=${localV6Line}\r\na=${mdnsLine}\r\n`), 2);
+  const summary = snapshotCandidateSide(tracker.summary);
+  assert.equal(summary.ipv4.srflx, 1);
+  assert.equal(summary.ipv6.host, 1);
+  assert.equal(summary.unknown.host, 1);
+  assert.deepEqual(candidateFamilies(summary), ['ipv4', 'ipv6', 'unknown']);
   const text = JSON.stringify(summary);
-  for (const forbidden of ['203.0.113.9', '198.51.100.7', '2001:db8', 'l4', 'r4', 'candidate']) {
+  for (const forbidden of ['203.0.113.9', '198.51.100.7', '2001:db8', '1a2b3c.local', 'candidate', '4000', 'ufrag']) {
     assert.equal(text.includes(forbidden), false, `summary leaked ${forbidden}`);
   }
+  assert.deepEqual(summarizeCandidate('not-a-candidate'), null);
+  assert.deepEqual(summarizeSdpCandidates(`v=0\r\na=${remoteV6Line}\r\na=${remoteV6Line}\r\n`).length, 1);
+});
+
+test('pair statistics remain useful when candidate reports are missing or masked', () => {
+  const data = stats([
+    { id: 'p1', type: 'candidate-pair', localCandidateId: 'missing-l', remoteCandidateId: 'missing-r', state: 'succeeded', selected: true },
+    { id: 'p2', type: 'candidate-pair', localCandidateId: 'l4', remoteCandidateId: 'r4', state: 'failed' },
+    localV4, remoteV4,
+  ]);
+  const pairs = summarizePairStats(data);
+  assert.equal(pairs.total, 2);
+  assert.equal(pairs.succeeded, 1);
+  assert.equal(pairs.failed, 1);
+  assert.equal(pairs.ipv4, 1);
+  assert.equal(pairs.unknown, 1);
+  assert.equal(emptyPairSummary().total, 0);
 });
 
 test('selected connection info reports direct path and family without addresses', () => {
@@ -51,51 +85,70 @@ test('selected connection info reports direct path and family without addresses'
   assert.deepEqual(selectedConnectionInfo(data), { state: 'direct-nat', family: 'ipv4' });
 });
 
-test('failure classification distinguishes discovery, family mismatch and blocked direct paths', () => {
-  const empty = summarizeCandidateStats(stats([]));
+test('failure classification uses tracked candidates rather than optional statistics', () => {
+  const empty = summaryFromLines([], []);
   assert.equal(classifyConnectionFailure('setup', empty), CONNECTION_FAILURE.SETUP);
   assert.equal(classifyConnectionFailure('verify', empty), CONNECTION_FAILURE.VERIFICATION);
   assert.equal(classifyConnectionFailure('lost', empty), CONNECTION_FAILURE.LOST);
   assert.equal(classifyConnectionFailure('connect', empty), CONNECTION_FAILURE.NO_ROUTE);
 
-  const onlyLocal = summarizeCandidateStats(stats([localV4]));
+  const onlyLocal = summaryFromLines([localV4Line], []);
   assert.equal(classifyConnectionFailure('connect', onlyLocal), CONNECTION_FAILURE.NO_ROUTE);
 
-  const mismatched = summarizeCandidateStats(stats([localV4, remoteV6]));
+  const mismatched = summaryFromLines([localV4Line], [remoteV6Line]);
   assert.equal(classifyConnectionFailure('connect', mismatched), CONNECTION_FAILURE.NO_FAMILY);
 
-  const sameFamily = summarizeCandidateStats(stats([localV4, remoteV4]));
+  const sameFamily = summaryFromLines([localV4Line], [remoteV4Line]);
   assert.equal(classifyConnectionFailure('connect', sameFamily), CONNECTION_FAILURE.NO_PATH);
+
+  // Masked host candidates must not produce a false family-mismatch claim.
+  const masked = summaryFromLines([mdnsLine], [remoteV4Line]);
+  assert.equal(classifyConnectionFailure('connect', masked), CONNECTION_FAILURE.NO_PATH);
+
+  // A succeeded pair with incomplete getStats candidate reports is still a
+  // real path, not "no route candidates".
+  const noStatsCandidateReports = summaryFromLines(
+    [localV4Line], [remoteV4Line],
+    [{ id: 'p1', type: 'candidate-pair', localCandidateId: 'x', remoteCandidateId: 'y', state: 'failed' }],
+  );
+  assert.equal(classifyConnectionFailure('connect', noStatsCandidateReports), CONNECTION_FAILURE.NO_PATH);
 });
 
-test('diagnostic keys normalize unknown values to safe UI copy', () => {
+test('diagnostic keys and triggers normalize unknown values to safe copy', () => {
   assert.equal(normalizeConnectionPhase('made-up'), 'signaling');
   assert.equal(normalizeConnectionFailure('made-up'), CONNECTION_FAILURE.UNAVAILABLE);
   assert.equal(connectionPhaseKey('checking'), 'app.connectionPhase.checking');
   assert.equal(connectionFailureKey('no-direct-path'), 'app.connectionFailure.noDirectPath');
+  assert.equal(normalizeConnectionTrigger('channel_closed'), 'channel-closed');
+  assert.equal(normalizeConnectionTrigger('made-up'), 'unknown');
 });
 
-test('console messages log only allowlisted counts and never endpoint data', () => {
-  const summary = summarizeCandidateStats(stats([
-    localV4, remoteV4, localV6, remoteV6,
-    { id: 'p4', type: 'candidate-pair', localCandidateId: 'l4', remoteCandidateId: 'r4', state: 'in-progress' },
-  ]));
+test('console messages include local role and never endpoint data', () => {
+  const summary = summaryFromLines(
+    [localV4Line, localV6Line], [remoteV4Line, mdnsLine],
+    [{ id: 'p4', type: 'candidate-pair', localCandidateId: 'l4', remoteCandidateId: 'r4', state: 'in-progress' }],
+  );
   const messages = [
-    formatConnectionLog({ kind: 'progress', phase: 'signaling', attempt: 1, initiator: 'h' }),
-    formatConnectionLog({ kind: 'progress', phase: 'discovering', attempt: 1, initiator: 'h', summary }),
-    formatConnectionLog({ kind: 'progress', phase: 'checking', attempt: 1, initiator: 'g', summary }),
-    formatConnectionLog({ kind: 'progress', phase: 'verifying', attempt: 1, initiator: 'h' }),
-    formatConnectionLog({ kind: 'progress', phase: 'retrying', attempt: 2, initiator: 'g' }),
-    formatConnectionLog({ kind: 'connected', attempt: 1, family: 'ipv6' }),
-    formatConnectionLog({ kind: 'failed', attempt: 1, reason: 'no-common-family' }),
+    formatConnectionLog({ kind: 'progress', role: 'g', phase: 'signaling', attempt: 1, initiator: 'h' }),
+    formatConnectionLog({ kind: 'progress', role: 'g', phase: 'discovering', attempt: 1, initiator: 'h', summary }),
+    formatConnectionLog({ kind: 'progress', role: 'h', phase: 'checking', attempt: 1, initiator: 'g', summary }),
+    formatConnectionLog({ kind: 'progress', role: 'h', phase: 'verifying', attempt: 1, initiator: 'h' }),
+    formatConnectionLog({ kind: 'progress', role: 'h', phase: 'retrying', attempt: 2, initiator: 'g' }),
+    formatConnectionLog({ kind: 'trace', role: 'h', code: 'grant-sent', attempt: 2, initiator: 'g' }),
+    formatConnectionLog({ kind: 'trace', role: 'h', code: 'retry-scheduled', attempt: 3, initiator: 'h' }),
+    formatConnectionLog({ kind: 'connected', role: 'g', attempt: 1, family: 'ipv6' }),
+    formatConnectionLog({ kind: 'connected', role: 'g', attempt: 1, family: 'unknown' }),
+    formatConnectionLog({ kind: 'failed', role: 'h', attempt: 1, reason: 'no-common-family', trigger: 'connect_timeout' }),
   ];
   assert.equal(messages.every(Boolean), true);
-  assert.ok(messages[0].startsWith(CONNECTION_LOG_PREFIX));
-  assert.match(messages[1], /IPv4 srflx=,?1|IPv4 srflx=1/);
+  assert.ok(messages[0].startsWith(`${CONNECTION_LOG_PREFIX} guest:`));
+  assert.match(messages[1], /IPv4 srflx=1/);
+  assert.ok(messages[2].startsWith(`${CONNECTION_LOG_PREFIX} host:`));
   assert.match(messages[2], /pairs=1/);
-  assert.match(messages[6], /no-common-family/);
+  assert.match(messages[8], /address family unavailable/);
+  assert.match(messages[9], /trigger connect-timeout/);
   const all = messages.join('\n');
-  for (const forbidden of ['203.0.113.9', '198.51.100.7', '2001:db8', '4000', '5000', 'candidate:', 'sdp', 'ufrag', 'room']) {
+  for (const forbidden of ['203.0.113.9', '198.51.100.7', '2001:db8', '1a2b3c.local', '4000', '5000', 'candidate:', 'sdp', 'ufrag', 'room']) {
     assert.equal(all.includes(forbidden), false, `console output leaked ${forbidden}`);
   }
 });
@@ -103,10 +156,10 @@ test('console messages log only allowlisted counts and never endpoint data', () 
 test('console logger uses info except for failures and tolerates broken sinks', () => {
   const calls = [];
   const sink = { info: (line) => calls.push(['info', line]), warn: (line) => calls.push(['warn', line]) };
-  logConnectionEvent({ kind: 'progress', phase: 'signaling', attempt: 1, initiator: 'h' }, sink);
-  logConnectionEvent({ kind: 'failed', attempt: 1, reason: 'no-direct-path' }, sink);
+  logConnectionEvent({ kind: 'progress', role: 'h', phase: 'signaling', attempt: 1, initiator: 'h' }, sink);
+  logConnectionEvent({ kind: 'failed', role: 'h', attempt: 1, reason: 'no-direct-path', trigger: 'channel_closed' }, sink);
   assert.deepEqual(calls.map(([level]) => level), ['info', 'warn']);
-  assert.doesNotThrow(() => logConnectionEvent({ kind: 'connected', attempt: 1, family: 'ipv4' }, {
+  assert.doesNotThrow(() => logConnectionEvent({ kind: 'connected', role: 'g', attempt: 1, family: 'ipv4' }, {
     info() { throw new Error('closed console'); },
   }));
 });
@@ -189,6 +242,7 @@ test('host can grant a guest-created direct offer and still answer as authority'
     assert.equal(host.pendingGuestGrant, null);
     assert.match(wire.find((line) => line.startsWith('offer:')), /grant/);
     assert.deepEqual(hostEvents.filter((event) => event.type === 'connection-progress').map((event) => event.detail.phase), ['signaling', 'discovering']);
+    assert.ok(hostEvents.some((event) => event.type === 'connection-trace' && event.detail.code === 'grant-accepted'));
   } finally {
     host.dispose();
     guest.dispose();
@@ -238,10 +292,56 @@ test('authenticated guest transport ignores forged offer_request grants', async 
   }
 });
 
-test('failed direct attempts emit a safe reason and alternate the next initiator', async () => {
+test('session summaries combine tracked candidates with pair states even when stats omit candidates', async () => {
+  const { host, guest } = await signalPair();
+  try {
+    const t = host._newTransport('h', 'offer1234', null, {}, 'h');
+    host.t = t;
+    host._noteLocalSdp(t, `v=0\r\na=${localV4Line}\r\n`);
+    host._noteRemoteSdp(t, `v=0\r\na=${remoteV4Line}\r\n`);
+    host._noteLocalCandidate(t, localV4Line);
+    host._noteRemoteCandidate(t, remoteV4Line);
+    assert.equal(t.iceSummary.local.ipv4.srflx, 1);
+    assert.equal(t.iceSummary.remote.ipv4.srflx, 1);
+    t.pairStats = summarizePairStats(stats([
+      { id: 'p', type: 'candidate-pair', localCandidateId: 'missing', remoteCandidateId: 'missing', state: 'failed' },
+    ]));
+    host._updateConnectionSummary(t);
+    assert.equal(classifyConnectionFailure('connect', t.iceSummary), CONNECTION_FAILURE.NO_PATH);
+    assert.equal(JSON.stringify(t.iceSummary).includes('203.0.113.9'), false);
+  } finally {
+    host.dispose();
+    guest.dispose();
+  }
+});
+
+test('guest-offer grants stay valid for the full signaling budget before expiring', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { host, guest, hostEvents } = await signalPair();
   try {
-    const summary = summarizeCandidateStats(stats([localV4, remoteV6]));
+    host.sendSignalFn = () => true; // Simulate a relay where the grant reaches nobody yet.
+    host._requestGuestOffer();
+    assert.ok(host.pendingGuestGrant);
+    t.mock.timers.tick(5_000);
+    assert.ok(host.pendingGuestGrant, 'a five-second mobile delay must not expire the grant');
+    assert.equal(hostEvents.some((event) => event.type === 'connection-trace' && event.detail.code === 'grant-expired'), false);
+    t.mock.timers.tick(10_000);
+    assert.equal(host.pendingGuestGrant, null);
+    const traces = hostEvents.filter((event) => event.type === 'connection-trace').map((event) => event.detail);
+    assert.equal(traces[0].code, 'grant-sent');
+    assert.equal(traces[0].attempt, 1);
+    assert.ok(traces.some((trace) => trace.code === 'grant-expired' && trace.attempt === 1));
+    assert.ok(traces.some((trace) => trace.code === 'retry-scheduled' && trace.initiator === 'h'));
+  } finally {
+    host.dispose();
+    guest.dispose();
+  }
+});
+
+test('failed direct attempts emit category, safe trigger and next initiator traces', async () => {
+  const { host, guest, hostEvents } = await signalPair();
+  try {
+    const summary = summaryFromLines([localV4Line], [remoteV6Line]);
     host.t = {
       role: 'h', offerer: 'h', attempt: 7, closed: false, authenticated: false, remoteSet: true,
       pc: { close() {} }, dc: null, iceSummary: summary,
@@ -250,11 +350,13 @@ test('failed direct attempts emit a safe reason and alternate the next initiator
     host.attemptSeq = 7;
     host._transportLost(host.t, 'connect_timeout');
     const failure = hostEvents.find((event) => event.type === 'connection-failure');
-    assert.deepEqual(failure.detail, { attempt: 7, reason: 'no-common-family' });
+    assert.deepEqual(failure.detail, { attempt: 7, reason: 'no-common-family', trigger: 'connect-timeout' });
     const retry = hostEvents.filter((event) => event.type === 'connection-progress').at(-1);
     assert.equal(retry.detail.phase, 'retrying');
     assert.equal(retry.detail.initiator, 'g');
     assert.equal(retry.detail.attempt, 8);
+    const trace = hostEvents.filter((event) => event.type === 'connection-trace').at(-1);
+    assert.deepEqual(trace.detail, { code: 'retry-scheduled', attempt: 8, initiator: 'g' });
   } finally {
     host.dispose();
     guest.dispose();
@@ -267,6 +369,8 @@ test('initial connection dialog copy explains phases, retry failures and final o
   assert.equal(connecting.heading, 'Connecting directly');
   assert.equal(connecting.status, 'Testing direct routes');
   assert.equal(connecting.detail, '');
+  const waiting = connectionDialogCopy({ mode: 'connecting', phase: 'verifying', statusKey: 'app.connectionPhase.waiting' });
+  assert.equal(waiting.status, 'Connected - waiting for the file list');
   const retrying = connectionDialogCopy({
     mode: 'connecting', phase: 'retrying', failureKey: 'app.connectionFailure.noDirectPath',
   });

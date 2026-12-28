@@ -716,10 +716,16 @@ test('initial connection dialog view tracks first-attempt progress and terminal 
   guest.terminal = null;
   guest.connectionProgress = { phase: 'checking', attempt: 1, initiator: 'h' };
   guest.connectionFailure = null;
+  guest.transportOnline = false;
   let view = guest.initialConnectionDialogView();
   assert.equal(view.mode, 'connecting');
   assert.equal(view.phase, 'checking');
+  assert.equal(view.statusKey, null);
   assert.equal(view.failureKey, null);
+  guest.transportOnline = true;
+  view = guest.initialConnectionDialogView();
+  assert.equal(view.statusKey, 'app.connectionPhase.waiting', 'the dialog stays until manifest acceptance');
+  guest.transportOnline = false;
   guest.connectionFailure = 'no-common-family';
   view = guest.initialConnectionDialogView();
   assert.equal(view.failureKey, 'app.connectionFailure.noCommonFamily');
@@ -734,6 +740,51 @@ test('initial connection dialog view tracks first-attempt progress and terminal 
   assert.equal(guest.shouldConfirmLeave(), true, 'the dialog X always runs the leave confirmation');
   guest.initialConnectionOpen = false;
   assert.equal(guest.shouldConfirmLeave(), false);
+});
+
+test('initial connection dialog survives authentication and closes after manifest acceptance', () => {
+  const guest = Object.create(GuestController.prototype);
+  guest.destroyed = false;
+  guest.terminal = null;
+  guest.phase = 'connecting';
+  guest.initialConnectionOpen = true;
+  guest.connectionDialog = null;
+  guest.connectionFailure = null;
+  guest.connectionProgress = { phase: 'verifying', attempt: 1, initiator: 'h' };
+  guest.transportOnline = false;
+  guest.session = {};
+  guest.hostGone = false;
+  guest.wsOnline = true;
+  guest.recovery = { setDirect() {} };
+  guest.connectionPath = 'checking';
+  guest.connectionDialog = { close() {} };
+  let dismissed = 0;
+  const dismiss = GuestController.prototype.dismissInitialConnectionDialog;
+  guest.dismissInitialConnectionDialog = function dismissSpy() { dismissed += 1; dismiss.call(this); };
+  guest.syncInitialConnectionDialog = () => {};
+  guest.render = () => {};
+  guest.updateBg = () => {};
+  guest.updateProgressUI = () => {};
+  guest.onSessionEvent('transport', { state: 'online' });
+  assert.equal(guest.transportOnline, true);
+  assert.equal(dismissed, 0, 'authentication alone must not dismiss the initial dialog');
+  assert.equal(guest.initialConnectionDialogView().statusKey, 'app.connectionPhase.waiting');
+
+  guest.player = { close() {} };
+  guest.saver = { clear() {} };
+  guest.downloadedFiles = new Set();
+  guest.retainedFiles = new Map();
+  guest.fileStates = new Map();
+  guest.manifest = null;
+  guest.progress = { fileId: 0, bytes: 0, size: 0, totalBytes: 0, totalSize: 0 };
+  guest.filePage = 1;
+  guest.closedNotice = null;
+  guest.session = { acceptManifest: () => true };
+  guest.onSessionEvent('manifest', { manifest: { rev: 1, files: [] } });
+  assert.equal(guest.phase, 'transfer');
+  assert.equal(dismissed, 1, 'manifest acceptance makes the transfer view usable');
+  assert.equal(guest.initialConnectionOpen, false);
+  assert.equal(guest.connectionDialog, null);
 });
 
 test('analysis queue runs one latest job per file and drops obsolete results', () => {

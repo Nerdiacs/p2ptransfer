@@ -151,6 +151,7 @@ export default {
   'app.connectionPhase.discovering': 'Looking for a direct route',
   'app.connectionPhase.checking': 'Testing direct routes',
   'app.connectionPhase.verifying': 'Verifying the connection',
+  'app.connectionPhase.waiting': 'Connected - waiting for the file list',
   'app.connectionPhase.retrying': 'Trying another direct route',
   'app.connectionFailure.connectionSetup': 'Connection setup did not complete.',
   'app.connectionFailure.noRouteCandidates': 'No usable direct route was found.',

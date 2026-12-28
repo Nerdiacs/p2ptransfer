@@ -14,7 +14,6 @@ export const CONNECTION_LIMITS = Object.freeze({
   connectTimeoutMs: 30_000,
   authTimeoutMs: 15_000,
   progressPollMs: 750,
-  guestOfferGrantTimeoutMs: 5_000,
 });
 
 export const SESSION_RECOVERY_LIMITS = Object.freeze({

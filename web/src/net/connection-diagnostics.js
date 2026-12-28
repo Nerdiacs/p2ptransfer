@@ -1,7 +1,7 @@
 // Pure, local-only connection diagnostics. It maps observable transport facts
 // to bounded UI keys and failure categories. It never receives or returns
 // candidate lines, addresses, ports, SDP or peer identifiers.
-import { candidateFamilies } from './connection-path.js';
+import { candidateFamilies } from './ice-candidates.js';
 
 export const CONNECTION_FAILURE = Object.freeze({
   SETUP: 'connection-setup',
@@ -63,6 +63,44 @@ export function classifyConnectionFailure(stage, summary) {
     return CONNECTION_FAILURE.NO_FAMILY;
   }
   return CONNECTION_FAILURE.NO_PATH;
+}
+
+
+export const CONNECTION_TRIGGER = Object.freeze({
+  CHANNEL_CLOSED: 'channel-closed',
+  PEER_CONNECTION_FAILED: 'peer-connection-failed',
+  PEER_CONNECTION_CLOSED: 'peer-connection-closed',
+  PEER_CONNECTION_DISCONNECTED: 'peer-connection-disconnected',
+  CONNECT_TIMEOUT: 'connect-timeout',
+  OFFER_TIMEOUT: 'offer-timeout',
+  AUTH_TIMEOUT: 'auth-timeout',
+  ICE_SIGNAL_FAILED: 'ice-signaling-failed',
+  OFFER_FAILED: 'offer-failed',
+  ANSWER_FAILED: 'answer-failed',
+  ANSWER_INVALID: 'answer-invalid',
+  CONTROL_SEND_FAILED: 'control-send-failed',
+  UNKNOWN: 'unknown',
+});
+
+const TRIGGERS = new Set(Object.values(CONNECTION_TRIGGER));
+const TRIGGER_INPUTS = Object.freeze({
+  channel_closed: CONNECTION_TRIGGER.CHANNEL_CLOSED,
+  pc_failed: CONNECTION_TRIGGER.PEER_CONNECTION_FAILED,
+  pc_closed: CONNECTION_TRIGGER.PEER_CONNECTION_CLOSED,
+  pc_disconnected: CONNECTION_TRIGGER.PEER_CONNECTION_DISCONNECTED,
+  connect_timeout: CONNECTION_TRIGGER.CONNECT_TIMEOUT,
+  offer_timeout: CONNECTION_TRIGGER.OFFER_TIMEOUT,
+  auth_timeout: CONNECTION_TRIGGER.AUTH_TIMEOUT,
+  ice_signal_failed: CONNECTION_TRIGGER.ICE_SIGNAL_FAILED,
+  offer_failed: CONNECTION_TRIGGER.OFFER_FAILED,
+  answer_failed: CONNECTION_TRIGGER.ANSWER_FAILED,
+  answer_invalid: CONNECTION_TRIGGER.ANSWER_INVALID,
+  control_send_failed: CONNECTION_TRIGGER.CONTROL_SEND_FAILED,
+});
+
+export function normalizeConnectionTrigger(value) {
+  if (TRIGGERS.has(value)) return value;
+  return TRIGGER_INPUTS[value] || CONNECTION_TRIGGER.UNKNOWN;
 }
 
 export function normalizeConnectionPhase(value) {

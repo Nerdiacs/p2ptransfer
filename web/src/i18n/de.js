@@ -151,6 +151,7 @@ export default {
   'app.connectionPhase.discovering': 'Direkte Route wird gesucht',
   'app.connectionPhase.checking': 'Direkte Routen werden geprüft',
   'app.connectionPhase.verifying': 'Verbindung wird überprüft',
+  'app.connectionPhase.waiting': 'Verbunden - Dateiliste wird abgerufen',
   'app.connectionPhase.retrying': 'Weitere direkte Route wird versucht',
   'app.connectionFailure.connectionSetup': 'Der Verbindungsaufbau wurde nicht abgeschlossen.',
   'app.connectionFailure.noRouteCandidates': 'Es wurde keine nutzbare direkte Route gefunden.',

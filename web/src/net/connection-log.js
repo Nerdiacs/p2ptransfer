@@ -3,7 +3,7 @@
 // candidates, addresses, ports, SDP, identifiers and errors never reach this
 // module, and nothing is sent to the relay.
 import {
-  CONNECTION_FAILURE, normalizeConnectionFailure, normalizeConnectionPhase,
+  CONNECTION_FAILURE, normalizeConnectionFailure, normalizeConnectionPhase, normalizeConnectionTrigger,
 } from './connection-diagnostics.js';
 
 export const CONNECTION_LOG_PREFIX = '[P2PTransfer connection]';
@@ -16,9 +16,17 @@ const FAILURE_TEXT = Object.freeze({
   [CONNECTION_FAILURE.LOST]: 'the authenticated direct connection was interrupted',
   [CONNECTION_FAILURE.UNAVAILABLE]: 'the direct connection could not be completed',
 });
-const FAMILY_LABELS = Object.freeze({ ipv4: 'IPv4', ipv6: 'IPv6', unknown: 'unknown' });
+const FAMILY_LABELS = Object.freeze({ ipv4: 'IPv4', ipv6: 'IPv6', mixed: 'mixed', unknown: 'unknown' });
 const BUCKET_LABELS = ['host', 'srflx', 'prflx', 'relay', 'other'];
 const PAIR_FAMILIES = ['ipv4', 'ipv6', 'mixed', 'unknown'];
+const TRACE_TEXT = Object.freeze({
+  'grant-sent': 'requested a guest-created offer',
+  'grant-accepted': 'accepted the guest offer grant',
+  'grant-expired': 'guest offer grant expired',
+  'grant-signal-failed': 'guest offer request could not be sent',
+  'retry-scheduled': 'next direct attempt scheduled',
+  'retry-waiting': 'retry waiting for signaling and peer availability',
+});
 
 function count(value) {
   const n = Number(value);
@@ -30,8 +38,16 @@ function attemptNumber(value) {
   return Math.max(0, Math.min(1_000_000, Number.isInteger(value) ? value : 0));
 }
 
+function roleLabel(value) {
+  return value === 'g' ? 'guest' : 'host';
+}
+
 function initiatorLabel(value) {
   return value === 'g' ? 'guest' : 'host';
+}
+
+function prefix(event) {
+  return `${CONNECTION_LOG_PREFIX} ${roleLabel(event.role)}:`;
 }
 
 function sideSummary(label, side) {
@@ -61,27 +77,36 @@ function pairSummary(pairs) {
 export function formatConnectionLog(event) {
   if (!event || typeof event !== 'object') return null;
   const attempt = attemptNumber(event.attempt);
+  const base = prefix(event);
   if (event.kind === 'progress') {
     const phase = normalizeConnectionPhase(event.phase);
-    if (phase === 'signaling') return `${CONNECTION_LOG_PREFIX} attempt ${attempt} started by ${initiatorLabel(event.initiator)}`;
+    if (phase === 'signaling') return `${base} attempt ${attempt} started by ${initiatorLabel(event.initiator)}`;
     if (phase === 'discovering') {
-      return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: looking for a direct route - `
+      return `${base} attempt ${attempt}: looking for a direct route - `
         + `${sideSummary('local', event.summary?.local)}; ${sideSummary('remote', event.summary?.remote)}`;
     }
     if (phase === 'checking') {
-      return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: testing direct routes - ${pairSummary(event.summary?.pairs)}`;
+      return `${base} attempt ${attempt}: testing direct routes - ${pairSummary(event.summary?.pairs)}`;
     }
-    if (phase === 'verifying') return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: route opened; verifying connection`;
-    if (phase === 'retrying') return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: trying another direct route with ${initiatorLabel(event.initiator)} as initiator`;
+    if (phase === 'verifying') return `${base} attempt ${attempt}: route opened; verifying connection`;
+    if (phase === 'retrying') return `${base} attempt ${attempt}: trying another direct route with ${initiatorLabel(event.initiator)} as initiator`;
     return null;
   }
+  if (event.kind === 'trace') {
+    const text = TRACE_TEXT[event.code];
+    if (!text) return null;
+    const suffix = event.code === 'retry-scheduled' ? ` with ${initiatorLabel(event.initiator)} as initiator` : '';
+    return `${base} attempt ${attempt}: ${text}${suffix}`;
+  }
   if (event.kind === 'connected') {
-    const family = FAMILY_LABELS[event.family] || 'an unknown address family';
-    return `${CONNECTION_LOG_PREFIX} attempt ${attempt}: connected directly via ${family}`;
+    if (event.family === 'unknown') return `${base} attempt ${attempt}: connected directly, address family unavailable`;
+    const family = FAMILY_LABELS[event.family] || 'unavailable';
+    return `${base} attempt ${attempt}: connected directly via ${family}`;
   }
   if (event.kind === 'failed') {
     const reason = normalizeConnectionFailure(event.reason);
-    return `${CONNECTION_LOG_PREFIX} attempt ${attempt} failed (${reason}): ${FAILURE_TEXT[reason]}`;
+    const trigger = event.trigger ? `, trigger ${normalizeConnectionTrigger(event.trigger)}` : '';
+    return `${base} attempt ${attempt} failed (${reason}${trigger}): ${FAILURE_TEXT[reason]}`;
   }
   return null;
 }

@@ -1180,9 +1180,10 @@ export class HostController {
 
   onClientEvent(c, type, detail = {}) {
     if (!this.destroyed) {
-      if (type === 'connection-progress') logConnectionEvent({ kind: 'progress', ...detail });
-      else if (type === 'connection-failure') logConnectionEvent({ kind: 'failed', ...detail });
-      else if (type === 'connection-connected') logConnectionEvent({ kind: 'connected', ...detail });
+      if (type === 'connection-progress') logConnectionEvent({ kind: 'progress', role: 'h', ...detail });
+      else if (type === 'connection-trace') logConnectionEvent({ kind: 'trace', role: 'h', ...detail });
+      else if (type === 'connection-failure') logConnectionEvent({ kind: 'failed', role: 'h', ...detail });
+      else if (type === 'connection-connected') logConnectionEvent({ kind: 'connected', role: 'h', ...detail });
     }
     if (this.destroyed || !this.clients.has(c.key)) return;
     switch (type) {

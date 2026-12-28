@@ -176,6 +176,7 @@ export class GuestController {
     return {
       mode: failed ? 'failed' : 'connecting',
       phase: this.connectionProgress?.phase || 'signaling',
+      statusKey: this.transportOnline ? 'app.connectionPhase.waiting' : null,
       failureKey: this.connectionFailure ? connectionFailureKey(this.connectionFailure) : null,
       terminalKey: failed ? this.terminal.bodyKey : null,
       vars: failed ? this.terminal.vars : undefined,
@@ -800,19 +801,17 @@ export class GuestController {
 
   onSessionEvent(type, detail = {}) {
     if (!this.destroyed) {
-      if (type === 'connection-progress') logConnectionEvent({ kind: 'progress', ...detail });
-      else if (type === 'connection-failure') logConnectionEvent({ kind: 'failed', ...detail });
-      else if (type === 'connection-connected') logConnectionEvent({ kind: 'connected', ...detail });
+      if (type === 'connection-progress') logConnectionEvent({ kind: 'progress', role: 'g', ...detail });
+      else if (type === 'connection-trace') logConnectionEvent({ kind: 'trace', role: 'g', ...detail });
+      else if (type === 'connection-failure') logConnectionEvent({ kind: 'failed', role: 'g', ...detail });
+      else if (type === 'connection-connected') logConnectionEvent({ kind: 'connected', role: 'g', ...detail });
     }
     if (this.destroyed || this.terminal || this.phase === 'ended'
       || this.phase === 'closed' || this.phase === 'storage') return;
     switch (type) {
       case 'transport':
         this.transportOnline = detail.state === 'online';
-        if (this.transportOnline) {
-          this.connectionFailure = null;
-          if (this.initialConnectionOpen) this.dismissInitialConnectionDialog();
-        }
+        if (this.transportOnline) this.connectionFailure = null;
         this.recovery?.setDirect(this.transportOnline);
         if (this.destroyed || this.terminal || !this.session || this.phase === 'closed' || this.phase === 'ended') return;
         if (!this.transportOnline && this.hostGone) {
@@ -823,6 +822,7 @@ export class GuestController {
         if (this.phase !== 'ended' && this.phase !== 'closed') {
           this.render();
           this.updateBg();
+          this.syncInitialConnectionDialog();
         }
         return;
       case 'connection-progress':
@@ -864,6 +864,7 @@ export class GuestController {
         this.render();
         this.updateBg();
         this.updateProgressUI();
+        this.dismissInitialConnectionDialog();
         return;
       case 'manifest-update': {
         const previous = new Map((this.manifest?.files || []).map((f) => [f.id, f]));

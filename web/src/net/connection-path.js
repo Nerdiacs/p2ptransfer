@@ -8,21 +8,7 @@ const PATH_KEYS = Object.freeze({
   unavailable: 'app.connectionPath.unavailable',
 });
 const CANDIDATE_TYPES = new Set(['host', 'srflx', 'prflx']);
-const CANDIDATE_BUCKETS = ['host', 'srflx', 'prflx', 'relay', 'other'];
-const FAMILIES = ['ipv4', 'ipv6', 'unknown'];
 const PAIR_FAMILIES = ['ipv4', 'ipv6', 'mixed', 'unknown'];
-
-function emptyCandidateBuckets() {
-  return { host: 0, srflx: 0, prflx: 0, relay: 0, other: 0 };
-}
-
-function emptySide() {
-  return {
-    ipv4: emptyCandidateBuckets(),
-    ipv6: emptyCandidateBuckets(),
-    unknown: emptyCandidateBuckets(),
-  };
-}
 
 function emptyPairBuckets() {
   return {
@@ -54,10 +40,6 @@ function addressFamily(report) {
   return 'unknown';
 }
 
-function candidateBucket(type) {
-  return CANDIDATE_TYPES.has(type) || type === 'relay' ? type : 'other';
-}
-
 function pairFamily(local, remote) {
   const a = addressFamily(local);
   const b = addressFamily(remote);
@@ -85,48 +67,25 @@ function lookupReports(stats) {
   return { list, lookup };
 }
 
-/**
- * Return only safe aggregate facts about local and remote ICE candidates and
- * candidate pairs. Addresses, ports, candidate lines and identifiers are
- * deliberately excluded from the result.
- */
-export function summarizeCandidateStats(stats) {
-  const { list, lookup } = lookupReports(stats);
-  const summary = {
-    local: emptySide(),
-    remote: emptySide(),
-    pairs: emptyPairBuckets(),
-  };
-  for (const report of list) {
-    if (report.type !== 'local-candidate' && report.type !== 'remote-candidate') continue;
-    const side = report.type === 'local-candidate' ? summary.local : summary.remote;
-    const family = addressFamily(report);
-    const bucket = candidateBucket(report.candidateType);
-    side[family][bucket] += 1;
-  }
-  for (const report of list) {
-    if (report.type !== 'candidate-pair') continue;
-    const pair = summary.pairs;
-    pair.total += 1;
-    if (report.state === 'succeeded') pair.succeeded += 1;
-    else if (report.state === 'failed') pair.failed += 1;
-    else if (report.state === 'waiting' || report.state === 'in-progress' || report.state === 'frozen') pair.checking += 1;
-    else pair.other += 1;
-    const family = pairFamily(lookup.get(report.localCandidateId), lookup.get(report.remoteCandidateId));
-    pair[family] += 1;
-  }
-  return summary;
+export function emptyPairSummary() {
+  return emptyPairBuckets();
 }
 
-/** Safe address-family buckets with at least one direct candidate. */
-export function candidateFamilies(side) {
-  const result = [];
-  for (const family of FAMILIES) {
-    const counts = side?.[family];
-    if (!counts) continue;
-    if (counts.host + counts.srflx + counts.prflx > 0) result.push(family);
+/** Return only safe aggregate facts about ICE candidate pairs. */
+export function summarizePairStats(stats) {
+  const { list, lookup } = lookupReports(stats);
+  const pairs = emptyPairBuckets();
+  for (const report of list) {
+    if (report.type !== 'candidate-pair') continue;
+    pairs.total += 1;
+    if (report.state === 'succeeded') pairs.succeeded += 1;
+    else if (report.state === 'failed') pairs.failed += 1;
+    else if (report.state === 'waiting' || report.state === 'in-progress' || report.state === 'frozen') pairs.checking += 1;
+    else pairs.other += 1;
+    const family = pairFamily(lookup.get(report.localCandidateId), lookup.get(report.remoteCandidateId));
+    pairs[family] += 1;
   }
-  return result;
+  return pairs;
 }
 
 /** Selected-pair path and address family, or null when unavailable. */

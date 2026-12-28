@@ -19,8 +19,11 @@ import {
 import { PadPool, PADDING_MODES, decoyCount, maxDecoysForBytes, randomUnit } from '../core/padding.js';
 import { ProtocolError } from '../core/errors.js';
 import { createMemoryFileSink } from '../staging/memory.js';
-import { selectedConnectionInfo, summarizeCandidateStats } from '../net/connection-path.js';
-import { classifyConnectionFailure, CONNECTION_FAILURE } from '../net/connection-diagnostics.js';
+import { emptyPairSummary, selectedConnectionInfo, summarizePairStats } from '../net/connection-path.js';
+import { createCandidateTracker, recordCandidateText, recordSdpCandidates, snapshotCandidateSide } from '../net/ice-candidates.js';
+import {
+  classifyConnectionFailure, CONNECTION_FAILURE, normalizeConnectionTrigger,
+} from '../net/connection-diagnostics.js';
 import { CONNECTION_LIMITS, sessionRetryDelay } from '../net/retry.js';
 import {
   MAX_TRANSPORTS, MAX_SIGNALS, MAX_NEGOTIATION_SIGNALS, MAX_REQUEST_OFFER_SIGNALS,
@@ -422,6 +425,7 @@ export class SecureSession {
       this._attachDataChannel(t, dc);
       pc.onicecandidate = (ev) => {
         if (!ev.candidate || this.t !== t || t.closed) return;
+        this._noteLocalCandidate(t, ev.candidate.candidate);
         this._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: this.role, c: ev.candidate.toJSON() });
       };
       pc.onconnectionstatechange = () => this._onPcState(t);
@@ -436,6 +440,7 @@ export class SecureSession {
       if (this.t !== t || t.closed) return;
       await t.pc.setLocalDescription(offer);
       if (this.t !== t || t.closed) return;
+      this._noteLocalSdp(t, t.pc.localDescription.sdp);
       const signal = { t: 'offer', id: t.offerId, sdp: t.pc.localDescription.sdp };
       if (grant) signal.grant = grant;
       if (!this._signal(signal)) throw new Error('signal_failed');
@@ -458,6 +463,8 @@ export class SecureSession {
       offerTimer: null, connectTimer: null, monitorTimer: null,
       disconnectTimer: null, pathTimer: null, authTimer: null,
       attempt: ++this.attemptSeq, iceSummary: null, lastProgressSignature: null,
+      localCandidates: createCandidateTracker(), remoteCandidates: createCandidateTracker(),
+      pairStats: emptyPairSummary(),
       pathResolved: false, pathFamily: 'unknown', connectedReported: false,
       inboundFrames: 0, inboundBytes: 0, hostControlCount: 0,
       hostSentControls: 0, hostSentControlBytes: 0,
@@ -479,6 +486,7 @@ export class SecureSession {
     // issued. Unsolicited or replayed offers cannot replace a transport.
     if (typeof this.pendingGuestGrant !== 'string' || msg.grant !== this.pendingGuestGrant) return;
     if (Object.keys(msg).length !== 4) return;
+    this._emitConnectionTrace('grant-accepted', { attempt: this.attemptSeq + 1, initiator: 'g' });
     this._clearGuestGrant();
     this._acceptRemoteOffer(msg, 'g');
   }
@@ -502,6 +510,7 @@ export class SecureSession {
       };
       pc.onicecandidate = (ev) => {
         if (!ev.candidate || this.t !== t || t.closed) return;
+        this._noteLocalCandidate(t, ev.candidate.candidate);
         this._queueLocalCandidate(t, { t: 'ice', id: t.offerId, r: this.role, c: ev.candidate.toJSON() });
       };
       pc.onconnectionstatechange = () => this._onPcState(t);
@@ -514,6 +523,7 @@ export class SecureSession {
     (async () => {
       await t.pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
       if (this.t !== t || t.closed) return;
+      this._noteRemoteSdp(t, msg.sdp);
       t.answerApplying = true;
       this._markRemoteReady(t);
       await this._flushRemoteCandidates(t);
@@ -521,6 +531,7 @@ export class SecureSession {
       if (this.t !== t || t.closed) return;
       await t.pc.setLocalDescription(answer);
       if (this.t !== t || t.closed) return;
+      this._noteLocalSdp(t, t.pc.localDescription.sdp);
       if (!this._signal({ t: 'answer', id: t.offerId, sdp: t.pc.localDescription.sdp })) throw new Error('signal_failed');
       t.answerApplying = false;
       this._flushLocalCandidates(t);
@@ -547,12 +558,42 @@ export class SecureSession {
     (async () => {
       await t.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
       if (this.t !== t || t.closed) return;
+      this._noteRemoteSdp(t, msg.sdp);
       t.answerApplying = false;
       this._markRemoteReady(t);
       await this._flushRemoteCandidates(t);
     })().catch(() => {
       if (this.t === t) this._transportLost(t, 'answer_invalid');
     });
+  }
+
+  _updateConnectionSummary(t) {
+    if (!t?.localCandidates || !t?.remoteCandidates) return;
+    t.iceSummary = {
+      local: snapshotCandidateSide(t.localCandidates.summary),
+      remote: snapshotCandidateSide(t.remoteCandidates.summary),
+      pairs: t.pairStats || emptyPairSummary(),
+    };
+  }
+
+  _noteLocalCandidate(t, candidate) {
+    if (!t?.localCandidates) return;
+    if (recordCandidateText(t.localCandidates, candidate)) this._updateConnectionSummary(t);
+  }
+
+  _noteLocalSdp(t, sdp) {
+    if (!t?.localCandidates) return;
+    if (recordSdpCandidates(t.localCandidates, sdp) > 0) this._updateConnectionSummary(t);
+  }
+
+  _noteRemoteCandidate(t, candidate) {
+    if (!t?.remoteCandidates) return;
+    if (recordCandidateText(t.remoteCandidates, candidate)) this._updateConnectionSummary(t);
+  }
+
+  _noteRemoteSdp(t, sdp) {
+    if (!t?.remoteCandidates) return;
+    if (recordSdpCandidates(t.remoteCandidates, sdp) > 0) this._updateConnectionSummary(t);
   }
 
   _queueLocalCandidate(t, obj) {
@@ -591,17 +632,21 @@ export class SecureSession {
     }
     if (typeof c.usernameFragment === 'string' && c.usernameFragment.length <= 256) init.usernameFragment = c.usernameFragment;
     if (t.remoteSet) {
-      void t.pc.addIceCandidate(init).catch(() => {});
+      void t.pc.addIceCandidate(init).then(() => {
+        if (this.t === t && !t.closed) this._noteRemoteCandidate(t, c.candidate);
+      }).catch(() => {});
     } else if (t.pendingRemoteCandidates.length < MAX_PENDING_CANDIDATES) {
-      t.pendingRemoteCandidates.push(init);
+      t.pendingRemoteCandidates.push({ init, candidate: c.candidate });
     }
   }
 
   async _flushRemoteCandidates(t) {
     const queued = t.pendingRemoteCandidates.splice(0);
-    for (const init of queued) {
+    for (const item of queued) {
       if (t.closed || this.t !== t) return;
-      await t.pc.addIceCandidate(init).catch(() => {});
+      await t.pc.addIceCandidate(item.init).then(() => {
+        if (this.t === t && !t.closed) this._noteRemoteCandidate(t, item.candidate);
+      }).catch(() => {});
     }
   }
 
@@ -613,6 +658,7 @@ export class SecureSession {
     this._clearTimer(t, 'offerTimer');
     if (t.authenticated) return;
     this._startConnectTimer(t);
+    this._updateConnectionSummary(t);
     this._emitConnectionProgress(t, t.iceSummary?.pairs?.total > 0 ? 'checking' : 'discovering');
     this._startConnectionMonitor(t);
   }
@@ -648,18 +694,19 @@ export class SecureSession {
     const poll = async () => {
       t.monitorTimer = null;
       if (t.closed || this.t !== t || this.ended || t.authenticated) return;
-      let summary = null;
+      let pairs = null;
       try {
-        summary = summarizeCandidateStats(await t.pc.getStats());
+        pairs = summarizePairStats(await t.pc.getStats());
       } catch {
-        summary = null;
+        pairs = null;
       }
       if (t.closed || this.t !== t || this.ended || t.authenticated) return;
-      if (summary) {
-        t.iceSummary = summary;
+      if (pairs) {
+        t.pairStats = pairs;
+        this._updateConnectionSummary(t);
         let phase = 'discovering';
         if (t.dc?.readyState === 'open' || t.open) phase = 'verifying';
-        else if (t.remoteSet && summary.pairs.total > 0) phase = 'checking';
+        else if (t.remoteSet && pairs.total > 0) phase = 'checking';
         this._emitConnectionProgress(t, phase);
       }
       if (!t.closed && !t.authenticated && !t.open && this.t === t) {
@@ -680,16 +727,24 @@ export class SecureSession {
     this.emit('connection-progress', detail);
   }
 
+  _emitConnectionTrace(code, { attempt = this.attemptSeq + 1, initiator = null } = {}) {
+    const detail = { code, attempt };
+    if (initiator === 'h' || initiator === 'g') detail.initiator = initiator;
+    this.emit('connection-trace', detail);
+  }
+
   _emitRetryProgress(initiator) {
     this.emit('connection-progress', {
       attempt: this.attemptSeq + 1, initiator, phase: 'retrying',
     });
   }
 
-  _emitConnectionFailure(t, reason) {
+  _emitConnectionFailure(t, reason, trigger = null) {
     if (!t || t.failureReported) return;
     t.failureReported = true;
-    this.emit('connection-failure', { attempt: t.attempt, reason });
+    const detail = { attempt: t.attempt, reason };
+    if (trigger) detail.trigger = normalizeConnectionTrigger(trigger);
+    this.emit('connection-failure', detail);
   }
 
   _classifyTransportFailure(t, reason) {
@@ -706,28 +761,39 @@ export class SecureSession {
   }
 
   _startNextAttempt(initiator) {
-    if (this.ended || this.role !== 'h' || this.t || !this.signalOnline || !this.peerOnline) return;
+    if (this.ended || this.role !== 'h' || this.t) return;
+    if (!this.signalOnline || !this.peerOnline) {
+      this._emitConnectionTrace('retry-waiting', { attempt: this.attemptSeq + 1, initiator });
+      return;
+    }
     if (initiator === 'g') this._requestGuestOffer();
     else this._startHostOffer();
   }
 
   _requestGuestOffer() {
     if (this.ended || this.role !== 'h' || this.t || this.pendingGuestGrant || !this.signalOnline || !this.peerOnline) return;
+    const attempt = this.attemptSeq + 1;
     this.lastAttemptInitiator = 'g';
     const grant = randomId(8);
     this.pendingGuestGrant = grant;
     if (!this._signal({ t: 'offer_request', grant })) {
+      this._emitConnectionTrace('grant-signal-failed', { attempt, initiator: 'g' });
       this._clearGuestGrant();
       this._scheduleRetry();
       return;
     }
+    this._emitConnectionTrace('grant-sent', { attempt, initiator: 'g' });
+    // Keep the single-use grant valid for the full signaling budget so a slow
+    // mobile offer can still be accepted; it is consumed or cancelled on every
+    // other lifecycle transition.
     this.guestGrantTimer = setTimeout(() => {
       this.guestGrantTimer = null;
       if (!this.ended && this.pendingGuestGrant) {
+        this._emitConnectionTrace('grant-expired', { attempt, initiator: 'g' });
         this._clearGuestGrant();
         this._scheduleRetry();
       }
-    }, CONNECTION_LIMITS.guestOfferGrantTimeoutMs);
+    }, CONNECTION_LIMITS.signalingTimeoutMs);
   }
 
   _clearGuestGrant() {
@@ -2000,7 +2066,7 @@ export class SecureSession {
     if (!t || t !== this.t || t.closed) return;
     const failure = this._classifyTransportFailure(t, reason);
     if (t.offerer === 'h' || t.offerer === 'g') this.lastAttemptInitiator = t.offerer;
-    this._emitConnectionFailure(t, failure);
+    this._emitConnectionFailure(t, failure, reason);
     this._teardownTransport(t);
     if (this.ended) return;
     this._setConnectionPath('checking');
@@ -2057,9 +2123,15 @@ export class SecureSession {
   }
 
   _scheduleRetry() {
-    if (this.role !== 'h' || this.ended || !this.signalOnline || !this.peerOnline || this.t || this.retryTimer) return;
+    if (this.role !== 'h' || this.ended || this.t || this.retryTimer || this.pendingGuestGrant) return;
     const initiator = this.lastAttemptInitiator === 'h' ? 'g' : 'h';
+    const attempt = this.attemptSeq + 1;
+    if (!this.signalOnline || !this.peerOnline) {
+      this._emitConnectionTrace('retry-waiting', { attempt, initiator });
+      return;
+    }
     this._emitRetryProgress(initiator);
+    this._emitConnectionTrace('retry-scheduled', { attempt, initiator });
     const delay = sessionRetryDelay(++this.retryAttempts);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;

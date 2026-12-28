@@ -15,7 +15,7 @@ export function connectionDialogCopy(view = {}) {
     body: failed ? '' : t('app.connectionDialogBody'),
     status: failed
       ? t(failureKey || 'app.connectionDialogFailedStatus')
-      : t(connectionPhaseKey(view.phase)),
+      : t(view.statusKey || connectionPhaseKey(view.phase)),
     detail: failed
       ? (view.terminalKey ? t(view.terminalKey, view.vars || {}) : '')
       : (failureKey ? t(failureKey) : ''),
