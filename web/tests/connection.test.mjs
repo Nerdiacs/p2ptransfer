@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  classifySelectedCandidatePair, emptyPairSummary, selectedConnectionInfo, summarizePairStats,
+  emptyPairSummary, selectedConnectionInfo, summarizePairStats,
 } from '../src/net/connection-path.js';
 import {
   candidateFamilies, createCandidateExchange, createCandidateTracker, recordCandidateText,
@@ -16,9 +16,8 @@ import {
   CONNECTION_LOG_PREFIX, formatConnectionLog, logConnectionEvent,
 } from '../src/net/connection-log.js';
 import {
-  createSignalingDiagnostics, recordInboundSignalDropped, recordInboundSignalFrame,
-  recordInboundSignalParsed, recordOutboundSignal, recordRelayError, signalTypeFromData,
-  snapshotSignalingDiagnostics,
+  createSignalingDiagnostics, parseInboundSignal, recordInboundSignalDropped,
+  recordRelayError, sendTrackedSignal, snapshotSignalingDiagnostics,
 } from '../src/net/signaling-diagnostics.js';
 import { CONNECTION_LIMITS } from '../src/net/retry.js';
 
@@ -88,7 +87,6 @@ test('selected connection info reports direct path and family without addresses'
     localV4, remoteV4,
     { id: 'p4', type: 'candidate-pair', localCandidateId: 'l4', remoteCandidateId: 'r4', state: 'succeeded', selected: true },
   ]);
-  assert.equal(classifySelectedCandidatePair(data), 'direct-nat');
   assert.deepEqual(selectedConnectionInfo(data), { state: 'direct-nat', family: 'ipv4' });
 });
 
@@ -150,24 +148,27 @@ test('candidate exchange counters stay bounded and expose only fixed rejection r
 
 test('signaling boundary counters stay safe and classify local drops and relay errors', () => {
   const diagnostics = createSignalingDiagnostics();
-  assert.equal(signalTypeFromData('{"t":"ice","candidate":"secret"}'), 'ice');
-  assert.equal(signalTypeFromData('not-json'), 'other');
-  recordOutboundSignal(diagnostics, 'offer', true);
-  recordOutboundSignal(diagnostics, 'ice', true);
-  recordOutboundSignal(diagnostics, 'ice', false);
-  recordInboundSignalFrame(diagnostics);
-  recordInboundSignalParsed(diagnostics, 'answer');
-  recordInboundSignalFrame(diagnostics);
-  recordInboundSignalDropped(diagnostics, 'parseFailed');
-  recordInboundSignalDropped(diagnostics, 'invalidType');
+  assert.equal(sendTrackedSignal(diagnostics, '{"t":"offer"}', 1024, () => true), true);
+  assert.equal(sendTrackedSignal(diagnostics, '{"t":"ice","candidate":"secret"}', 1024, () => true), true);
+  assert.equal(sendTrackedSignal(diagnostics, '{"t":"ice"}', 1024, () => false), false);
+  assert.equal(sendTrackedSignal(diagnostics, '{"t":"ice"}', 4, () => { throw new Error('must not send'); }), false);
+  assert.ok(parseInboundSignal(diagnostics, '{"t":"answer"}', 1024));
+  assert.equal(parseInboundSignal(diagnostics, 'not-json', 1024), null);
+  assert.equal(parseInboundSignal(diagnostics, '{"t":"unknown"}', 1024), null);
+  assert.equal(parseInboundSignal(diagnostics, '', 1024), null);
+  recordInboundSignalDropped(diagnostics, 'noSession');
   recordRelayError(diagnostics, 'peer_busy');
   recordRelayError(diagnostics, 'unexpected');
   const snapshot = snapshotSignalingDiagnostics(diagnostics);
   assert.equal(snapshot.outbound.submitted, 2);
-  assert.equal(snapshot.outbound.failed, 1);
-  assert.equal(snapshot.inbound.frames, 2);
+  assert.equal(snapshot.outbound.failed, 2);
+  assert.equal(snapshot.outbound.byType.ice, 3);
+  assert.equal(snapshot.inbound.frames, 4);
+  assert.equal(snapshot.inbound.parsed, 2);
   assert.equal(snapshot.inbound.dropped.parseFailed, 1);
   assert.equal(snapshot.inbound.dropped.invalidType, 1);
+  assert.equal(snapshot.inbound.dropped.malformedOuter, 1);
+  assert.equal(snapshot.inbound.dropped.noSession, 1);
   assert.equal(snapshot.relayErrors.peerBusy, 1);
   assert.equal(snapshot.relayErrors.other, 1);
   assert.equal(JSON.stringify(snapshot).includes('secret'), false);

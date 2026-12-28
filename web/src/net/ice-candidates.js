@@ -2,12 +2,12 @@
 // signaling. Candidate text is parsed immediately for its category and
 // address family, then reduced to counters plus a small deduplication key.
 // Raw candidate lines, addresses and ports are never returned or retained.
-export const CANDIDATE_FAMILIES = Object.freeze(['ipv4', 'ipv6', 'unknown']);
-export const CANDIDATE_BUCKETS = Object.freeze(['host', 'srflx', 'prflx', 'relay', 'other']);
+const CANDIDATE_FAMILIES = ['ipv4', 'ipv6', 'unknown'];
+const CANDIDATE_BUCKETS = ['host', 'srflx', 'prflx', 'relay', 'other'];
 const TYPE_BUCKETS = new Set(['host', 'srflx', 'prflx', 'relay']);
 const MAX_CANDIDATE_LINES = 512;
 
-export function emptyCandidateSide() {
+function emptyCandidateSide() {
   return {
     ipv4: { host: 0, srflx: 0, prflx: 0, relay: 0, other: 0 },
     ipv6: { host: 0, srflx: 0, prflx: 0, relay: 0, other: 0 },
@@ -69,7 +69,7 @@ export function createCandidateTracker() {
   return { summary: emptyCandidateSide(), seen: new Set(), count: 0 };
 }
 
-export function recordCandidate(tracker, info) {
+function recordCandidate(tracker, info) {
   if (!tracker || !info || typeof info.key !== 'string' || tracker.seen.has(info.key)) return false;
   if (tracker.count >= MAX_CANDIDATE_LINES) return false;
   tracker.seen.add(info.key);

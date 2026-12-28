@@ -104,10 +104,6 @@ export function selectedConnectionInfo(stats) {
   return { state, family: pairFamily(local, remote) };
 }
 
-export function classifySelectedCandidatePair(stats) {
-  return selectedConnectionInfo(stats)?.state ?? null;
-}
-
 export function normalizeConnectionPath(value) {
   return Object.hasOwn(PATH_KEYS, value) ? value : 'unavailable';
 }

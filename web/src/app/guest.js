@@ -26,9 +26,7 @@ import {
 } from '../net/connection-diagnostics.js';
 import { logConnectionEvent } from '../net/connection-log.js';
 import {
-  createSignalingDiagnostics, recordInboundSignalDropped, recordInboundSignalFrame,
-  recordInboundSignalParsed, recordOutboundSignal, recordRelayError, signalTypeFromData,
-  signalTypeFromParsed,
+  createSignalingDiagnostics, parseInboundSignal, recordInboundSignalDropped, recordRelayError, sendTrackedSignal,
 } from '../net/signaling-diagnostics.js';
 import { receiveRoom } from './route.js';
 import { renderAcknowledgement } from './ack.js';
@@ -559,28 +557,8 @@ export class GuestController {
     }
     switch (msg.type) {
       case 'signal': {
-        recordInboundSignalFrame(this.signalingDiagnostics);
-        if (typeof msg.data !== 'string' || msg.data.length === 0) {
-          recordInboundSignalDropped(this.signalingDiagnostics, msg.data?.length > MAX_SIGNAL_DATA_BYTES ? 'oversized' : 'malformedOuter');
-          return;
-        }
-        if (msg.data.length > MAX_SIGNAL_DATA_BYTES) {
-          recordInboundSignalDropped(this.signalingDiagnostics, 'oversized');
-          return;
-        }
-        let parsed;
-        try {
-          parsed = JSON.parse(msg.data);
-        } catch {
-          recordInboundSignalDropped(this.signalingDiagnostics, 'parseFailed');
-          return;
-        }
-        const type = signalTypeFromParsed(parsed);
-        recordInboundSignalParsed(this.signalingDiagnostics, type);
-        if (type === 'other') {
-          recordInboundSignalDropped(this.signalingDiagnostics, 'invalidType');
-          return;
-        }
+        const parsed = parseInboundSignal(this.signalingDiagnostics, msg.data, MAX_SIGNAL_DATA_BYTES);
+        if (!parsed) return;
         if (!this.session) {
           recordInboundSignalDropped(this.signalingDiagnostics, 'noSession');
           return;
@@ -824,18 +802,10 @@ export class GuestController {
   }
 
   sendSignal(data) {
-    const type = signalTypeFromData(data);
-    if (!this.relay || !this.wsOnline) {
-      recordOutboundSignal(this.signalingDiagnostics, type, false);
-      return false;
-    }
-    if (typeof data !== 'string' || data.length === 0 || data.length > MAX_SIGNAL_DATA_BYTES) {
-      recordOutboundSignal(this.signalingDiagnostics, type, false);
-      return false;
-    }
-    const ok = this.relay.send({ type: 'signal', data });
-    recordOutboundSignal(this.signalingDiagnostics, type, ok);
-    return ok;
+    return sendTrackedSignal(this.signalingDiagnostics, data, MAX_SIGNAL_DATA_BYTES, (value) => {
+      if (!this.relay || !this.wsOnline) return false;
+      return this.relay.send({ type: 'signal', data: value });
+    });
   }
 
   // ------------------------------------------------------------ session events

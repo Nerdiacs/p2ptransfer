@@ -43,12 +43,12 @@ export function createSignalingDiagnostics() {
   };
 }
 
-export function signalTypeFromParsed(value) {
+function signalTypeFromParsed(value) {
   if (!value || typeof value !== 'object' || typeof value.t !== 'string') return 'other';
   return Object.hasOwn(TYPE_BUCKETS, value.t) ? TYPE_BUCKETS[value.t] : 'other';
 }
 
-export function signalTypeFromData(data) {
+function signalTypeFromData(data) {
   if (typeof data !== 'string' || data.length === 0) return 'other';
   try {
     return signalTypeFromParsed(JSON.parse(data));
@@ -57,25 +57,65 @@ export function signalTypeFromData(data) {
   }
 }
 
-export function recordOutboundSignal(diagnostics, type, ok) {
+function recordOutboundSignal(diagnostics, type, ok) {
   if (!diagnostics) return;
   if (ok) diagnostics.outbound.submitted += 1;
   else diagnostics.outbound.failed += 1;
   diagnostics.outbound.byType[type] = (diagnostics.outbound.byType[type] || 0) + 1;
 }
 
-export function recordInboundSignalFrame(diagnostics) {
+function recordInboundSignalFrame(diagnostics) {
   if (diagnostics) diagnostics.inbound.frames += 1;
 }
 
-export function recordInboundSignalParsed(diagnostics, type) {
+function recordInboundSignalParsed(diagnostics, type) {
   if (!diagnostics) return;
   diagnostics.inbound.parsed += 1;
   diagnostics.inbound.byType[type] = (diagnostics.inbound.byType[type] || 0) + 1;
 }
 
+export function sendTrackedSignal(diagnostics, data, maxBytes, send) {
+  const type = signalTypeFromData(data);
+  let ok = false;
+  if (typeof data === 'string' && data.length > 0 && data.length <= maxBytes) {
+    try {
+      ok = Boolean(send(data));
+    } catch {
+      ok = false;
+    }
+  }
+  recordOutboundSignal(diagnostics, type, ok);
+  return ok;
+}
+
 export function recordInboundSignalDropped(diagnostics, reason) {
   if (diagnostics?.inbound?.dropped && DROP_KEYS.has(reason)) diagnostics.inbound.dropped[reason] += 1;
+}
+
+export function parseInboundSignal(diagnostics, data, maxBytes) {
+  recordInboundSignalFrame(diagnostics);
+  if (typeof data !== 'string' || data.length === 0) {
+    recordInboundSignalDropped(diagnostics, 'malformedOuter');
+    return null;
+  }
+  if (data.length > maxBytes) {
+    recordInboundSignalDropped(diagnostics, 'oversized');
+    return null;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    recordInboundSignalDropped(diagnostics, 'parseFailed');
+    return null;
+  }
+  const type = signalTypeFromParsed(parsed);
+  recordInboundSignalParsed(diagnostics, type);
+  if (type === 'other') {
+    recordInboundSignalDropped(diagnostics, 'invalidType');
+    return null;
+  }
+  return parsed;
 }
 
 export function recordRelayError(diagnostics, code) {

@@ -15,7 +15,7 @@ import { loadStats, normalizeICEServers, normalizePaddingMode, sessionPaddingMod
 import { RELAY_RETRY_LIMITS, SESSION_RECOVERY_LIMITS, relayRetryDelay, sessionRetryDelay } from '../src/net/retry.js';
 import { SessionRecovery } from '../src/net/recovery.js';
 import {
-  classifySelectedCandidatePair, connectionPathKey, normalizeConnectionPath,
+  selectedConnectionInfo, connectionPathKey, normalizeConnectionPath,
 } from '../src/net/connection-path.js';
 import { KEY_SETUP_MIN_MS, KeySetupRun, formatKeySetupPercent } from '../src/app/key-setup.js';
 import { HostController, canStartSessionFromRelay } from '../src/app/host.js';
@@ -610,22 +610,23 @@ test('candidate pair classification reports direct and NAT traversal paths witho
     ['L', { id: 'L', type: 'local-candidate', candidateType: localType }],
     ['R', { id: 'R', type: 'remote-candidate', candidateType: remoteType }],
   ]);
-  assert.equal(classifySelectedCandidatePair(stats('host', 'host')), 'direct-local');
-  assert.equal(classifySelectedCandidatePair(stats('srflx', 'host')), 'direct-nat');
-  assert.equal(classifySelectedCandidatePair(stats('host', 'prflx')), 'direct-nat');
-  assert.equal(classifySelectedCandidatePair(stats('host', 'relay')), null);
-  assert.equal(classifySelectedCandidatePair(stats('relay', 'relay')), null);
-  assert.equal(classifySelectedCandidatePair(stats('host', 'host', { transport: { selectedCandidatePairId: 'missing' } })), 'direct-local');
-  assert.equal(classifySelectedCandidatePair(stats(undefined, 'host')), null);
-  assert.equal(classifySelectedCandidatePair(new Map()), null);
-  assert.equal(classifySelectedCandidatePair(null), null);
+  const path = (value) => selectedConnectionInfo(value)?.state ?? null;
+  assert.equal(path(stats('host', 'host')), 'direct-local');
+  assert.equal(path(stats('srflx', 'host')), 'direct-nat');
+  assert.equal(path(stats('host', 'prflx')), 'direct-nat');
+  assert.equal(path(stats('host', 'relay')), null);
+  assert.equal(path(stats('relay', 'relay')), null);
+  assert.equal(path(stats('host', 'host', { transport: { selectedCandidatePairId: 'missing' } })), 'direct-local');
+  assert.equal(path(stats(undefined, 'host')), null);
+  assert.equal(path(new Map()), null);
+  assert.equal(path(null), null);
 
   const noTransport = new Map([
     ['P', { id: 'P', type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R', nominated: true, state: 'succeeded' }],
     ['L', { id: 'L', type: 'local-candidate', candidateType: 'host' }],
     ['R', { id: 'R', type: 'remote-candidate', candidateType: 'host' }],
   ]);
-  assert.equal(classifySelectedCandidatePair(noTransport), 'direct-local');
+  assert.equal(path(noTransport), 'direct-local');
   assert.equal(normalizeConnectionPath('direct-nat'), 'direct-nat');
   assert.equal(normalizeConnectionPath('relay'), 'unavailable');
   assert.equal(normalizeConnectionPath('bogus'), 'unavailable');
