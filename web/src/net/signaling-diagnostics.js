@@ -1,9 +1,12 @@
 // Safe boundary counters for relay signaling. They observe only fixed inner
 // message types, fixed drop reasons and fixed relay error codes. Signal data,
 // candidates, SDP, client identifiers and raw relay errors never enter here.
+import { SIGNAL_CAPABILITY_TYPE } from './signal-version.js';
+
 const TYPE_BUCKETS = Object.freeze({
   offer: 'offer', answer: 'answer', ice: 'ice',
-  request_offer: 'requestOffer', offer_request: 'offerRequest', cap: 'cap',
+  request_offer: 'requestOffer', offer_request: 'offerRequest',
+  [SIGNAL_CAPABILITY_TYPE]: 'cap',
 });
 const DROP_REASONS = Object.freeze({
   MALFORMED_OUTER: 'malformedOuter',

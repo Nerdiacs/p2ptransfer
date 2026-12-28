@@ -30,7 +30,7 @@ import {
   classifyConnectionFailure, CONNECTION_FAILURE, CONNECTION_TRIGGER, normalizeConnectionTrigger,
 } from '../net/connection-diagnostics.js';
 import { CONNECTION_LIMITS, sessionRetryDelay } from '../net/retry.js';
-import { SIGNAL_CAPABILITY_VERSION } from '../net/signal-version.js';
+import { SIGNAL_CAPABILITY_TYPE, SIGNAL_CAPABILITY_VERSION } from '../net/signal-version.js';
 import {
   MAX_TRANSPORTS, MAX_SIGNALS, MAX_NEGOTIATION_SIGNALS, MAX_REQUEST_OFFER_SIGNALS,
   MAX_PENDING_CANDIDATES, MAX_INBOUND_FRAMES, MAX_INBOUND_BYTES,
@@ -354,7 +354,7 @@ export class SecureSession {
 
   _advertiseCapability() {
     if (this.ended || this.capabilityRejected || !this.signalOnline || !this.peerOnline) return;
-    if (!this.capabilitySent) this.capabilitySent = this._signal({ t: 'cap', v: SIGNAL_CAPABILITY_VERSION });
+    if (!this.capabilitySent) this.capabilitySent = this._signal({ t: SIGNAL_CAPABILITY_TYPE, v: SIGNAL_CAPABILITY_VERSION });
     if (!this.capabilitySent || this._peerCapable() || this.capabilityTimer) return;
     this.capabilityTimer = setTimeout(() => {
       this.capabilityTimer = null;
@@ -413,7 +413,7 @@ export class SecureSession {
     }
     if (this.signalCount >= MAX_SIGNALS) return;
     this.signalCount += 1;
-    if (msg.t === 'cap') {
+    if (msg.t === SIGNAL_CAPABILITY_TYPE) {
       this._handleCapability(msg);
     } else if (msg.t === 'offer') {
       this.signalCounts.offer += 1;
